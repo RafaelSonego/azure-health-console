@@ -39,6 +39,19 @@ def test_at_max_since_comes_from_the_scaling_limited_condition():
     assert any(f["problem"].startswith("At the maximum 50 replicas for ") for f in found)
 
 
+def test_at_max_says_why_an_hpa_sits_at_its_max():
+    held = hpa(50, 50, "2026-11-24T08:00:00Z")
+    sitting = hpa(12, 12)
+    sitting["status"]["conditions"] = [{"type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange"}]
+    fixed = hpa(1, 1)
+    fixed["spec"]["minReplicas"] = 1
+    assert [aks_checks.at_max_state(h) for h in (held, sitting, fixed, hpa(30, 50))] == ["held", "not held", "fixed", None]
+    assert aks_checks.describe_hpa(sitting)["at_max"] == "not held"
+    assert aks_checks.at_max_text("held", "2026-11-24T08:00:00Z") == "held there by its metrics since 2026-11-24T08:00:00Z"
+    assert aks_checks.at_max_text("not held") == "at its maximum; its metrics ask for no more"
+    assert aks_checks.at_max_text("fixed") == "fixed size (min = max)" and aks_checks.at_max_text(None) == "not at its maximum"
+
+
 def test_memory_of_request_adds_up_every_pod_against_its_request():
     containers = [{"name": "api", "resources": {"requests": {"memory": "1Gi"}}}, {"name": "sidecar", "resources": {}}]
     usage = {("shop", "Deployment", "api", "api"): [("p1", 0, 512), ("p2", 0, 1024)], ("shop", "Deployment", "api", "sidecar"): [("p1", 0, 99)]}
@@ -96,6 +109,15 @@ def test_the_shape_lists_every_pod_and_charts_the_latest():
     assert out["pods"][0]["pod"] == "p49" and {c["pod"] for c in out["chart"]} == {f"p{i}" for i in range(10, 50)}
 
 
+def test_a_pod_older_than_the_window_says_so_instead_of_a_start_time():
+    now = T0 + timedelta(days=7)
+    pods = {"old": {"points": [[hour(h), 500 * MIB] for h in range(0, 168)], "restarts": [], "oom": []},
+            "new": {"points": [[hour(h), 500 * MIB] for h in range(100, 168)], "restarts": [], "oom": []}}
+    rows = {r["pod"]: r for r in wm.shape(pods, now=now)["pods"]}
+    assert rows["old"]["before_window"] is True and rows["new"]["before_window"] is False
+    assert rows["new"]["started"] == hour(100)
+
+
 def ci_answer(mem_rows, life_rows):
     cols = ["part", "Name", "t", "mem", "restarts", "oom"]
     return lambda body: table(cols, [["mem", n, t, v, None, None] for n, t, v in mem_rows]
@@ -120,12 +142,12 @@ class Tool:
     def workload_memory(self, cluster, namespace, kind, name):
         assert cluster == "shop-aks"
         return {"found": True, "pods": {"api-9": {"points": [[hour(h), 600 * MIB] for h in range(8)], "restarts": [], "oom": []}},
-                "queries": [{"account": 1, "nrql": "SELECT …"}]}
+                "queries": [{"account": 1, "language": "NRQL", "query": "SELECT …"}]}
 
     def cluster_week(self, cluster):
         return {"found": True, "workloads": [{"namespace": "shop", "workload": "api", "restarts": 4, "oom_pods": 1,
                                               "max_of_limit": 90, "avg_of_request": 60}],
-                "hpas": [{"namespace": "shop", "hpa": "api-hpa", "at_max_percent": 70}], "queries": [{"account": 1, "nrql": "SELECT …"}]}
+                "hpas": [{"namespace": "shop", "hpa": "api-hpa", "at_max_percent": 70}], "queries": [{"account": 1, "language": "NRQL", "query": "SELECT …"}]}
 
 
 def test_without_container_insights_the_monitoring_tool_answers_both():
@@ -173,3 +195,25 @@ def test_new_relic_adds_a_pods_containers_per_hour_and_reads_the_clusters_week()
     week = nr.cluster_week("shop-aks", refresh=True)
     assert week["workloads"][0] == {"namespace": "shop", "workload": "api", "restarts": 4, "oom_pods": 1, "max_of_limit": 92, "avg_of_request": 60}
     assert week["workloads"][1]["workload"] == "ztunnel" and week["hpas"] == [{"namespace": "shop", "hpa": "api-hpa", "at_max_percent": 70}]
+
+
+def test_an_hpa_at_max_is_red_only_when_its_metrics_ask_for_more():
+    def at_max_findings(h):
+        return [(f["severity"], f["problem"]) for f in aks_checks.analyze_hpa(h, [], aks_checks.Thresholds(), "shop", "Deployment/api")
+                if f["problem"].startswith("At the maximum")]
+    sitting = hpa(12, 12)
+    sitting["status"]["conditions"] = [{"type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange"}]
+    fixed = hpa(1, 1)
+    fixed["spec"]["minReplicas"] = 1
+    assert at_max_findings(hpa(12, 12, "2026-11-24T08:00:00Z"))[0][0] == "HIGH"
+    assert at_max_findings(sitting) == [("MEDIUM", "At the maximum 12 replicas, its metrics ask for no more")]
+    assert at_max_findings(fixed) == []  # "HPA min and max are both 1" already says it
+    assert any(f["problem"] == "HPA min and max are both 1" for f in aks_checks.analyze_hpa(fixed, [], aks_checks.Thresholds(), "shop", "Deployment/api"))
+
+
+def test_usage_checks_say_they_quote_the_busiest_pod():
+    c = {"name": "app", "resources": {"requests": {"cpu": "1", "memory": "1Gi"}, "limits": {"memory": "4Gi"}}}
+    def problems(u):
+        return [f["problem"] for f in aks_checks.analyze_container(c, u, aks_checks.Thresholds(), "Deployment", True, 0, {"ns": "shop", "workload": "Deployment/api"})["findings"]]
+    assert "Memory 1536Mi in its busiest pod is above the request 1024Mi" in problems([("p1", 50, 1536), ("p2", 40, 512)])
+    assert "Memory 1536Mi is above the request 1024Mi" in problems([("p1", 50, 1536)])  # one pod: nothing to pick from

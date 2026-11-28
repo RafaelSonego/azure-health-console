@@ -78,8 +78,8 @@ async function loadNeeds(fresh = false) {
       return parts.join("");
     };
     $("needs-body").innerHTML = `${data.pim_error ? `<p class="muted">PIM eligibility couldn't be read (${esc(data.pim_error)}), so only roles you hold are counted.</p>` : ""}
-      ${table(["Feature", "Needs", "You", "Without it"], data.rows.map((r) => [`<strong>${esc(r.feature)}</strong>`,
-        `${esc(r.needs)}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ""}`, you(r), `<span class="muted">${esc(r.without)}</span>`]), "needs")}
+      ${table(["Feature", "Needs", "You", "Without it"], data.rows.map((r) => [markup(`<strong>${esc(r.feature)}</strong>`),
+        markup(`${esc(r.needs)}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ""}`), markup(you(r)), markup(`<span class="muted">${esc(r.without)}</span>`)]), "needs")}
       <p class="muted">The README's Permissions section has the exact actions for each, for a custom role.</p>`;
   } catch (error) {
     if (token === state.needsToken) $("needs-body").innerHTML = noticeHtml(error);
@@ -129,8 +129,8 @@ function renderCurrentRoles() {
       columns: ["Role", "Scope", "Type", "Via group", "Covers in your scope", "How"],
       cells: (r) => {
         const left = r.until && timeLeft(r.until);
-        return [esc(r.role), esc(r.scope_name), esc(scopeType(r.scope_type)), r.via ? esc(r.via) : '<span class="muted">you directly</span>',
-          esc(r.covers || "–"), left ? `${pillHtml(left.tone, "PIM, active")} <span class="muted">${esc(left.text)}</span>` : '<span class="muted">standing</span>'];
+        return [r.role, r.scope_name, scopeType(r.scope_type), markup(r.via ? esc(r.via) : '<span class="muted">you directly</span>'),
+          r.covers || "–", markup(left ? `${pillHtml(left.tone, "PIM, active")} <span class="muted">${esc(left.text)}</span>` : '<span class="muted">standing</span>')];
       } })
     : '<p class="muted">No Azure roles found for you here (try unticking "only roles that cover the scope in use").</p>';
 }
@@ -148,10 +148,10 @@ function renderPimRows() {
     columns: ["Role", "Scope", "Type", "Via group", "Covers in your scope", "Now"],
     cells: (r) => {
       const left = r.active && timeLeft(r.active.until);
-      return [esc(r.role), esc(r.scope_name), esc(scopeType(r.scope_type)), r.via ? esc(r.via) : '<span class="muted">you directly</span>',
-        esc(r.covers || "–"), left ? `${pillHtml(left.tone, "active")} <span class="muted">${esc(left.text)}${r.active.child ? ", on a resource below it" : ""}</span>`
+      return [r.role, r.scope_name, scopeType(r.scope_type), markup(r.via ? esc(r.via) : '<span class="muted">you directly</span>'),
+        r.covers || "–", markup(left ? `${pillHtml(left.tone, "active")} <span class="muted">${esc(left.text)}${r.active.child ? ", on a resource below it" : ""}</span>`
           : r.held ? `${pillHtml("healthy", "already yours")} <span class="muted">${esc(heldText(r.held))}</span>`
-          : '<span class="muted">eligible</span>'];
+          : '<span class="muted">eligible</span>')];
     } })
     : '<p class="muted">No eligible role matches. Untick "only roles that cover the scope in use" to see them all.</p>';
 }

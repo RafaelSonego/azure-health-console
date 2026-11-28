@@ -135,14 +135,14 @@ async function tabRecommendations(node, body) {
   body.innerHTML = `
     <h4>Azure Advisor <span class="muted">${data.advisor.length}</span></h4>${note(data.advisor)}
     ${table(["Impact", "Category", "Recommendation", "On"], data.advisor.map((r) => [
-      esc(r.impact), esc(r.category),
-      `${esc(r.problem || "(Advisor gives no text for this one)")}${r.solution ? `<div class="muted">${esc(r.solution)}</div>` : ""}${
+      r.impact, r.category,
+      markup(`${esc(r.problem || "(Advisor gives no text for this one)")}${r.solution ? `<div class="muted">${esc(r.solution)}</div>` : ""}${
         r.link ? `<div class="rule"><a href="${safeHref(r.link)}" target="_blank" rel="noopener">Microsoft's page for it</a></div>`
-          : r.guide ? `<div class="rule"><a href="${safeHref(r.guide)}" target="_blank" rel="noopener">Advisor's ${esc(r.category)} recommendations</a></div>` : ""}`,
-      on(r)]))}
+          : r.guide ? `<div class="rule"><a href="${safeHref(r.guide)}" target="_blank" rel="noopener">Advisor's ${esc(r.category)} recommendations</a></div>` : ""}`),
+      markup(on(r))]))}
     <h4>Defender for Cloud, unhealthy <span class="muted">${data.security.length}</span></h4>${note(data.security)}
     ${table(["Severity", "Finding", "Category", "On"], data.security.map((r) => [
-      esc(r.severity), `${esc(r.name)}${r.link ? ` <a href="${safeHref(tenantPortal(/^https?:/.test(r.link) ? r.link : `https://${r.link}`))}" target="_blank" rel="noopener">in the portal</a>` : ""}`, esc(r.category), on(r)]))}
+      r.severity, markup(`${esc(r.name)}${r.link ? ` <a href="${safeHref(tenantPortal(/^https?:/.test(r.link) ? r.link : `https://${r.link}`))}" target="_blank" rel="noopener">in the portal</a>` : ""}`), r.category, markup(on(r))]))}
     ${noticesHtml(data.errors)}`;
 }
 
@@ -262,22 +262,22 @@ async function tabAppInsights(node, body) {
     ${noticesHtml(data.errors)}
     ${aiNowHtml(data)}
     <h4>Requests by role</h4>${table(["Role", "Requests", "Failed", "p95", "Same window last week"], data.roles.map((r) => [
-      esc(r.role || "(no role)"), fmt(r.total), `<span class="${failingMore(r) ? "worse" : ""}">${fmt(r.failed)} (${pctText(r.failed_pct, r.failed)})</span>`,
-      msText(r.p95), roleCompare(r)]))}
+      r.role || "(no role)", markup(fmt(r.total)), markup(`<span class="${failingMore(r) ? "worse" : ""}">${fmt(r.failed)} (${pctText(r.failed_pct, r.failed)})</span>`),
+      markup(msText(r.p95)), markup(roleCompare(r))]))}
     <h4>Failing operations</h4>${table(["Operation", "Role", "Failed", "Out of", "Codes", "Last", ""], data.operations.map((r) => [
-      esc(r.operation || "–"), esc(r.role || ""), `${fmt(r.failed)} <span class="muted">(${pctText(r.failed_pct, r.failed)})</span>`, fmt(r.total),
-      codes(r.codes), seen(r.last_seen), aiInvestigate(data, { operation: r.operation, role: r.role }, "Investigate",
-        "Its sample requests, one end to end, and the pod that served it")]))}
+      r.operation || "–", r.role || "", markup(`${fmt(r.failed)} <span class="muted">(${pctText(r.failed_pct, r.failed)})</span>`), markup(fmt(r.total)),
+      markup(codes(r.codes)), markup(seen(r.last_seen)), markup(aiInvestigate(data, { operation: r.operation, role: r.role }, "Investigate",
+        "Its sample requests, one end to end, and the pod that served it"))]))}
     <h4>Exceptions</h4>${table(["Exception", "Operation", "Role", "Count", "Last", ""], data.exceptions.map((r) => [
-      `<strong>${esc(r.type)}</strong><div class="ai-msg muted">${esc((r.message || "").slice(0, 300))}</div>`, esc(r.operation || ""),
-      esc(r.role || ""), fmt(r.total), seen(r.last_seen),
-      r.trace_id ? aiInvestigate(data, { trace: r.trace_id, at: r.last_seen, instance: r.instance }, "Follow", "The latest one's request end to end, in Investigate") : ""]))}
+      markup(`<strong>${esc(r.type)}</strong><div class="ai-msg muted">${esc((r.message || "").slice(0, 300))}</div>`), r.operation || "",
+      r.role || "", markup(fmt(r.total)), markup(seen(r.last_seen)),
+      markup(r.trace_id ? aiInvestigate(data, { trace: r.trace_id, at: r.last_seen, instance: r.instance }, "Follow", "The latest one's request end to end, in Investigate") : "")]))}
     <h4>Failing dependencies</h4>${table(["Type", "Target", "Role", "Failed", "Codes", "p95", "Last", ""], data.dependencies.map((r) => [
-      esc(r.type), `<span class="ai-msg">${esc(r.target)}</span>`, esc(r.role || ""), `${fmt(r.failed)} of ${fmt(r.total)}`,
-      codes(r.codes), msText(r.p95_ms), seen(r.last_seen),
-      r.trace_id ? aiInvestigate(data, { trace: r.trace_id }, "Follow", "A request with one of these failed calls, in Investigate") : ""]))}
+      r.type, markup(`<span class="ai-msg">${esc(r.target)}</span>`), r.role || "", markup(`${fmt(r.failed)} of ${fmt(r.total)}`),
+      markup(codes(r.codes)), markup(msText(r.p95_ms)), markup(seen(r.last_seen)),
+      markup(r.trace_id ? aiInvestigate(data, { trace: r.trace_id }, "Follow", "A request with one of these failed calls, in Investigate") : "")]))}
     <h4>Availability tests</h4>${data.availability.length ? table(["Test", "Location", "Runs", "Failed", "Last"], data.availability.map((r) => [
-      esc(r.test), esc(r.location), fmt(r.runs), r.failed ? `<span class="worse">${fmt(r.failed)}</span>` : "0", seen(r.lastSeen)]))
+      r.test, r.location, markup(fmt(r.runs)), markup(r.failed ? `<span class="worse">${fmt(r.failed)}</span>` : "0"), markup(seen(r.lastSeen))]))
       : '<p class="muted">No availability test ran in this window.</p>'}
     <details class="mon-query"><summary>Queries sent</summary>${data.queries.map((q) =>
       `<div class="muted">${esc(q.section)}</div><pre>${esc(q.query)}</pre>`).join("")}</details>`;

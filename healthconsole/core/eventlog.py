@@ -27,9 +27,10 @@ _NAMED = {"subscriptions", "resourcegroups", "managementgroups", "namespaces", "
           "services", "configmaps", "horizontalpodautoscalers", "poddisruptionbudgets", "repositories", "manifests",
           "tags", "packages"}
 # Never written: credentials in a URL, a header or an error message.
+SECRET_WORD = re.compile(r"password|passwd|secret|token|api[_-]?key|access[_-]?key|account[_-]?key|credential", re.I)
 _SECRETS = [(re.compile(r"(?i)\b(bearer)\s+[\w.~+/=-]+"), r"\1 [hidden]"),
             (re.compile(r"(?i)([?&](?:sig|signature|code|token|access_token|key|password|secret)=)[^&\s\"']+"), r"\1[hidden]"),
-            (re.compile(r"(?i)\b(password|secret|api[_-]?key|client_secret|token)(\s*[=:]\s*)[^\s,;\"']+"), r"\1\2[hidden]")]
+            (re.compile(rf"(?i)\b([\w.-]*(?:{SECRET_WORD.pattern})[\w.-]*)(\s*[=:]\s*)[^\s,;\"']+"), r"\1\2[hidden]")]
 
 _lock = threading.RLock()
 _state = {"dir": None, "keep_days": 30, "day": None}
@@ -73,11 +74,15 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def redact(text):
-    text = str(text if text is not None else "")
+def hide_secrets(text, mark="[hidden]"):
+    """`text` with bearer tokens and the value of every key=value whose key looks secret replaced by `mark`."""
     for pattern, replacement in _SECRETS:
-        text = pattern.sub(replacement, text)
-    return text[:MAX_TEXT]
+        text = pattern.sub(replacement.replace("[hidden]", mark), text)
+    return text
+
+
+def redact(text):
+    return hide_secrets(str(text if text is not None else ""))[:MAX_TEXT]
 
 
 def _clean(value):

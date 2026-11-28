@@ -30,11 +30,11 @@ def test_a_full_pool_that_can_still_grow_is_not_a_finding():
 
 def test_a_full_pool_that_cannot_grow_says_why():
     _, at_max = pool_findings({"user": {"autoscale": True, "min": 2, "max": 8}})
-    assert at_max == ["Pool user: CPU requests are 88% of allocatable, and it's at its maximum of 8 nodes"]
+    assert at_max == ["Pool user: 88% of its CPU is reserved (pods' requests), and it's at its maximum of 8 nodes"]
     _, fixed = pool_findings({"user": {"autoscale": False, "count": 8}})
-    assert fixed == ["Pool user: CPU requests are 88% of allocatable, and its size is fixed"]
+    assert fixed == ["Pool user: 88% of its CPU is reserved (pods' requests), and its size is fixed"]
     row, unknown = pool_findings({})
-    assert unknown == ["Pool user: CPU requests are 88% of allocatable, and its autoscaler range couldn't be read"]
+    assert unknown == ["Pool user: 88% of its CPU is reserved (pods' requests), and its autoscaler range couldn't be read"]
     assert row["can_grow"] is None and row["req_cpu_at_max"] is None
 
 

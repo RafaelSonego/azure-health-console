@@ -113,7 +113,7 @@ function drawChart(node, def, data) {
     const values = s.points.map((p) => p[1]).filter((v) => v != null);
     const last = values.at(-1);
     const avg = values.reduce((a, b) => a + b, 0) / (values.length || 1);
-    return [esc(s.label), fmt(last), fmt(Math.max(...values)), fmt(avg)];
+    return [s.label, markup(fmt(last)), markup(fmt(Math.max(...values))), markup(fmt(avg))];
   });
   $("m-table").innerHTML = table(["Series", "Latest", "Max", "Average"], stats)
     + (data.truncated ? '<p class="muted">Showing the top 8 series.</p>' : "");

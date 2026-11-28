@@ -183,7 +183,8 @@ def test_graph_reads_only_the_own_groups_path_and_follows_pages():
                         ("GET", f"{user}/appRoleAssignments"),
                         ("GET", "https://graph.microsoft.com/v1.0/users/someone@example.com"),
                         ("GET", "https://graph.microsoft.com/v1.0/groups"),
-                        ("GET", "https://evil.example/v1.0/me/transitiveMemberOf/microsoft.graph.group")):
+                        ("GET", "https://evil.example/v1.0/me/transitiveMemberOf/microsoft.graph.group"),
+                        ("GET", "http://graph.microsoft.com/v1.0/users")):
         with _pytest.raises(WriteBlocked):
             graph.check_graph_read(method, url)
 

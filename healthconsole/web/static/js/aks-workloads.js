@@ -212,27 +212,152 @@ function workloadDetailRow(button, clusterId, target) {
     (box, head) => openWorkload(box, head, clusterId, target), [label, label]);
 }
 
-async function loadWorkloadDetail(box, head, clusterId, target) {
-  box.innerHTML = loading("Reading it from the Kubernetes API: the workload, its HPA, pods, metrics and events…");
+// A workload's reads, kept per panel for the workload it shows: the details once for every tab, history and YAML the
+// first time their tab opens. "Go to workload" reuses one panel, so another workload starts afresh.
+function workloadCache(box, target) {
+  const key = `${target.namespace}|${target.kind}|${target.workload}`;
+  if (!box.wl || box.wl.key !== key) box.wl = { key };
+  return box.wl;
+}
+const once = (cache, name, read) => (cache[name] ||= read().catch((error) => ({ error: error.message })));
+
+async function loadWorkloadView(box, head, clusterId, target, view, cache) {
   const params = { cluster: clusterId, namespace: target.namespace, kind: target.kind, workload: target.workload };
-  const d = await api("api/workload/detail", { params }).catch((error) => ({ error: error.message }));
-  if (d.error || !d.available) { box.innerHTML = noticeHtml(d.error || d.reason); return; }
-  head.innerHTML = `${esc(target.kind)} ${esc(target.namespace)}/${esc(target.workload)} <span class="muted">via ${esc(d.source || "the Kubernetes API")}</span>`;
-  box.innerHTML = workloadDetailHtml(d) + [(d.yaml || {}).workload, (d.yaml || {}).hpa].map((y) => yamlFoldHtml(y, clusterId)).join("")  /* JSON keys arrive sorted */ + `<h5>CPU and memory over time, runtime memory</h5><div class="wl-history">${loading("Reading 7 and 30 days of CPU and memory…")}</div>`;
+  box.innerHTML = loading("Reading it from the Kubernetes API: the workload, its HPA, pods, metrics and events…");
+  const read = await once(cache, "detail", () => api("api/workload/detail", { params }));
+  if (!box.isConnected) return;
+  // Without the Kubernetes API, Memory & history and Export still answer from Container Insights or the monitoring tool.
+  const apiDown = !!(read.error || !read.available);
+  const d = apiDown ? { containers: [], pods: [], findings: [], overview: { namespace: target.namespace } } : read;
+  head.innerHTML = `${esc(target.kind)} ${esc(target.namespace)}/${esc(target.workload)} <span class="muted">${apiDown ? "· Kubernetes API not read" : `via ${esc(d.source || "the Kubernetes API")}`}</span>`;
+  if (apiDown && view !== "history") {
+    box.innerHTML = `${noticeHtml(`The Kubernetes API couldn't be read: ${read.error || read.reason}`)}
+      <p>This tab needs it. <strong>Memory &amp; history</strong> and <strong>Export</strong> still work: they read Container Insights or the
+        monitoring tool picked in the Scope bar, without the overview, HPA, containers, pods or YAML.</p>
+      <p><button type="button" class="primary" data-wl-open-history>Open Memory &amp; history</button></p>`;
+    box.querySelector("[data-wl-open-history]").addEventListener("click", () => box.parentElement.querySelector('.wl-bar [data-wl-view="history"]').click());
+    return;
+  }
+  if (view === "detail") { box.innerHTML = workloadDetailHtml(d, "overview"); return; }
+  if (view === "pods") { box.innerHTML = workloadDetailHtml(d, "pods"); return; }
+  if (view === "yaml") {
+    box.innerHTML = loading("Reading its YAML and what's around it: revisions, HPA, PDB, Services, ConfigMaps, namespace rules…");
+    const y = await once(cache, "yaml", () => api("api/workload/yaml", { params }));
+    if (!box.isConnected) return;
+    if (y.error || !y.available) { box.innerHTML = noticeHtml(y.error || y.reason); return; }
+    box.innerHTML = workloadYamlHtml(y);
+    wireWorkloadYaml(box, y, d, clusterId, target);
+    return;
+  }
+  box.innerHTML = `<h5>CPU and memory over time, runtime memory</h5><div class="wl-history">${loading("Reading 7 and 30 days of CPU and memory…")}</div>
+    <h5>Memory over 7 days, pod by pod</h5><div class="wl-memory">${loading("Reading each pod's memory over 7 days…")}</div>`;
   const targets = Object.fromEntries(((d.hpa || {}).metrics || []).filter((m) => m.type === "Utilization" && typeof m.target === "number")
     .map((m) => [`target_${m.resource}`, m.target]));
   const tool = monitorTool();
-  const h = await api("api/workload/history", { params: { ...params, ...targets, ...(tool ? toolParams(tool) : {}) } }).catch((error) => ({ error: error.message }));
-  const out = box.querySelector(".wl-history");
+  const [h, m] = await Promise.all([
+    once(cache, "history", () => api("api/workload/history", { params: { ...params, ...targets, ...(tool ? toolParams(tool) : {}) } })),
+    once(cache, "memory", () => api("api/workload/memory", { params: { ...params, ...(d.last_rollout ? { rollout: d.last_rollout } : {}), ...(tool ? toolParams(tool) : {}) } }))]);
+  const out = box.querySelector(".wl-history"), memBox = box.querySelector(".wl-memory");
   if (out) out.innerHTML = h.error ? noticeHtml(h.error) : workloadHistoryHtml(h, d);
-  if (!box.isConnected) return;
-  box.insertAdjacentHTML("beforeend", `<h5>Memory over 7 days, pod by pod</h5><div class="wl-memory">${loading("Reading each pod's memory over 7 days…")}</div>`);
-  const m = await api("api/workload/memory", { params: { ...params, ...(d.last_rollout ? { rollout: d.last_rollout } : {}), ...(tool ? toolParams(tool) : {}) } })
-    .catch((error) => ({ error: error.message }));
-  const memBox = box.querySelector(".wl-memory");
   if (!memBox) return;
   memBox.innerHTML = m.error ? noticeHtml(m.error) : workloadMemoryHtml(m, d);
   if (m.found) drawMemoryChart(memBox.querySelector("canvas"), m);
+}
+
+// The YAML tab: a row of chips per group picks one thing, shown below in one place (never a scroll to find it).
+const YAML_GROUPS = [["workload", "This workload"], ["config", "Config it uses"], ["traffic", "Traffic"], ["namespace", "Namespace rules"]];
+function workloadYamlHtml(y) {
+  const chip = (key, label, title = "") => `<button type="button" class="yaml-chip" data-yaml-pick="${esc(key)}"${title ? ` title="${esc(title)}"` : ""}>${label}</button>`;
+  const kept = (y.history.kept || []).length;
+  const rows = YAML_GROUPS.map(([group, label]) => {
+    const chips = y.objects.map((o, i) => [o, i]).filter(([o]) => o.group === group).map(([o, i]) => chip(`o${i}`, `${esc(o.kind)} <span class="muted">${esc(o.name)}</span>`));
+    if (group === "workload") {
+      chips.splice(1, 0, chip("changes", `Changes between versions <span class="muted">${kept ? `${fmt(kept)} older kept` : "none kept"}</span>`, "What changed in the pod template from one revision to the next"));
+      chips.push(chip("pods", "A running pod", "What actually runs: webhooks can add sidecars or default limits the template doesn't have"));
+    }
+    if (group === "config" && y.secrets.length) chips.push(`<span class="muted" title="A Secret's content is never read">Secrets, names only: ${esc(y.secrets.join(", "))}</span>`);
+    if (group === "traffic" && !chips.length) chips.push('<span class="muted">No Service selects its pods, and no NetworkPolicy applies to them.</span>');
+    if (group === "namespace" && !chips.length) chips.push('<span class="muted">No LimitRange or ResourceQuota in this namespace.</span>');
+    return chips.length ? `<div class="yaml-group"><span class="muted">${label}</span><div>${chips.join("")}</div></div>` : "";
+  }).join("");
+  const unread = Object.entries(y.unreadable || {});
+  return `${unread.length ? noticeHtml(`Not everything could be read (missing here doesn't mean absent): ${unread.map(([k, why]) => `${k}: ${why}`).join("; ")}`) : ""}
+    <div class="yaml-picker">${rows}</div><div class="yaml-shown"></div>`;
+}
+
+function wireWorkloadYaml(box, y, d, clusterId, target) {
+  const shown = box.querySelector(".yaml-shown");
+  const show = (key) => {
+    box.querySelectorAll("[data-yaml-pick]").forEach((b) => b.classList.toggle("on", b.dataset.yamlPick === key));
+    shown.innerHTML = key === "changes" ? yamlChangesHtml(y.history, target)
+      : key === "pods" ? yamlPodsHtml(d)
+        : yamlObjectHtml(y.objects[Number(key.slice(1))], y, clusterId);
+  };
+  box.querySelector(".yaml-picker").addEventListener("click", (event) => {
+    const pick = event.target.closest("[data-yaml-pick]");
+    if (pick) show(pick.dataset.yamlPick);
+  });
+  shown.addEventListener("change", (event) => {
+    if (event.target.matches("[data-diff-against]")) shown.querySelector(".yaml-diff-out").innerHTML = diffHtml(y.history, Number(event.target.value), target);
+  });
+  show(y.objects.length ? "o0" : "changes");
+}
+
+function yamlObjectHtml(o, y, clusterId) {
+  if (!o) return "";
+  let extra = "";
+  if (o.kind === "Service") {
+    const svc = (y.services || []).find((s) => s.service === o.name) || { pods: [], ports: [] };
+    const ready = svc.pods.filter((p) => p.ready).length;
+    extra = `<p><strong>${fmt(ready)} of ${fmt(svc.pods.length)} pod(s) ready behind it</strong> <span class="muted">· ${esc(svc.type)}${svc.cluster_ip ? ` ${esc(svc.cluster_ip)}` : ""}
+      · ports ${esc(svc.ports.join(", ") || "none")}</span></p>
+      ${svc.pods.length ? table(["Pod behind it", "Ready", "Node"], svc.pods.map((p) => [p.pod,
+        markup(p.ready ? '<span class="ok">ready</span>' : `<span class="txt-critical">not ready</span>${p.terminating ? ' <span class="muted">(terminating)</span>' : ""}`),
+        p.node]), "yaml-endpoints") : '<p class="txt-warning">No pod behind it: traffic sent to it has nowhere to go.</p>'}`;
+  }
+  if (o.kind === "LimitRange" && (y.container_defaults || []).length) {
+    extra = `<p class="muted">What a container gets when it sets none itself (why a request or limit can appear that the YAML above doesn't set):</p>
+      <ul>${y.container_defaults.filter((f) => f.startsWith(`${o.name}:`)).map((f) => `<li>${esc(f.slice(o.name.length + 2))}</li>`).join("")}</ul>`;
+  }
+  return `<h5>${esc(o.kind)} ${esc(o.name)}${o.note ? ` <span class="muted">· ${esc(o.note)}</span>` : ""}</h5>${extra}${yamlViewHtml(o, clusterId)}`;
+}
+
+function yamlPodsHtml(d) {
+  const pods = (d.pods || []).slice(0, 10);
+  return `<h5>A running pod</h5><p class="muted">A pod's own YAML is what actually runs: admission webhooks can add containers (a service-mesh sidecar),
+    default requests or limits, or volumes the template above doesn't have. Open one to see its YAML tab.</p>
+    ${pods.length ? `<p>${pods.map((p) => podButton(d.overview.namespace, p.pod)).join(" ")}</p>${(d.pods || []).length > pods.length ? `<p class="muted">The first ${pods.length} of ${fmt(d.pods.length)}; all are on Pods &amp; events.</p>` : ""}`
+      : '<p class="muted">No pod is running now.</p>'}`;
+}
+
+function yamlChangesHtml(hist, target) {
+  if (!hist.current) {
+    return `<h5>Changes between versions</h5><p class="muted">No revision of it could be read: Kubernetes keeps them as ReplicaSets (a Deployment) or
+      ControllerRevisions (a StatefulSet or DaemonSet), and none were found for this ${esc(target.kind)}.</p>`;
+  }
+  const c = hist.current, when = (r) => (r.created ? `${seen(r.created)}` : "time unknown");
+  const head = `<h5>Changes between versions</h5>
+    <p>Now running <strong>revision ${fmt(c.revision)}</strong>, since ${when(c)} <span class="muted">(${esc(c.from)})</span>.</p>`;
+  if (!hist.kept.length) {
+    return `${head}<p class="muted">Only this revision is kept, so there's nothing to compare. Kubernetes keeps older ones up to the workload's
+      <code>revisionHistoryLimit</code> (10 unless set).</p>`;
+  }
+  return `${head}<p><label>Compared with <select data-diff-against>${hist.kept.map((r) => `<option value="${r.revision}">revision ${fmt(r.revision)} · started ${esc(sinceText(r.created))} ago</option>`).join("")}</select></label></p>
+    <p class="muted">Only the pod template is compared: images, env, requests and limits, probes, volumes, labels and annotations. Env values are never shown; one
+      that changed reads <code>‹hidden: changed›</code>. Lines with − were in the older revision, lines with + are in the current one.</p>
+    <div class="yaml-diff-out">${diffHtml(hist, hist.kept[0].revision, target)}</div>`;
+}
+
+function diffHtml(hist, revision, target) {
+  const r = hist.kept.find((k) => k.revision === revision);
+  if (!r) return "";
+  const cmd = `kubectl rollout history ${target.kind.toLowerCase()}/${target.workload} -n ${target.namespace} --revision=`;
+  const tools = `<p class="muted">The same with kubectl: <code>${esc(cmd)}${r.revision}</code> and <code>${esc(cmd)}${hist.current.revision}</code></p>`;
+  if (!r.diff.lines.length) return `<p class="ok">✓ The pod templates of revisions ${fmt(r.revision)} and ${fmt(hist.current.revision)} are the same.</p>${tools}`;
+  const cls = { "+": "d-add", "-": "d-del", "@": "d-hunk", " ": "d-ctx" };
+  return `<pre class="yaml diff">${r.diff.lines.map(([op, text]) => (op === "@" ? '<span class="d-hunk">⋯</span>'
+    : `<span class="${cls[op]}">${op === " " ? " " : op} ${esc(text)}</span>`)).join("")}</pre>
+    ${r.diff.truncated ? '<p class="muted">The first 400 changed lines; the rest are left out.</p>' : ""}${tools}`;
 }
 
 // A workload's memory week: facts to read a memory problem from (a climb that resets on restart, a jump after a rollout),
@@ -242,24 +367,28 @@ function workloadMemoryHtml(m, d) {
   if (!m.found) return `<p class="muted">${esc(m.reason || "No memory history for this workload.")}</p>${sent}`;
   const limit = (d.containers || []).reduce((sum, c) => sum + (c.memory.limit || 0), 0) || null;
   const r = m.rollout;
-  const side = (x) => (x ? [memText(x.memory_per_pod), fmt(x.pods), fmt(x.restarts)] : ["–", "–", "–"]);
+  const side = (x) => (x ? [markup(memText(x.memory_per_pod)), markup(fmt(x.pods)), markup(fmt(x.restarts))] : ["–", "–", "–"]);
   const around = r ? `<p><strong>Last rollout ${esc(new Date(r.at).toLocaleString())}</strong> <span class="muted">(${esc(sinceText(r.at))} ago): the 24 hours
       before against the 24 after</span></p>${table(["", "Memory per pod (average)", "Pods running (average)", "Restarts"],
       [["Before", ...side(r.before)], ["After", ...side(r.after)]], "wl-rollout")}`
     : `<p class="muted">${d.last_rollout ? `The last rollout (${esc(new Date(d.last_rollout).toLocaleString())}) is outside these 7 days, or one side has too little data to compare.`
       : "No rollout time is known for this workload (only a Deployment's is), so there's no before and after."}</p>`;
-  const rows = m.pods.map((p) => [esc(p.pod), `<span data-v="${new Date(p.started).getTime()}" title="${esc(new Date(p.started).toLocaleString())}">${esc(sinceText(p.started))} ago</span>`,
-    `<span data-v="${p.now_mib}">${memText(p.now_mib)}</span>${limit ? ` <span class="muted">${fmt(Math.round(100 * p.now_mib / limit))}% of limit</span>` : ""}`,
-    `<span data-v="${p.peak_mib}">${memText(p.peak_mib)}</span>`,
-    p.growth_mib_h == null ? '<span class="muted" data-v="0" title="Fewer than 6 hours of readings">–</span>' : `<span data-v="${p.growth_mib_h}">${p.growth_mib_h > 0 ? "+" : ""}${fmt(p.growth_mib_h)} MiB/h</span>`,
-    p.restarts ? `<span class="worse">${fmt(p.restarts)}</span>` : "0", p.oom ? `<span class="worse">${fmt(p.oom)}</span>` : "0"]);
+  const rows = m.pods.map((p) => [p.pod, markup(p.before_window
+    ? `<span class="muted" data-v="0" title="Its first reading is at the start of these 7 days: it started earlier">before these 7 days</span>`
+    : `<span data-v="${new Date(p.started).getTime()}" title="${esc(new Date(p.started).toLocaleString())}">${esc(sinceText(p.started))} ago</span>`),
+    markup(`<span data-v="${p.now_mib}">${memText(p.now_mib)}</span>${limit ? ` <span class="muted">${fmt(Math.round(100 * p.now_mib / limit))}% of limit</span>` : ""}`),
+    markup(`<span data-v="${p.peak_mib}">${memText(p.peak_mib)}</span>`),
+    markup(p.growth_mib_h == null ? '<span class="muted" data-v="0" title="Fewer than 6 hours of readings">–</span>' : `<span data-v="${p.growth_mib_h}">${p.growth_mib_h > 0 ? "+" : ""}${fmt(p.growth_mib_h)} MiB/h</span>`),
+    markup(p.restarts ? `<span class="near">${fmt(p.restarts)}</span>` : "0"), markup(p.oom ? `<span class="worse">${fmt(p.oom)}</span>` : "0")]);
   return `<p class="muted">Each line is one pod's memory (working set, its containers added up), hour by hour, from <strong>${esc(m.source)}</strong>.
       ▲ marks a restart, ✕ an OOM kill${r ? ", the dashed line the last rollout" : ""}. A pod whose memory climbs steadily and drops back when it
-      restarts behaves differently from one that stays flat; <em>growth</em> is how fast each pod's memory rose since it started.</p>
+      restarts behaves differently from one that stays flat; <em>growth</em> is how fast each pod's memory rose over the hours shown
+      (since it started, or since these 7 days began). Each point is an hourly average, so a spike shorter than an hour shows lower than it was:
+      the true maximum is in <em>CPU and memory over time</em>.</p>
     <p><strong>Median growth ${m.median_growth_mib_h == null ? "–" : `${m.median_growth_mib_h > 0 ? "+" : ""}${fmt(m.median_growth_mib_h)} MiB/h`}</strong>
       <span class="muted">across ${fmt(m.pods.length)} pod(s) seen in 7 days${m.pods.length > m.chart.length ? `; the ${fmt(m.chart.length)} most recent are drawn` : ""}</span></p>
     <div class="wl-memory-chart"><canvas></canvas></div>${around}
-    ${table(["Pod", "Started", "Memory now", "Peak", "Growth", "Restarts", "OOM kills"], rows, "wl-memory-pods")}${sent}`;
+    ${table(["Pod", "Started", "Memory now", "Highest hourly average", "Growth", "Restarts", "OOM kills"], rows, "wl-memory-pods")}${sent}`;
 }
 
 function drawMemoryChart(canvas, m) {
@@ -286,7 +415,7 @@ function drawMemoryChart(canvas, m) {
 }
 
 
-function workloadDetailHtml(d) {
+function workloadDetailHtml(d, part = "overview") {
   const o = d.overview, h = d.hpa;
   const roll = (o.strategy || {}).rollingUpdate || {};
   const head = `<p><strong>${fmt(o.ready ?? 0)} of ${fmt(o.desired ?? 0)} ready</strong>${o.updated != null ? ` · ${fmt(o.updated)} on the latest version` : ""}
@@ -297,8 +426,9 @@ function workloadDetailHtml(d) {
     <p class="muted">Images: ${(o.images || []).map((i) => `<code>${esc(i)}</code>`).join(", ")}</p>`;
   const unread = Object.entries(d.unreadable || {}).map(([k, why]) => `<p class="muted">Couldn't read its ${esc(k.replace("_", " "))}: ${esc(why)}</p>`).join("");
   const findings = (d.findings || []).length ? `<h5>What the checks say</h5>${table(["", "Problem", "What to do"], d.findings.map((f) => [
-    pill(SEVERITY_STATUS[f.severity]), `${esc(f.problem)}${f.container ? ` <span class="muted">(${esc(f.container)})</span>` : ""}<br><span class="muted">${esc(f.why)}</span>`, `${esc(f.action)}${ruleHtml(f.rule)}`]), "wl-findings")}` : "";
-  return head + unread + findings + workloadHpaHtml(h, d) + workloadContainersHtml(d) + workloadPodsHtml(d) + workloadEventsHtml(d);
+    markup(pill(SEVERITY_STATUS[f.severity])), markup(`${esc(f.problem)}${f.container ? ` <span class="muted">(container ${esc(f.container)})</span>` : ""}<br><span class="muted">${esc(f.why)}</span>`), markup(`${esc(f.action)}${ruleHtml(f.rule)}`)]), "wl-findings")}` : "";
+  if (part === "pods") return unread + workloadPodsHtml(d) + workloadEventsHtml(d);
+  return head + unread + findings + workloadHpaHtml(h, d) + workloadContainersHtml(d);
 }
 
 // An HPA condition in words: ScalingLimited is good when False (within min and max); the others when True.
@@ -315,13 +445,13 @@ function workloadHpaHtml(h, d) {
       : `<strong>${esc(h.decides)}</strong> decides: it asks for ${fmt(h.wants)} pods (min ${fmt(h.min)}, max ${fmt(h.max)}).`;
   const metrics = table(["Metric", "Target", "Now", "Pods it asks for"], h.metrics.map((m) => {
     const unit = m.type === "Utilization" ? "% of request" : "";
-    return [`${esc(m.resource)}${m.resource === h.decides ? ` ${pillHtml(h.limited ? "critical" : "info", h.limited ? "holds it at max" : "sets the count", { rank: null, title: "The metric whose reading decides how many pods the HPA asks for" })}` : ""}`,
-      `${esc(m.target)}${unit ? `% <span class="muted">${unit.slice(2)}</span>` : ""}`, m.current == null ? "–" : `${esc(m.current)}${unit ? "%" : ""}`,
-      m.asks == null ? "–" : fmt(m.asks) + (m.asks > h.max ? ` <span class="muted">(capped at ${fmt(h.max)})</span>` : m.asks < h.min ? ` <span class="muted">(min ${fmt(h.min)})</span>` : "")];
+    return [markup(`${esc(m.resource)}${m.resource === h.decides ? ` ${pillHtml(h.limited ? "critical" : "info", h.limited ? "holds it at max" : "sets the count", { rank: null, title: "The metric whose reading decides how many pods the HPA asks for" })}` : ""}`),
+      markup(`${esc(m.target)}${unit ? `% <span class="muted">${unit.slice(2)}</span>` : ""}`), markup(m.current == null ? "–" : `${esc(m.current)}${unit ? "%" : ""}`),
+      markup(m.asks == null ? "–" : fmt(m.asks) + (m.asks > h.max ? ` <span class="muted">(capped at ${fmt(h.max)})</span>` : m.asks < h.min ? ` <span class="muted">(min ${fmt(h.min)})</span>` : ""))];
   }), "wl-hpa");
   const conditions = table(["Condition", "Status", "Reason", "Kubernetes says", "Since"], (h.conditions || []).map((c) => [
-    esc(c.type), `${esc(c.status)} ${hpaConditionHtml(c)}`,
-    esc(c.reason || ""), `<span class="muted ai-msg">${esc(c.message || "")}</span>`, c.lastTransitionTime ? seen(c.lastTransitionTime) : "–"]), "wl-hpa-conditions");
+    c.type, markup(`${esc(c.status)} ${hpaConditionHtml(c)}`),
+    c.reason || "", markup(`<span class="muted ai-msg">${esc(c.message || "")}</span>`), markup(c.lastTransitionTime ? seen(c.lastTransitionTime) : "–")]), "wl-hpa-conditions");
   const down = (h.behavior || {}).scaleDown, up = (h.behavior || {}).scaleUp;
   const behave = (name, b) => (b ? `${name}: wait ${fmt(b.stabilizationWindowSeconds ?? (name === "Scale down" ? 300 : 0))} s${(b.policies || []).map((p) => `, ${esc(p.type)} ${fmt(p.value)} per ${fmt(p.periodSeconds)} s`).join("")}` : "");
   const pinned = h.at_max_since ? `<p><strong>At its maximum for ${esc(sinceText(h.at_max_since))}</strong> <span class="muted">· since
@@ -337,21 +467,21 @@ function workloadHpaHtml(h, d) {
 function workloadContainersHtml(d) {
   const probe = (p) => (p ? `${esc(p.how)}${p.initialDelaySeconds ? `, after ${fmt(p.initialDelaySeconds)} s` : ""}${p.periodSeconds ? `, every ${fmt(p.periodSeconds)} s` : ""}` : '<span class="muted">none</span>');
   const rows = d.containers.map((c) => [
-    `<strong>${esc(c.name)}</strong>${c.sidecar ? ' <span class="muted">sidecar</span>' : ""}`,
-    `${cpuText(c.cpu.request)} / ${cpuText(c.cpu.limit)}`, `${cpuText(c.cpu.used)}${ofRequest(c.cpu.of_request)}`,
-    `${memText(c.memory.request)} / ${memText(c.memory.limit)}`, `${memText(c.memory.used)}${ofRequest(c.memory.of_request)}${c.memory.of_limit != null ? ` <span class="muted">${fmt(c.memory.of_limit)}% of limit</span>` : ""}`,
-    `<span class="muted">start: ${probe(c.probes.startup)}<br>ready: ${probe(c.probes.readiness)}<br>live: ${probe(c.probes.liveness)}</span>`,
-    runtimeCapHtml(c.runtime_cap) + ((c.memory_flags || []).length ? `<div class="muted">${c.memory_flags.map((f) => f.flag
-      ? `<code>${esc(f.flag)}</code> ${esc(f.source)}` : `${esc(f.source)}: ${esc(f.note)}`).join("<br>")}</div>` : "")]);
+    markup(`<strong>${esc(c.name)}</strong>${c.sidecar ? ' <span class="muted">sidecar</span>' : ""}`),
+    markup(`${cpuText(c.cpu.request)} / ${cpuText(c.cpu.limit)}`), markup(`${cpuText(c.cpu.used)}${ofRequest(c.cpu.of_request)}`),
+    markup(`${memText(c.memory.request)} / ${memText(c.memory.limit)}`), markup(`${memText(c.memory.used)}${ofRequest(c.memory.of_request)}${c.memory.of_limit != null ? ` <span class="muted">${fmt(c.memory.of_limit)}% of limit</span>` : ""}`),
+    markup(`<span class="muted">start: ${probe(c.probes.startup)}<br>ready: ${probe(c.probes.readiness)}<br>live: ${probe(c.probes.liveness)}</span>`),
+    markup(runtimeCapHtml(c.runtime_cap) + ((c.memory_flags || []).length ? `<div class="muted">${c.memory_flags.map((f) => f.flag
+      ? `<code>${esc(f.flag)}</code> ${esc(f.source)}` : `${esc(f.source)}: ${esc(f.note)}`).join("<br>")}</div>` : ""))]);
   const mounts = d.containers.flatMap((c) => (c.mounts || []).filter((m) => m.kind === "emptyDir").map((m) =>
-    `${esc(c.name)}: <code>${esc(m.path)}</code> emptyDir${m.memory ? " in memory" : " on the node's disk"}${m.size_limit ? `, limit ${esc(m.size_limit)}` : ", no size limit"}`));
+    `container ${esc(c.name)}: <code>${esc(m.path)}</code> emptyDir${m.memory ? " in memory" : " on the node's disk"}${m.size_limit ? `, limit ${esc(m.size_limit)}` : ", no size limit"}`));
   const notes = d.containers.flatMap((c) => (c.notes || []).map((n) => `${esc(c.name)}: ${esc(n)}`));
   return `<h5>Containers: requests against use ${kubeHowButton("runtime-memory", runtimeMemoryHow(d))}</h5>
     <p class="muted">Use is the average over its pods right now (metrics-server)${d.usage_live ? "" : ", not available on this cluster"}. The HPA compares use with the <em>request</em>;
       the limit is where a container is throttled (CPU) or killed (memory). <em>Runtime memory cap</em> is what its runtime (Java, Node.js,
       Go, .NET) is told it may use, against its limit. It's read from the Deployment's own env, command and args (only those flags, never the
       rest of a value); a cap set inside the image or through <code>envFrom</code> isn't seen.</p>
-    ${table(["Container", "CPU request / limit", "CPU used (of request)", "Memory request / limit", "Memory used (of request)", "Probes", "Runtime memory cap"], rows, "wl-containers")}
+    ${table(["Container", "CPU request / limit", "CPU used, average per pod (of request)", "Memory request / limit", "Memory used, average per pod (of request)", "Probes", "Runtime memory cap"], rows, "wl-containers")}
     ${notes.length ? `<ul class="wl-notes">${notes.map((n) => `<li>${n}</li>`).join("")}</ul>` : ""}
     ${mounts.length ? `<p class="muted">Scratch volumes (counted in the pod's memory when in memory, or as page cache when written often): ${mounts.join(" · ")}</p>` : ""}`;
 }
@@ -384,28 +514,29 @@ function workloadPodsHtml(d) {
   return `<h5>Pods (${fmt(pods.length)})</h5>
     <p class="muted">On ${fmt((spread.nodes || []).length)} node(s)${zones ? `; ${zones}` : ""}${crowded ? `; most on one node: ${crowded}` : ""}.</p>
     ${table(["Pod", "Node (pool)", "Zone", "Ready", "Restarts", "Last exit", "Started", ""], pods.map((p) => [
-      podButton(d.overview.namespace, p.pod), `${esc(p.node)} <span class="muted">${esc(p.pool)}</span>`, esc(p.zone || "–"),
-      `${p.ready < p.containers ? pill("warning") + " " : ""}${fmt(p.ready)}/${fmt(p.containers)}${p.waiting ? ` <span class="muted">${esc(p.waiting)}</span>` : ""}`,
-      fmt(p.restarts), p.last_exit ? `${esc(p.last_exit.reason || "")} ${p.last_exit.code != null ? `(exit ${esc(p.last_exit.code)})` : ""} ${p.last_exit.at ? seen(p.last_exit.at) : ""}` : "–",
-      p.started ? seen(p.started) : "–", podLogsButton(d.overview.namespace, p.pod)]), "wl-pods")}`;
+      markup(podButton(d.overview.namespace, p.pod)), markup(`${esc(p.node)} <span class="muted">${esc(p.pool)}</span>`), p.zone || "–",
+      markup(`${p.ready < p.containers ? pill("warning") + " " : ""}${fmt(p.ready)}/${fmt(p.containers)}${p.waiting ? ` <span class="muted">${esc(p.waiting)}</span>` : ""}`),
+      markup(fmt(p.restarts)), markup(p.last_exit ? `${esc(p.last_exit.reason || "")} ${p.last_exit.code != null ? `(exit ${esc(p.last_exit.code)})` : ""} ${p.last_exit.at ? seen(p.last_exit.at) : ""}` : "–"),
+      markup(p.started ? seen(p.started) : "–"), markup(podLogsButton(d.overview.namespace, p.pod))]), "wl-pods")}`;
 }
 
 function workloadEventsHtml(d) {
   const events = d.events || [];
   return `<h5>Events</h5>${events.length ? table(["When", "Type", "Reason", "Object", "Count", "Message"], events.map((e) => [
-    e.at ? seen(e.at) : "–", e.type === "Warning" ? pill("warning") + " Warning" : esc(e.type || ""), esc(e.reason || ""), esc(e.object), fmt(e.count),
-    `<span class="muted ai-msg">${esc(e.message)}</span>`]), "wl-events")
+    markup(e.at ? seen(e.at) : "–"), markup(e.type === "Warning" ? pill("warning") + " Warning" : esc(e.type || "")), e.reason || "", e.object, markup(fmt(e.count)),
+    markup(`<span class="muted ai-msg">${esc(e.message)}</span>`)]), "wl-events")
     : '<p class="muted">No events about it, its pods or its HPA: Kubernetes keeps events about an hour.</p>'}`;
 }
 
 function workloadHistoryHtml(h, d) {
   const u = h.usage || {};
   const mib = (bytes) => (bytes == null ? null : bytes / 1048576);
-  const rows = (u.containers || []).map((c) => [esc(c.container),
-    `${cpuText(c.cpu.p95 * 1000)} / ${cpuText(c.cpu.p99 * 1000)} / ${cpuText(c.cpu.max_7d * 1000)}`, cpuText(c.cpu.max_30d * 1000),
-    `${memText(mib(c.memory.p95))} / ${memText(mib(c.memory.p99))} / ${memText(mib(c.memory.max_7d))}`, memText(mib(c.memory.max_30d))]);
-  const podCpu = d.containers.reduce((a, c) => a + (c.cpu.request || 0), 0), podMem = d.containers.reduce((a, c) => a + (c.memory.request || 0), 0);
-  const need = Object.entries(h.needed || {}).map(([res, n]) => {
+  const rows = (u.containers || []).map((c) => [c.container,
+    markup(`${cpuText(c.cpu.p95 * 1000)} / ${cpuText(c.cpu.p99 * 1000)} / ${cpuText(c.cpu.max_7d * 1000)}`), markup(cpuText(c.cpu.max_30d * 1000)),
+    markup(`${memText(mib(c.memory.p95))} / ${memText(mib(c.memory.p99))} / ${memText(mib(c.memory.max_7d))}`), markup(memText(mib(c.memory.max_30d)))]);
+  const known = (d.containers || []).length > 0;  // none without the Kubernetes API: nothing to compare with
+  const podCpu = (d.containers || []).reduce((a, c) => a + (c.cpu.request || 0), 0), podMem = (d.containers || []).reduce((a, c) => a + (c.memory.request || 0), 0);
+  const need = Object.entries(known ? h.needed || {} : {}).map(([res, n]) => {
     const now = res === "cpu" ? podCpu : podMem;
     const needed = res === "cpu" ? n.need * 1000 : mib(n.need);
     const text = res === "cpu" ? cpuText : memText;
@@ -416,13 +547,13 @@ function workloadHistoryHtml(h, d) {
            otherwise this metric keeps asking for more pods`}.</li>`;
   });
   const r = h.runtime || {};
-  const live = d.containers.reduce((a, c) => a + (c.memory.used || 0), 0);
+  const live = (d.containers || []).reduce((a, c) => a + (c.memory.used || 0), 0);
   const heapDays = (r.heap_daily || []).map(([, v]) => v).filter((v) => typeof v === "number");
   const runtime = r.found ? `<p>App <strong>${esc(r.app)}</strong> in ${esc(r.source)} <span class="muted">(${esc(r.why)})</span>:
       heap used ${memText(r.heap_used)} of ${memText(r.heap_max)} max (${memText(r.heap_committed)} committed), non-heap ${memText(r.non_heap_used)},
-      process ${memText(r.process)}; the pod's working set is ${memText(live)} now.</p>
+      process ${memText(r.process)}${known ? `; the pod's working set is ${memText(live)} now` : ""}.</p>
       ${heapDays.length ? `<p class="muted">Heap used per day over 30 days: ${memText(Math.min(...heapDays))} to ${memText(Math.max(...heapDays))}${Math.max(...heapDays) < 1.2 * Math.min(...heapDays) ? " (flat: no heap growth)" : ""}.</p>` : ""}
-      ${r.process && live > 1.3 * r.process ? `<p class="notice partial">The pod holds ${memText(live - r.process)} more than the app's process. That memory is outside the runtime:
+      ${known && r.process && live > 1.3 * r.process ? `<p class="notice partial">The pod holds ${memText(live - r.process)} more than the app's process. That memory is outside the runtime:
         usually files written in the container (logs, temp files, an emptyDir) kept as page cache, or another process. Kubernetes counts it, so the HPA does too.</p>` : ""}`
     : `<p class="muted">Runtime memory: ${esc(r.reason || "not read")}${r.app ? ` (app ${esc(r.app)})` : ""}</p>`;
   const queries = [...(u.queries || []), ...(r.queries || [])];
@@ -448,10 +579,10 @@ function dependenciesHtml(d) {
   const who = d.identities.length ? `<p class="muted">Identity: ${d.identities.map((i) => `${esc(i.name)} <span class="muted">(${esc(i.subject)})</span>`).join(", ")}</p>`
     : `<p class="muted">No workload identity found for ${esc(d.service_account ? `service account ${d.service_account}` : `namespace ${d.namespace}`)}.</p>`;
   const rows = table(["Resource", "Type", "From", "Host names", "Found in", "Identity's roles"], d.resources.map((r) => [
-    `${esc(r.name)} ${portalLinkHtml(r.id, { label: "↗", title: "Open it in the Azure portal" })}`, esc(r.type.split("/").slice(1).join("/")), esc(DEP_SOURCE[r.source] || r.source),
-    esc(r.hosts.join(", ")) || '<span class="muted">–</span>', `<span class="muted">${esc(r.found_in.join("; "))}</span>`,
-    esc([...r.roles, ...r.data_roles.map((x) => `${x} (data)`)].join(", ")) || '<span class="muted">none: uses a key or connection string</span>']), "dependencies");
-  const list = (title, items) => (items.length ? `<h4>${esc(title)}</h4>${table(["Host", "Found in"], items.map((x) => [esc(x.host), `<span class="muted">${esc(x.found_in.join("; "))}</span>`]))}` : "");
+    markup(`${esc(r.name)} ${portalLinkHtml(r.id, { label: "↗", title: "Open it in the Azure portal" })}`), r.type.split("/").slice(1).join("/"), DEP_SOURCE[r.source] || r.source,
+    markup(esc(r.hosts.join(", ")) || '<span class="muted">–</span>'), markup(`<span class="muted">${esc(r.found_in.join("; "))}</span>`),
+    markup(esc([...r.roles, ...r.data_roles.map((x) => `${x} (data)`)].join(", ")) || '<span class="muted">none: uses a key or connection string</span>')]), "dependencies");
+  const list = (title, items) => (items.length ? `<h4>${esc(title)}</h4>${table(["Host", "Found in"], items.map((x) => [x.host, markup(`<span class="muted">${esc(x.found_in.join("; "))}</span>`)]))}` : "");
   return `${flag}${who}${d.resources.length ? rows : '<p class="muted">No Azure resources found.</p>'}
     ${d.broad_roles.length ? `<p class="muted">Also holds ${d.broad_roles.map((b) => `${esc(b.role)} on ${esc(b.scope)}`).join("; ")}.</p>` : ""}
     ${list("Services in the cluster", d.in_cluster)}${list("Other hosts (not an Azure resource in scope)", d.other_hosts)}
@@ -563,19 +694,45 @@ function wireGoTo(body, node, list, tool) {
 // One workload's Details and Dependencies in one panel (Go to workload, or a workload's name on any line):
 // Details first, Dependencies read when picked.
 const DEP_KINDS = ["Deployment", "StatefulSet", "DaemonSet"];
-const WORKLOAD_VIEWS = [["detail", "Details"], ["deps", "Dependencies"]];
-function openWorkload(box, head, clusterId, target, view = "detail") {
-  box.innerHTML = `<nav class="wl-views" aria-label="What to show">${WORKLOAD_VIEWS.map(([key, label]) =>
-    `<button type="button" class="link${key === view ? " on" : ""}" data-wl-view="${key}" ${key === view ? 'aria-current="true"' : ""}>${label}</button>`).join(" · ")}</nav><div class="wl-view"></div>`;
-  box.querySelector(".wl-views").addEventListener("click", (event) => {
+// A workload's panel: what it is and what the checks say, its pods, its memory over time, its YAML with what changed
+// between revisions, and its dependencies. The tab last picked opens next time, in this browser.
+const WORKLOAD_VIEWS = [["detail", "Overview"], ["pods", "Pods & events"], ["history", "Memory & history"], ["yaml", "YAML & changes"], ["deps", "Dependencies"]];
+// An export read again on the server (a workload's, or the cluster's workloads'): the button says so until the file is saved.
+async function exportFrom(button, path, params, fallback) {
+  if (button.disabled) return;
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "Reading it again…";
+  try {
+    await download(path, params, fallback);
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+function openWorkload(box, head, clusterId, target, view =stored.choice("ahc.wlView", WORKLOAD_VIEWS.map(([key]) => key), "detail")) {
+  const cache = workloadCache(box, target);
+  const exportTitle = "Reads it again now (Kubernetes, Container Insights or the monitoring tool) and saves every tab's numbers, with the queries sent";
+  box.innerHTML = `<div class="wl-bar"><nav class="seg wl-views" role="tablist" aria-label="What to show">${WORKLOAD_VIEWS.map(([key, label]) =>
+    `<button type="button" role="tab" class="${key === view ? "active" : ""}" aria-selected="${key === view}" data-wl-view="${key}">${label}</button>`).join("")}</nav>
+    <span class="spacer"></span><button type="button" data-wl-export="md" title="${exportTitle}">Export Markdown</button>
+    <button type="button" data-wl-export="pdf" title="${exportTitle}">Export PDF</button></div><div class="wl-view"></div>`;
+  box.querySelector(".wl-bar").addEventListener("click", async (event) => {
     const pick = event.target.closest("[data-wl-view]");
     if (pick && pick.dataset.wlView !== view) openWorkload(box, head, clusterId, target, pick.dataset.wlView);
+    const exp = event.target.closest("[data-wl-export]");
+    const tool = exp && monitorTool();  // the same monitoring tool its tabs read, or the export falls back to Container Insights
+    if (exp) exportFrom(exp, "api/workload/export", { cluster: clusterId, namespace: target.namespace, kind: target.kind, workload: target.workload,
+      format: exp.dataset.wlExport, ...(tool ? toolParams(tool) : {}) }, `workload.${exp.dataset.wlExport}`);
   });
+  stored.set("ahc.wlView", view === "detail" ? null : view);
   const inner = box.querySelector(".wl-view");
   head.innerHTML = `${esc(target.kind)} ${esc(target.namespace)}/${esc(target.workload)}`;
   const params = { namespace: target.namespace, kind: target.kind, workload: target.workload };
   if (view === "deps") loadDependencies(inner, { id: clusterId, ...params });
-  else loadWorkloadDetail(inner, head, clusterId, target);
+  else loadWorkloadView(inner, head, clusterId, target, view, cache);
 }
 
 // ---------------------------------------------------------------- pod details (Workloads)
@@ -595,9 +752,13 @@ async function openSetting(name) {
   row.classList.add("flash");
   setTimeout(() => row.classList.remove("flash"), 2500);
 }
+// The same for a whole pane ("Settings → Integrations").
+const paneLink = (pane, label) => `<button type="button" class="link setting-link" data-open-pane="${esc(pane)}">${esc(label)}</button>`;
 document.addEventListener("click", (event) => {
   const link = event.target.closest("[data-open-setting]");
   if (link) { event.preventDefault(); openSetting(link.dataset.openSetting); }
+  const pane = event.target.closest("[data-open-pane]");
+  if (pane) { event.preventDefault(); showView("settings"); showSettingsPane(pane.dataset.openPane); }
 });
 // Triage cards whose result a setting decides.
 const CARD_SETTINGS = { autoscale: "triage.capacity_near_max_percent", service_health: "triage.resolved_hours",
@@ -631,7 +792,18 @@ async function loadPodDetail(box, head, clusterId, target) {
     .catch((error) => ({ available: false, reason: error.message }));
   if (!d.available) { box.innerHTML = noticeHtml(d.reason); return; }
   head.innerHTML = `Pod ${esc(target.namespace)}/${esc(target.pod)} <span class="muted">via ${esc(d.source)}${d.seen_at ? `, ${seen(d.seen_at)}` : ""}</span>`;
-  box.innerHTML = podDetailHtml(d, clusterId);
+  // two tabs, so the YAML is one click away instead of at the bottom of everything
+  const tabs = [["overview", "Overview"], ["yaml", "YAML"]];
+  const show = (key) => {
+    box.innerHTML = `<nav class="seg wl-views" role="tablist" aria-label="What to show">${tabs.map(([k, label]) =>
+      `<button type="button" role="tab" class="${k === key ? "active" : ""}" aria-selected="${k === key}" data-pod-view="${k}">${label}</button>`).join("")}</nav>
+      ${key === "yaml" ? (d.yaml ? yamlViewHtml(d.yaml, clusterId) : '<p class="muted">No YAML: the Kubernetes API couldn\'t be read, so this pod comes from Container Insights.</p>') : podDetailHtml(d, clusterId)}`;
+    box.querySelector("[data-pod-view]").parentElement.addEventListener("click", (event) => {
+      const pick = event.target.closest("[data-pod-view]");
+      if (pick && pick.dataset.podView !== key) show(pick.dataset.podView);
+    });
+  };
+  show("overview");
 }
 
 const CONTAINER_STATE = { running: "healthy", waiting: "warning", terminated: "unknown" };
@@ -642,19 +814,19 @@ function podDetailHtml(d, clusterId) {
   const owner = s.owner && !s.owner.startsWith("Pod/") ? ` · owned by ${workloadButton(s.namespace, s.owner)}` : "";
   const gaps = d.missing.length ? noticeHtml(`The Kubernetes API couldn't be read (${d.why_not_api || "no reason given"}), so this comes from Container Insights: ${d.missing.join(", ")} aren't available from it.`) : "";
   const conditions = d.conditions.length ? `<h5>Conditions</h5>${table(["Condition", "Status", "Reason", "Since"], d.conditions.map((c) => [
-    esc(c.type), c.status === "True" ? pillHtml("healthy", "True") : pillHtml("warning", c.status || "?"),
-    `${esc(c.reason || "–")}${c.message ? `<div class="muted ai-msg">${esc(c.message)}</div>` : ""}`, c.at ? seen(c.at) : "–"]), "pod-conditions")}` : "";
+    c.type, markup(c.status === "True" ? pillHtml("healthy", "True") : pillHtml("warning", c.status || "?")),
+    markup(`${esc(c.reason || "–")}${c.message ? `<div class="muted ai-msg">${esc(c.message)}</div>` : ""}`), markup(c.at ? seen(c.at) : "–")]), "pod-conditions")}` : "";
   const exit = (e) => (e ? `${esc(e.reason || "?")}${e.code != null ? ` <span class="muted">(exit ${esc(e.code)})</span>` : ""}${e.at ? `<div class="muted">${seen(e.at)}</div>` : ""}` : "–");
   const probes = (c) => Object.entries(c.probes || {}).filter(([, p]) => p).map(([k, p]) => `${k}: ${esc(p.how)}${p.periodSeconds ? ` every ${p.periodSeconds}s` : ""}`).join("<br>") || '<span class="muted">none</span>';
   const res = (c) => (c.memory ? `CPU ${cpuText(c.cpu.request)} / ${cpuText(c.cpu.limit)}${c.cpu.used != null ? ` <span class="muted">use ${cpuText(c.cpu.used)}</span>` : ""}<br>
     Mem ${memText(c.memory.request)} / ${memText(c.memory.limit)}${c.memory.used != null ? ` <span class="muted">use ${memText(c.memory.used)}</span>` : ""}` : '<span class="muted">–</span>');
   const containers = `<h5>Containers</h5>${table(["Container", "State now", "Ready", "Restarts", "Last exit", "Request / limit", "Probes", ""], d.containers.map((c) => [
-    `<strong>${esc(c.name)}</strong>${c.role !== "app" ? ` <span class="muted">${esc(c.role)}</span>` : ""}${c.image ? `<div class="muted ai-msg">${esc(c.image)}</div>` : ""}`,
-    `${pillHtml(CONTAINER_STATE[c.state] || "unknown", c.state || "?")} ${esc(c.reason)}${c.detail ? `<div class="muted ai-msg">${esc(c.detail)}</div>` : ""}`,
-    c.ready == null ? "–" : c.ready ? "yes" : pillHtml("warning", "no"), fmt(c.restarts || 0), exit(c.last_exit), res(c), d.missing.includes("probes") ? "–" : probes(c),
-    `${podLogsButton(s.namespace, s.name, c.name)}${c.last_exit ? ` · <button type="button" class="link" data-logs="${esc(JSON.stringify({ namespace: s.namespace, pod: s.name, container: c.name, previous: "1" }))}" title="The logs of the instance that stopped last">previous</button>` : ""}`]), "pod-containers")}`;
+    markup(`<strong>${esc(c.name)}</strong>${c.role !== "app" ? ` <span class="muted">${esc(c.role)}</span>` : ""}${c.image ? `<div class="muted ai-msg">${esc(c.image)}</div>` : ""}`),
+    markup(`${pillHtml(CONTAINER_STATE[c.state] || "unknown", c.state || "?")} ${esc(c.reason)}${c.detail ? `<div class="muted ai-msg">${esc(c.detail)}</div>` : ""}`),
+    markup(c.ready == null ? "–" : c.ready ? "yes" : pillHtml("warning", "no")), markup(fmt(c.restarts || 0)), markup(exit(c.last_exit)), markup(res(c)), markup(d.missing.includes("probes") ? "–" : probes(c)),
+    markup(`${podLogsButton(s.namespace, s.name, c.name)}${c.last_exit ? ` · <button type="button" class="link" data-logs="${esc(JSON.stringify({ namespace: s.namespace, pod: s.name, container: c.name, previous: "1" }))}" title="The logs of the instance that stopped last">previous</button>` : ""}`)]), "pod-containers")}`;
   const events = `<h5>Events</h5>${d.events.length ? table(["When", "Type", "Reason", "Count", "Message"], d.events.map((e) => [
-    e.at ? seen(e.at) : "–", e.type === "Warning" ? pillHtml("warning", "Warning") : esc(e.type || ""), esc(e.reason || ""), fmt(e.count), `<span class="ai-msg">${esc(e.message)}</span>`]), "pod-events")
+    markup(e.at ? seen(e.at) : "–"), markup(e.type === "Warning" ? pillHtml("warning", "Warning") : esc(e.type || "")), e.reason || "", markup(fmt(e.count)), markup(`<span class="ai-msg">${esc(e.message)}</span>`)]), "pod-events")
     : '<p class="muted">No events about this pod: Kubernetes keeps them about an hour.</p>'}`;
   const sc = d.scheduling;
   const scheduling = sc ? `<h5>Scheduling and identity</h5><p>${[`service account ${esc(sc.service_account)}`,
@@ -662,35 +834,54 @@ function podDetailHtml(d, clusterId) {
     sc.tolerations.length ? `tolerations ${esc(sc.tolerations.join("; "))}` : "", sc.affinity.length ? `affinity: ${esc(sc.affinity.join(", "))}` : "",
     sc.spread ? `${fmt(sc.spread)} topology spread rule(s)` : "", sc.priority_class ? `priority ${esc(sc.priority_class)}` : ""].filter(Boolean).join(" · ")}</p>` : "";
   const volumes = d.volumes.length ? `<h5>Volumes</h5><p>${d.volumes.map((v) => `${esc(v.name)} <span class="muted">${esc(v.kind)}${v.ref ? ` ${esc(v.ref)}` : ""}</span>`).join(" · ")}</p>
-    <p class="muted">Names and types only: a Secret's or ConfigMap's content is never read.</p>` : "";
+    <p class="muted">Names and types only: a Secret's content is never read; a ConfigMap's is in its workload's YAML tab, values hidden until you ask.</p>` : "";
   return `${gaps}<p><strong>${esc(s.phase || "?")}</strong>${s.reason ? ` · ${esc(s.reason)}` : ""}${s.deleting ? ` · ${pillHtml("warning", "terminating")}` : ""}${owner}
     ${s.message ? `<div class="muted ai-msg">${esc(s.message)}</div>` : ""}<div class="muted">${where}</div></p>
-    ${conditions}${containers}${events}${scheduling}${volumes}${yamlFoldHtml(d.yaml, clusterId)}`;
+    ${conditions}${containers}${events}${scheduling}${volumes}`;
 }
 
-// The real object as `kubectl get -o yaml` shows it, folded. Env values come hidden; Show values reads it again with
-// them (`api/kube/yaml`, values=1), for this panel only.
-function yamlFoldHtml(y, clusterId) {
+// The real object as `kubectl get -o yaml` shows it. Env (and ConfigMap) values come hidden; Show values reads it again
+// with them (`api/kube/yaml`, values=1), for this view only. Find marks every match and jumps to the first.
+const yamlHiddenNote = (y) => (y.kind === "ConfigMap" ? "Its values are hidden (‹hidden›): config sometimes holds passwords."
+  : "Env values are hidden (‹hidden›); references to Secrets and ConfigMaps show their names.");
+function yamlViewHtml(y, clusterId) {
   if (!y) return "";
   const target = esc(JSON.stringify({ cluster: clusterId, namespace: y.namespace, kind: y.kind, name: y.name }));
-  return `<details class="yaml-fold" data-yaml="${target}"><summary>YAML: ${esc(y.kind)} ${esc(y.name)}</summary>
-    <div class="yaml-tools">${y.hides ? '<label class="inline"><input type="checkbox" data-yaml-values> Show env values</label> · ' : ""}<button type="button" class="link" data-yaml-copy>Copy</button>
-      · <code class="muted">${esc(y.command)}</code></div>
-    <p class="muted yaml-note">${y.hides ? "Env values are hidden (‹hidden›); references to Secrets and ConfigMaps show their names." : "As the API returned it, less managedFields."}</p>
-    <pre class="yaml">${esc(y.yaml)}</pre></details>`;
+  const hidden = yamlHiddenNote(y);
+  return `<div class="yaml-one" data-yaml="${target}">
+    <div class="yaml-tools"><input type="search" data-yaml-find placeholder="Find in this YAML" aria-label="Find in this YAML"> <span class="muted" data-yaml-hits></span>
+      ${y.hides ? ` · <label class="inline"><input type="checkbox" data-yaml-values> Show ${y.kind === "ConfigMap" ? "" : "env "}values</label>` : ""}
+      · <button type="button" class="link" data-yaml-copy>Copy</button> · <code class="muted" title="The same with kubectl">${esc(y.command)}</code></div>
+    <p class="muted yaml-note" data-hidden="${esc(hidden)}">${y.hides ? esc(hidden) : "As the API returned it, less managedFields."}</p>
+    <pre class="yaml">${esc(y.yaml)}</pre></div>`;
 }
+
+function findInYaml(view) {
+  const pre = view.querySelector("pre.yaml"), input = view.querySelector("[data-yaml-find]"), hits = view.querySelector("[data-yaml-hits]");
+  if (!pre || !input) return;
+  const text = pre.textContent, word = input.value.trim();
+  if (!word) { pre.textContent = text; hits.textContent = ""; return; }
+  const safe = word.replace(/[.*+?^$|()[\]{}\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${safe})`, "i"));
+  pre.innerHTML = parts.map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join("");
+  const n = (parts.length - 1) / 2;
+  hits.textContent = n ? `${fmt(n)} match${n === 1 ? "" : "es"}` : "no match";
+  pre.querySelector("mark")?.scrollIntoView({ block: "nearest" });
+}
+document.addEventListener("input", (event) => { if (event.target.matches("[data-yaml-find]")) findInYaml(event.target.closest("[data-yaml]")); });
 
 document.addEventListener("change", async (event) => {
   const box = event.target.closest("[data-yaml-values]");
   if (!box) return;
   const fold = box.closest("[data-yaml]"), pre = fold.querySelector("pre.yaml"), note = fold.querySelector(".yaml-note");
   if (pre.masked == null) pre.masked = pre.textContent;
-  if (!box.checked) { pre.textContent = pre.masked; note.textContent = "Env values are hidden (‹hidden›); references to Secrets and ConfigMaps show their names."; return; }
+  if (!box.checked) { pre.textContent = pre.masked; note.textContent = note.dataset.hidden; findInYaml(fold); return; }
   pre.textContent = "Reading it again with its values…";
   const y = await api("api/kube/yaml", { params: { ...JSON.parse(fold.dataset.yaml), values: "1" } }).catch((error) => ({ available: false, reason: error.message }));
   if (!box.checked) return;
   if (!y.available) { box.checked = false; pre.textContent = pre.masked; note.textContent = y.reason; return; }
   pre.textContent = y.yaml;
+  findInYaml(fold);
   note.innerHTML = `${pillHtml("warning", "values shown")} Anyone who can see this screen sees them: mind screen sharing. Unticking hides them again.`;
 });
 
@@ -723,17 +914,17 @@ function problemWorkloadHtml(g) {
 
 function problemsTable(groups) {
   return table(["Severity", "Namespace", "Workload", "Ready", "What's wrong", "Seen by", "Rolled out", "Pods"], groups.map((g) => [
-    pill(SEVERITY_STATUS[g.severity]),
-    esc(g.namespace),  // empty for the cluster's own row, so the namespace picker doesn't list it
-    problemWorkloadHtml(g),
-    g.desired != null ? `<span data-v="${g.desired ? g.ready / g.desired : 1}">${fmt(g.ready || 0)}/${fmt(g.desired)}</span>` : '<span class="muted">–</span>',
-    g.signals.map((s) => `<div class="signal sig-${s.severity === "HIGH" ? "critical" : "warning"}" title="${esc(`Seen by ${s.sources.join(", ")}${s.action ? `\n${s.action}` : ""}`)}">${
+    markup(pill(SEVERITY_STATUS[g.severity])),
+    g.namespace,  // empty for the cluster's own row, so the namespace picker doesn't list it
+    markup(problemWorkloadHtml(g)),
+    markup(g.desired != null ? `<span data-v="${g.desired ? g.ready / g.desired : 1}">${fmt(g.ready || 0)}/${fmt(g.desired)}</span>` : '<span class="muted">–</span>'),
+    markup(g.signals.map((s) => `<div class="signal sig-${s.severity === "HIGH" ? "critical" : "warning"}" title="${esc(`Seen by ${s.sources.join(", ")}${s.action ? `\n${s.action}` : ""}`)}">${
       esc(s.text)}${s.detail ? ` <span class="muted">· ${esc(s.detail)}</span>` : ""}${EVIDENCE_TYPES.has(s.type) && g.workload
-        ? ` <button type="button" class="link sig-more" data-evidence="${esc(g.workload.slice(g.workload.indexOf("/") + 1))}" title="Its pods and events, under Pods & events">details ›</button>` : ""}${ruleHtml(s.rule)}</div>`).join(""),
-    sourceBadges(g.sources),
-    rolloutHtml(g.changed),
-    g.pods.length ? `<details class="pod-list"><summary>${fmt(g.pods.length)} pod${g.pods.length === 1 ? "" : "s"}</summary>${
-      g.pods.map((p) => `<div>${podButton(g.namespace, p)} ${podLogsButton(g.namespace, p)}</div>`).join("")}</details>` : '<span class="muted">–</span>']), "aks-problems");
+        ? ` <button type="button" class="link sig-more" data-evidence="${esc(g.workload.slice(g.workload.indexOf("/") + 1))}" title="Its pods and events, under Pods & events">details ›</button>` : ""}${ruleHtml(s.rule)}</div>`).join("")),
+    markup(sourceBadges(g.sources)),
+    markup(rolloutHtml(g.changed)),
+    markup(g.pods.length ? `<details class="pod-list"><summary>${fmt(g.pods.length)} pod${g.pods.length === 1 ? "" : "s"}</summary>${
+      g.pods.map((p) => `<div>${podButton(g.namespace, p)} ${podLogsButton(g.namespace, p)}</div>`).join("")}</details>` : '<span class="muted">–</span>')]), "aks-problems");
 }
 
 function verdictHtml(v, timings, count) {
@@ -811,7 +1002,7 @@ function mergeMonitorEvents(problems, rows, label, hours) {
       problems.groups.push(g);
       byKey.set(`${m.ns}|${m.workload}`, g);
     }
-    const text = `warning events, last ${ciSpan(hours)}: ${[...m.reasons].sort((a, b) => b[1] - a[1]).map(([reason, n]) => `${reason} ×${fmt(n)}`).join(", ")}`;
+    const text = `warning events, ${ciSpan(hours)}: ${[...m.reasons].sort((a, b) => b[1] - a[1]).map(([reason, n]) => `${reason} ×${fmt(n)}`).join(", ")}`;
     g.signals.push({ type: "events", severity, text, sources: [label], detail: "", action: "" });
     g.pods = [...new Set([...g.pods, ...m.pods])].sort();
     if (!g.sources.includes(label)) g.sources.push(label);
@@ -878,9 +1069,9 @@ async function loadEventsMonitor(node, kind, shownRows) {
 const eventKey = (r) => [r.Reason, r.Namespace, r.Object, r.ObjectKind || "Pod"].join("|");
 function warningEventsTable(rows, key) {
   return table(["Reason", "Namespace", "Object", "Count", "Last seen", "Message"], rows.map((r) => [
-    esc(r.Reason), esc(r.Namespace), (r.ObjectKind || "Pod") === "Pod" ? podButton(r.Namespace, r.Object)
-      : `${esc(r.Object)} <span class="muted">${esc(r.ObjectKind)}</span>`,
-    fmt(r.Count), r.Last ? invTime(r.Last) : "–", esc((r.Message || "").slice(0, 160))]), key);
+    r.Reason, r.Namespace, markup((r.ObjectKind || "Pod") === "Pod" ? podButton(r.Namespace, r.Object)
+      : `${esc(r.Object)} <span class="muted">${esc(r.ObjectKind)}</span>`),
+    markup(fmt(r.Count)), markup(r.Last ? invTime(r.Last) : "–"), (r.Message || "").slice(0, 160)]), key);
 }
 
 // A section's count once a later read adds to it: the number, its warning pill, and open unless the user closed it.
@@ -897,7 +1088,7 @@ function setPartCount(body, key, n) {
 }
 
 // One row per OOM kill: whose it was, where it ran, and whether its own limit or the node ran out (`oom_rows`).
-const OOM_CAUSE = { container: ["warning", "Container limit"], node: ["critical", "Node memory"], unknown: ["unknown", "Can't tell"] };
+const OOM_CAUSE = { container: ["warning", "Hit its own limit"], node: ["critical", "Node out of memory"], unknown: ["unknown", "Can't tell"] };
 function oomCauseHtml(r) {
   const [tone, label] = OOM_CAUSE[r.cause] || OOM_CAUSE.unknown;
   return `${pillHtml(tone, label, { title: r.why })}${r.sure || r.cause === "unknown" ? ""
@@ -911,9 +1102,9 @@ function oomMemoryHtml(r) {
 }
 function oomTable(rows, logs = podLogsButton, key = "ci-oom", name = (ns, pod) => esc(pod)) {
   return table(["Killed", "Namespace", "Pod", "Container", "Node", "Cause", "Memory", ""], rows.map((r) => [
-    invTime(r.killed_at), esc(r.namespace), r.pod ? `${name(r.namespace, r.pod)}${r.owner ? `<div class="muted">${esc(r.owner)}</div>` : ""}`
-      : '<span class="muted" title="Usually a child process, not the container\'s main one, so the container kept running">No container restarted on this node within 3 minutes</span>',
-    esc(r.container), esc(r.node), oomCauseHtml(r), oomMemoryHtml(r), r.pod ? logs(r.namespace, r.pod, r.container, r.killed_at) : ""]), key);
+    markup(invTime(r.killed_at)), r.namespace, markup(r.pod ? `${name(r.namespace, r.pod)}${r.owner ? `<div class="muted">${esc(r.owner)}</div>` : ""}`
+      : '<span class="muted" title="Usually a child process, not the container\'s main one, so the container kept running">No container restarted on this node within 3 minutes</span>'),
+    r.container, r.node, markup(oomCauseHtml(r)), markup(oomMemoryHtml(r)), markup(r.pod ? logs(r.namespace, r.pod, r.container, r.killed_at) : "")]), key);
 }
 
 // The lists a Kubernetes read couldn't get, and what that leaves out, so a gap never reads as "healthy".

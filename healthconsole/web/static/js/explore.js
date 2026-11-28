@@ -37,6 +37,6 @@ const exploreCache = new Map();
 function table(columns, rows, key = columns.join("|")) {
   if (!rows.length) return '<p class="muted">Nothing to show.</p>';
   return `<table data-list="${esc(key)}"><thead><tr>${columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${
-    rows.map((r) => `<tr>${r.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    rows.map((r) => `<tr>${r.map((cell) => `<td>${cellHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
 

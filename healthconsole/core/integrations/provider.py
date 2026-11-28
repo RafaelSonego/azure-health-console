@@ -32,6 +32,12 @@ SEARCHABLE_NAME = re.compile(r"^[A-Za-z0-9._()-]{2,}$")
 ENTITY_SEARCH_LIMIT = 30
 
 
+def sent(label, queries):
+    """A provider's queries as the page's "Queries sent" lists them: who sent them, the text, and its language."""
+    return [{"label": f"{label}, account {q['account']}" if q.get("account") not in (None, "") else label, "query": q["query"],
+             "language": q.get("language", ""), "timespan": ""} for q in queries or []]
+
+
 class ProviderError(ServiceError):
     """A monitoring tool couldn't answer; every provider's own error extends this."""
 
@@ -40,7 +46,8 @@ class Provider(AlertHistory):
     """One connection to one tool. Shapes returned:
     entity: id, name, type, severity (critical|warning|ok|unknown), reporting, url, account, account_id, matches
     issue:  id, title, priority (critical|warning|info), priority_label, condition, policy, entities, activated_at, url, matches
-    log line: time, level, entity, message, attributes"""
+    log line: time, level, entity, message, attributes
+    sent query: account (the tool's own scope for it, as text or number), query, language (e.g. "NRQL", "PromQL")"""
 
     kind = ""
     label = ""
@@ -53,6 +60,11 @@ class Provider(AlertHistory):
     def describe(self):
         """Which part of the tool this connection reads, from its settings (e.g. region and accounts)."""
         return ""
+
+    def test(self, typed=None):
+        """{"ok", "message", "details": [{"name", "ok", "detail"}]}: can this connection sign in and read what it
+        should? `typed` holds keys typed on the page but not saved yet."""
+        raise ProviderError(f"{self.label} connections can't be tested here yet.")
 
     def console_url(self):
         """The tool's own web console for this connection, where a query shown on the page can be pasted."""
@@ -77,7 +89,7 @@ class Provider(AlertHistory):
         return ["Log"], ""
 
     def log_queries(self, entities, window, text, partitions=None, match=None):
-        """{"queries": [{"account", "nrql", "partitions"}], "notes", "partitions"} for `logs`."""
+        """{"queries": [{"account", "query", "language", "partitions"}], "notes", "partitions"} for `logs`."""
         raise NotImplementedError
 
     def logs(self, entities, window, text, partitions=None, match=None):
@@ -88,7 +100,7 @@ class Provider(AlertHistory):
         raise NotImplementedError
 
     def report_queries(self, kind, entities, window, text, match=None):
-        """{"queries": [{"account", "nrql"}], "columns"} for `report`."""
+        """{"queries": [{"account", "query", "language"}], "columns"} for `report`."""
         raise NotImplementedError
 
     def report(self, kind, entities, window, text, match=None):

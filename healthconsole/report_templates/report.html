@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+{{ csp|safe }}
 <title>Health snapshot: {{ title }}</title>
 <style>
 {{ theme|safe }}
@@ -24,7 +25,7 @@
 </style>
 </head>
 <body>
-{% if printable %}<div class="print-bar"><button onclick="window.print()">Print / Save as PDF</button></div>{% endif %}
+{% if printable %}<div class="print-bar"><button type="button">Print / Save as PDF</button></div><script>{{ print_js|safe }}</script>{% endif %}
 {% macro pill(status) -%}
 <span class="pill" style="background: {{ colours[status][0] }}; color: {{ colours[status][1] }}">{{ status }}</span>
 {%- endmacro %}

@@ -354,7 +354,7 @@ def main(argv=None):
                                                     "it watches (Azure metric alert, or a monitoring tool's condition)")
     check.add_argument("--azure", help="An Azure alert's ID, or a metric alert rule's ID")
     check.add_argument("--connection", help="A monitoring connection's name (Settings → Integrations)")
-    check.add_argument("--account", type=int, help="The account the condition is in (New Relic: the account ID)")
+    check.add_argument("--account", help="Where the condition is, in the tool's own terms (New Relic: the account ID)")
     check.add_argument("--condition", help="The condition's name, as the alert names it")
     check.add_argument("--priority", help="Which threshold to use when the condition has several (e.g. critical)")
     check.add_argument("--json", action="store_true", help="Print the whole result as JSON")

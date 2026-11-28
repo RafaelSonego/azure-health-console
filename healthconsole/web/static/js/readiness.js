@@ -52,7 +52,7 @@ function renderReadiness() {
   }
   const res = r.result;
   const unchecked = res.sections.reduce((n, s) => n + s.unchecked.length + (s.error ? 1 : 0), 0);
-  $("readiness-meta").textContent = `peak ends ${res.peak_end} (${res.days_to_peak_end} day(s)) · ${res.subscriptions} subscription(s) · ${res.generated_at}`;
+  $("readiness-meta").innerHTML = `peak ends ${esc(res.peak_end)} (${fmt(res.days_to_peak_end)} day(s)) · ${fmt(res.subscriptions)} subscription(s) · ${escTimes(res.generated_at)}`;
   $("readiness-counters").innerHTML = [["critical", "would stop scaling or is down to its limit"],
     ["warning", "close to a limit or a single point"], ["healthy", "with room to spare"]]
     .map(([tone, label]) => `<div class="counter ${tone}"><span class="n">${res.counts[tone]}</span><span class="label">${label}</span></div>`).join("")

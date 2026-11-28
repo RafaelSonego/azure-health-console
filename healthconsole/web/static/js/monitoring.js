@@ -153,12 +153,12 @@ async function tabTool(node, body, kind) {
   body.innerHTML = `<p class="muted">${esc(connTitle(c))} · read ${esc(ago(c.fetched_at))}.${toolLink(c.console, c.label)}</p>
     ${(c.notes || []).map((n) => `<p class="muted">${esc(n)}</p>`).join("")}
     <h4>Entities matching this resource</h4>
-    ${c.entities.length ? table(["State", "Entity", "Type", "Account", "How it matched"], sortEntities(c.entities).map((e) => [monPill(e.severity),
-      monLink(e.url, e.name) + (e.reporting ? "" : ' <span class="muted">(not reporting)</span>'), entityType(e), esc(e.account), how(e)]))
+    ${c.entities.length ? table(["State", "Entity", "Type", "Account", "How it matched"], sortEntities(c.entities).map((e) => [markup(monPill(e.severity)),
+      markup(monLink(e.url, e.name) + (e.reporting ? "" : ' <span class="muted">(not reporting)</span>')), markup(entityType(e)), e.account, markup(how(e))]))
       : `<p class="muted">No ${esc(c.label)} entity matches this resource by Azure ID or name.</p>`}
     <h4>Open issues</h4>
-    ${c.issues.length ? table(["Priority", "Open issue", "Condition", "Activated", "How it matched"], sortIssues(c.issues).map((i) => [issuePill(i),
-      monLink(i.url, i.title || i.id), esc(i.condition), agoHtml(i.activated_at), how(i)]))
+    ${c.issues.length ? table(["Priority", "Open issue", "Condition", "Activated", "How it matched"], sortIssues(c.issues).map((i) => [markup(issuePill(i)),
+      markup(monLink(i.url, i.title || i.id)), i.condition, markup(agoHtml(i.activated_at)), markup(how(i))]))
       : '<p class="ok">✓ No open issues touch this resource.</p>'}
     <h4>Logs</h4>
     ${c.capabilities.includes("logs") ? `<p class="muted">Read from ${esc(c.name)} only when you click Load. The cost follows how many
@@ -284,12 +284,12 @@ document.addEventListener("click", (event) => {
 function queryBlock(data, sent = true) {
   const queries = (data && data.queries) || [];
   if (!queries.length) return "";
-  const textOf = (q) => q.nrql || q.query;
+  const textOf = (q) => q.query;
   const nameOf = (q) => (q.account != null ? `account ${q.account}` : q.label || "");
   const text = queries.map(textOf).join("\n\n");
   const count = queries.length > 1 ? `${queries.length} ${queries[0].account != null ? "accounts" : "queries"}` : nameOf(queries[0]);
   return `<div class="q-query"><div class="q-query-head"><strong>${sent ? "Query sent" : "Will send"}</strong>
-      <span class="muted">${esc([data.label, count].filter(Boolean).join(" · "))}</span>
+      <span class="muted">${esc([data.label, queries[0].language, count].filter(Boolean).join(" · "))}</span>
       <span class="spacer"></span><button type="button" class="link" data-copy-query="${esc(text)}">Copy</button>
       ${data.console ? `<a href="${safeHref(data.console)}" target="_blank" rel="noopener">Open ${esc(data.label)}</a>` : ""}</div>
     ${queries.map((q) => `${queries.length > 1 || q.timespan ? `<div class="muted">${esc([queries.length > 1 ? nameOf(q) : "", q.timespan ? `over ${q.timespan}` : ""]
@@ -349,7 +349,7 @@ function reportHtml(data) {
   return `${queryBlock(data)}${noticesHtml(data.notes)}
     <p class="muted">${esc(data.report_label)}: ${data.rows.length} row(s)${data.entities.length ? ` from ${esc(data.entities.join(", "))} or` : ""}
       for apps named like the resource · last ${esc(data.minutes)} min${data.truncated ? " · <strong>only the first rows were read</strong>" : ""}.</p>
-    ${data.rows.length ? table([...data.columns.map((c) => Q_COLUMNS[c] || c)], data.rows.map((r) => data.columns.map((c) => reportCell(c, r[c]))))
+    ${data.rows.length ? table([...data.columns.map((c) => Q_COLUMNS[c] || c)], data.rows.map((r) => data.columns.map((c) => markup(reportCell(c, r[c])))))
       : `<p class="ok">✓ No ${esc(data.report_label.toLowerCase())} in this window. Only apps with a ${esc(data.label)} APM agent report them.</p>`}`;
 }
 

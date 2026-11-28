@@ -240,3 +240,10 @@ def test_fmt_escapes_text_so_no_caller_has_to():
     body = re.search(r"^function fmt\(value\) \{\n(.*?)^\}", app_js(), re.M | re.S).group(1)
     assert 'typeof value !== "number") return esc(String(value))' in body
     assert "esc(fmt(" not in app_js()  # escaping twice would show &amp; on the page
+
+
+def test_table_cells_are_escaped_unless_marked_as_markup():
+    explore, core = (STATIC / "js" / "explore.js").read_text(), (STATIC / "js" / "core.js").read_text()
+    body = explore[explore.index("function table("):explore.index("\n}\n", explore.index("function table("))]
+    assert "<td>${cellHtml(cell)}</td>" in body and "<td>${cell}</td>" not in body
+    assert "const cellHtml = (cell) => (cell instanceof Html ? cell.text : esc(cell));" in core

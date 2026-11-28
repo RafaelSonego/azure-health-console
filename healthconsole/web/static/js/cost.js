@@ -27,7 +27,7 @@ function changeText(now, before) {
 function costDeltaHtml(now, before) {
   if (!before) return now ? '<span class="muted">new</span>' : "";
   const pct = ((now - before) / before) * 100;
-  return `<span class="${pct > 10 ? "worse" : pct < -10 ? "better" : "muted"}">${changeText(now, before)}</span>`;
+  return `<span class="${pct > 10 ? "near" : pct < -10 ? "better" : "muted"}">${changeText(now, before)}</span>`;
 }
 
 // One bar per day, oldest left; hovering a bar names its day and amount.
@@ -335,12 +335,12 @@ function renderCost() {
       : `<span title="${esc(SUBSCRIPTION_LEVEL_HELP)}">${esc(r.name)}</span>`}<div class="muted">${esc(subName(r.subscription_id))}</div>`
       : r.name === SUBSCRIPTION_LEVEL ? `<strong title="${esc(SUBSCRIPTION_LEVEL_HELP)}">${esc(r.name)}</strong>`
         : `<strong>${esc(r.name)}</strong> <span class="muted">${r.tagged} group(s)${r.count < r.tagged ? `, ${r.count} with costs` : ""}</span>`);
-  const spikeCell = (r) => (r.spike ? `<span class="worse">${esc(moneyText(r.spike.cost, cur))}</span> <span class="muted">on ${esc(r.spike.date)}, usually ${esc(moneyText(r.spike.usual, cur))}</span>` : "");
+  const spikeCell = (r) => (r.spike ? `<span class="near">${esc(moneyText(r.spike.cost, cur))}</span> <span class="muted">on ${esc(r.spike.date)}, usually ${esc(moneyText(r.spike.usual, cur))}</span>` : "");
   // A row with a spike (its own, or a group's in it) gets a ⚠ whose hover says which; the Spikes card above lists them all.
   const spikesIn = (r) => (r.spike ? [r] : state.costGroup === "subscription" ? data.spikes.filter((g) => g.subscription_id === r.subscription_id) : r.spikes || []);
   const spikeMark = (r) => {
     const found = spikesIn(r);
-    return found.length ? ` <span class="worse" title="${esc(found.map((g) => `Spike in ${g.name}: ${moneyText(g.spike.cost, cur)} on ${g.spike.date}, usually ${moneyText(g.spike.usual, cur)}`).join("\n"))}">⚠</span>` : "";
+    return found.length ? ` <span class="near" title="${esc(found.map((g) => `Spike in ${g.name}: ${moneyText(g.spike.cost, cur)} on ${g.spike.date}, usually ${moneyText(g.spike.usual, cur)}`).join("\n"))}">⚠</span>` : "";
   };
   const columns = ["", "This month", "Last month", "Last 30 days", "Last 7 days", "Change"];
   columns[0] = { subscription: "Subscription", group: "Resource group", tag: $("cost-tag").value || "Tag" }[state.costGroup];
@@ -352,8 +352,8 @@ function renderCost() {
   const sameCell = (r) => (r.last_month == null ? '<span data-v="0" class="muted" title="The rest of last month is being read in the background">reading…</span>'
     : `<span data-v="${monthRise(r)}">${money(r.last_month, r)}</span>${sameDays ? `<div class="muted" title="This month so far against ${esc(sameDays)}: ${esc(moneyText(r.last_month_same_days, cur))}">${
       costDeltaHtml(r.month_to_date, r.last_month_same_days) || "–"} vs ${esc(sameDays)}</div>` : ""}`);
-  $("cost-body").innerHTML = `${notes}${spikes}${rows.length ? table(columns, rows.map((r) => [nameCell(r), money(r.month_to_date, r), sameCell(r), money(r.last_30_days, r),
-    money(r.last_7_days, r), `<span data-v="${r.change}">${costDeltaHtml(r.last_7_days, r.previous_7_days) || "–"}</span>`]), `cost-${state.costGroup}`)
+  $("cost-body").innerHTML = `${notes}${spikes}${rows.length ? table(columns, rows.map((r) => [markup(nameCell(r)), markup(money(r.month_to_date, r)), markup(sameCell(r)), markup(money(r.last_30_days, r)),
+    markup(money(r.last_7_days, r)), markup(`<span data-v="${r.change}">${costDeltaHtml(r.last_7_days, r.previous_7_days) || "–"}</span>`)]), `cost-${state.costGroup}`)
     : data.read ? '<p class="muted">Nothing matches.</p>' : ""}
     <p class="muted">${esc(COST_KIND[data.cost_type || state.costType])}. This month is compared with the same days of last month;
       purchases such as reservations aren't counted as spikes.</p>
@@ -379,8 +379,8 @@ function renderWaste() {
   const counts = {};
   for (const r of data.rows) counts[r.finding] = (counts[r.finding] || 0) + 1;
   const body = (part) => `<p class="muted">${esc(part[0].action)}</p>${table(["Resource", "Where", "Detail"], part.map((r) => [
-    `<button type="button" class="link" data-open="${esc(JSON.stringify({ kind: "resource", id: r.id, name: r.name }))}">${esc(r.name)}</button> ${portalLinkHtml(r.id)}`,
-    `${esc(r.resource_group)}<div class="muted">${esc(subName(r.subscription_id))}${r.location ? ` · ${esc(r.location)}` : ""}</div>`, esc(r.detail)]), "cost-waste")}`;
+    markup(`<button type="button" class="link" data-open="${esc(JSON.stringify({ kind: "resource", id: r.id, name: r.name }))}">${esc(r.name)}</button> ${portalLinkHtml(r.id)}`),
+    markup(`${esc(r.resource_group)}<div class="muted">${esc(subName(r.subscription_id))}${r.location ? ` · ${esc(r.location)}` : ""}</div>`), r.detail]), "cost-waste")}`;
   $("waste-body").innerHTML = `${data.rows.length ? `<p class="muted">${data.rows.length.toLocaleString()} resource(s). Checked: ${esc(data.checks.join("; "))}.</p>
     ${groupedHtml("waste", data.rows, { groupOf: (r) => ({ key: r.finding, label: r.finding }), body,
       order: (a, b) => b.rows.length - a.rows.length || byName(a.label, b.label) })}`

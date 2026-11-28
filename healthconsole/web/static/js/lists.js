@@ -91,6 +91,16 @@ function pageList(table) {
     : `${matching.length.toLocaleString()} of ${groups.length.toLocaleString()} match`;
 }
 
+// A row with a red or amber marker gets that colour's left edge, so trouble shows while scrolling. When every row has
+// the same marker (a list of failures), the edge would say nothing, so none get it.
+const ATTENTION = [["critical", ".pill.critical, .worse, .txt-critical"], ["warning", ".pill.warning, .near, .txt-warning"]];
+function markAttention(table) {
+  const groups = listGroups(table);
+  const tones = groups.map(([row]) => (ATTENTION.find(([, sel]) => row.querySelector(sel)) || [""])[0]);
+  if (tones.every((t) => t === tones[0])) return;
+  groups.forEach(([row], i) => { if (tones[i]) row.classList.add(`attn-${tones[i]}`); });
+}
+
 function initList(table) {
   if (table.dataset.ready || !table.tBodies[0]) return;
   table.dataset.ready = "1";
@@ -101,6 +111,7 @@ function initList(table) {
     th.dataset.col = i;
     th.innerHTML = `<button type="button" class="sort">${th.innerHTML}</button>`;
   });
+  markAttention(table);
   const saved = listSorts()[table.dataset.list];
   if (saved && head && head.cells[saved.col] && "col" in head.cells[saved.col].dataset) sortList(table, saved);
   const count = listGroups(table).length;

@@ -4,6 +4,113 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-11-28
+
+### Security
+
+- **The diagram's own tab and the printable report run only their own script.** Both open from a `blob:` address,
+  which runs as the console, so each now carries a Content-Security-Policy that allows only its script's hash, images
+  from `data:` and inline styles: a name that ever slipped past the escaping couldn't run or read the launch key.
+- **Tables escape what they're given.** A cell is shown as text unless the code marks it as markup it built
+  (`markup(...)`), so a value that reaches a table without escaping shows as text instead of running.
+- **YAML & changes hides secret-looking arguments and annotations** until Show values, in the workload, its pod and
+  the changes between versions: `--password x`, `--client-secret=…`, `-D…password=…`, `TOKEN=…` inside a shell
+  command, and an annotation whose key names a password, token, secret or key. JVM flags such as `-Xmx` stay. The
+  console's own log hides the same `key=value` shapes.
+- The New Relic read-only check also refuses `,mutation` (GraphQL reads a comma as a space), and Microsoft Graph reads
+  must be `https`.
+
+### Changed
+
+- **One colour rule everywhere: red is failing or blocked now, amber is close to a limit or worth a look.** Lists put
+  a red or amber edge on the rows that need attention, so they show while scrolling; a list where every row is the
+  same (a list of failures) gets none. Values that were red but only worth a look are amber now: restarts, cost up
+  over 10% and cost spikes, memory above what a workload reserves or near its limit, PIM-eligible standing
+  assignments, unsuccessful changes. Failed requests, failed jobs, refused calls and OOM kills stay red.
+- **Nodes and Capacity say "reserved" and explain it.** One short explainer on both tabs: reserved is what pods have
+  claimed, used is what they use now, a fully reserved but lightly used node is fine for the pods on it, and too
+  little CPU slows a pod while too little memory stops it. Each pool and node shows *Reserved N%* with the amount,
+  *Used now*, what's still free to reserve, and whether the autoscaler can still add nodes, with a two-layer bar
+  (used now solid over reserved).
+- **A pool or node past the reserve threshold is amber even when the pool can still grow** (a pod that doesn't fit
+  waits as Pending until a new node is up). A full node was red on Nodes and the same pool blue on Capacity; both
+  are amber now, and *at max* is amber only on a full pool. The finding for a full pool that can't grow is unchanged.
+- **The Nodes tab uses Capacity's pool table**, with "N nodes ›" filtering the list below. Its node list sorts by
+  any column (click a header; again to reverse; a third time for the original order), keeps a node's details under
+  it, and reads *61 pods, max 110*, *image 29 days old*, *19 days ago* and *zone 2*. The node's pill says in its
+  tooltip that it covers the node's conditions, not how full it is. The kubeconfig path moved to a tooltip.
+- **Top consumers lead with what a workload reserves against what it uses**, with a bar; amber when it uses more
+  than it reserves. Its share of the whole cluster moved to a tooltip.
+- **A workload's details open in tabs:** *Overview*, *Pods & events*, *Memory & history* (now read when opened),
+  *YAML & changes* and *Dependencies*; the one last picked opens next time. A pod's details get *Overview* and *YAML*.
+  Switching tabs reads nothing again.
+- **OOM kills in plain words:** *Hit its own limit* ("it used all the memory it's allowed, so it was stopped; the
+  node still had memory free") or *Node out of memory* ("the whole node ran out… pods using more than they reserved
+  are stopped first"). The kernel's own message stays under *Kernel's message*.
+
+- **Coloured edges mean attention only.** Heading bars inside a resource are tinted, without the blue edge; an open
+  panel's edge is grey. Messages quoted from Kubernetes or Azure ("Kubernetes says") read in the page's font, with
+  monospace kept for commands and YAML. Grey *info* pills have an outline, and lighter text in dark mode. Under a
+  check, *change* and *docs* are both plain links.
+- **Without ServiceNow or a monitoring tool:** a resource's Overview drops the empty *Open elsewhere* card for one
+  line linking to Settings → Integrations, and an alert rule's ServiceNow and monitoring-alert options are greyed
+  out with the same link instead of advice about saved scopes (one already ticked can still be unticked).
+- **Monitoring tools, under the hood:** a tool's queries carry their language (*NRQL*, shown in *Query sent*) and
+  its own scope as text (New Relic's account ID), each tool tests its own connection, and a made-up second tool is
+  checked in the tests, so another tool fits without changes outside its own files.
+- README: *Install by hand* names this version (a test keeps it matched to `VERSION`), and says what a plain
+  `pipx install` or `brew install` checks and what it doesn't.
+
+### Added
+
+- **YAML & changes, one place for a workload's YAML and what's around it**, read when the tab opens: chips pick the
+  workload, its HPA and PodDisruptionBudget, a running pod, the ConfigMaps and ServiceAccount it uses (Secrets by name
+  only), the Services that select it with the pods behind each (ready or not), the NetworkPolicies that apply to it,
+  and the namespace's LimitRanges (with what a container gets when it sets no request or limit) and ResourceQuotas.
+  Each has Find (marks every match), Copy, its `kubectl` command, and Show values; ConfigMap values are hidden like
+  env values until asked.
+- **Export a workload's details** (Markdown or PDF, next to its tabs): read again when clicked, every tab's numbers
+  in one file with the queries sent and times in UTC, so they can be checked against the monitoring tool.
+  Without the Kubernetes API (off VPN), the panel still opens: *Memory & history* and the export come from Container
+  Insights or the monitoring tool, and the tabs that need the API say so.
+- **Export all workloads** (Markdown, PDF or CSV, at the end of the Workloads toolbar): every workload in the cluster,
+  one row each, read again when clicked: the *All workloads* and *Memory & scaling* lists with the queries sent.
+- **Changes between versions:** the pod template now running against any older revision Kubernetes keeps
+  (ReplicaSets for a Deployment, ControllerRevisions for a StatefulSet or DaemonSet), only the changed lines, with
+  the `kubectl rollout history` commands. An env value that changed reads `‹hidden: changed›`, never the value.
+
+### Fixed
+
+- **"At max" says why an HPA sits at its maximum** (*Memory & scaling*, *All workloads*, a workload's export): an HPA
+  at max whose metrics ask for no more read "–" next to a red *at max*. Now: *held for …* (red) when its metrics ask
+  for more than max, *not held* (amber) when they don't, *fixed size (min = max)* with no pill. Its check follows:
+  *At the maximum N replicas* stays HIGH only when held, is MEDIUM ("its metrics ask for no more") when not, and isn't
+  raised for min = max, which *HPA min and max are both N* already covers.
+- **Usage figures say where they come from:** a check's CPU or memory is its busiest pod's ("in its busiest pod"), the
+  Containers table's is the average per pod; side by side they looked like two readings that disagree.
+- **Removing an item on the Watchlist tab updates every "✓ Watching" button** (a resource's header kept showing it);
+  it now goes the same way as the button itself.
+- **A table's header no longer sits over a panel opened in one of its rows** (a workload's details under the
+  Workloads list, in Panes especially); tables inside the panel keep theirs.
+- **The Nodes list fits a narrow window** (850 px) in both layouts: long node and image names wrap, the bars shrink.
+- **"warning events, last last hour"** reads "last hour".
+- **Times read in this machine's time zone everywhere on the page:** Readiness's header ("generated …"), the
+  Watchlist's *Checked* column and the *Show last check* tooltip showed UTC; hover a time for the UTC original.
+  Exports keep UTC.
+- **Readiness words Kubernetes findings like the Workloads tab:** a container's name says *(container …)*, and a full
+  pool reads "85% of its CPU is reserved (pods' requests)" (also in Capacity and Triage) instead of "requests are
+  85% of allocatable".
+- **Memory over 7 days, pod by pod, no longer misdates or overstates:** a pod running before the 7 days reads
+  *before these 7 days* instead of "started 7 d 0 h ago" (its first reading), and *Peak* is *Highest hourly
+  average*, since each point averages an hour: a shorter spike is in the true maximum under *CPU and memory over time*.
+- **A container's name says it's a container:** *(container ful-ops)* after a finding and *container ful-ops: /temp
+  emptyDir* in Volumes, instead of a bare name.
+
+### Removed
+
+- **Copy link** from the Export menu. Links written by hand (`?id=`, `?rg=`, `?view=`, `&node=`, `&tab=`) still open
+  that view.
+
 ## [1.5.0] - 2026-11-27
 
 ### Added

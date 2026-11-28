@@ -312,10 +312,16 @@ function alertForm(a, edit) {
     monitors: monitorsNamed.length ? `uses ${monitorsNamed.join(", ")}, from the saved scope` : "the saved scope has no monitoring connection: pick one in the Scope bar, then Saved scopes → Update",
     last_week: "from the metrics each check already reads; it doesn't judge direction",
   };
-  const signals = signalKeys(r.kind).map((key) => `<label><input type="checkbox" data-alert-signal="${key}" ${r.signals.includes(key) ? "checked" : ""}> ${esc(a.signals[key])}
-      ${via[key] ? `<span class="muted">(${esc(via[key])})</span>` : ""}</label>
-      ${key === "servicenow" ? `<label class="indent">Priority <select id="alert-sn-priority">${SN_PRIORITIES.map(([v, l]) => `<option value="${v}" ${v === (r.servicenow_priority || 2) ? "selected" : ""}>${l}</option>`).join("")}</select>
-        <span class="muted">only incidents naming a resource in scope by its ID or a distinctive name</span></label>` : ""}`).join("");
+  // A signal that needs a connection the tenant doesn't have can't be ticked; one already ticked can still be unticked.
+  const unconnected = { servicenow: !state.snEnabled && `connect ServiceNow in ${paneLink("integrations", "Settings → Integrations")} to use this`,
+    monitors: !toolKinds().length && `connect a monitoring tool in ${paneLink("integrations", "Settings → Integrations")} to use this` };
+  const signals = signalKeys(r.kind).map((key) => {
+    const off = unconnected[key] && !r.signals.includes(key);
+    return `<label class="${off ? "muted" : ""}"><input type="checkbox" data-alert-signal="${key}" ${r.signals.includes(key) ? "checked" : ""} ${off ? "disabled" : ""}> ${esc(a.signals[key])}
+      ${off ? `<span class="muted">(${unconnected[key]})</span>` : via[key] ? `<span class="muted">(${esc(via[key])})</span>` : ""}</label>
+      ${key === "servicenow" && !off ? `<label class="indent">Priority <select id="alert-sn-priority">${SN_PRIORITIES.map(([v, l]) => `<option value="${v}" ${v === (r.servicenow_priority || 2) ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <span class="muted">only incidents naming a resource in scope by its ID or a distinctive name</span></label>` : ""}`;
+  }).join("");
   const cost = r.kind === "watchlist"
     ? `${(state.watchItems || []).length} quick check(s) per run, one per Watchlist item`
     : `about 7 Resource Graph queries per check across the scope, whatever its size${r.signals.some((x) => x === "servicenow" || x === "monitors")

@@ -110,7 +110,7 @@ function renderWatchlist() {
       <td>${status ? pill(status) + was : '<span class="muted">not checked</span>'}</td>
       <td><strong>${esc(item.name)}</strong><div class="muted">${esc(item.kind)}${counts ? " · " + esc(counts) : ""}</div></td>
       <td>${result ? (result.problems.map(esc).join("<br>") || '<span class="ok">✓ none</span>') : ""}</td>
-      <td>${esc(result ? result.checked_at : "")}</td>
+      <td>${escTimes(result ? result.checked_at : "")}</td>
       <td>${browseButtonHtml()} · <button type="button" class="link" data-remove-watch="${esc(item.id)}">remove</button></td></tr>`;
   }).join("")}</table>`;
 }
@@ -140,15 +140,14 @@ const STATUS_RANK = { healthy: 0, unknown: 1, info: 1, warning: 2, critical: 3 }
 $("watch-check").addEventListener("click", checkWatchlist);
 $("watchlist-body").addEventListener("click", async (event) => {
   const remove = event.target.dataset && event.target.dataset.removeWatch;
-  if (remove) {
+  if (remove) {  // the same path as "✓ Watching", so every button showing it is refreshed too
     event.stopPropagation();
-    state.watchItems = await api("api/watchlist/remove", { method: "POST", body: { id: remove } });
-    renderWatchlist();
+    const item = (state.watchItems || []).find((w) => w.id === remove);
+    if (item) await toggleWatch(item);
     return;
   }
   const row = event.target.closest("tr[data-open]");
   if (row) startSnapshot(JSON.parse(row.dataset.open));
 });
 $("watch").addEventListener("click", () => state.target && toggleWatch(currentTargetItem()));
-$("copy-link").addEventListener("click", copyLink);
 

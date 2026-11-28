@@ -335,10 +335,10 @@ $("vuln-body").addEventListener("click", async (event) => {
       const sw = state.vuln.software[index];
       const rows = await api("api/vulnerabilities/software", { params: { ...vulnParams(), name: sw.software } });
       cell.innerHTML = table(["Resource", "Installed", "Fixed in", "Worst CVSS", "Containers or images"], rows.map((r) => [
-        `<button type="button" class="link" data-open-vuln="${esc(r.parent)}" data-name="${esc(r.name)}">${esc(r.name)}</button>
-          <div class="muted">${esc(typeLabel(r.rtype))} · ${esc(r.resourceGroup)}</div>`,
-        esc((r.detected || []).join(", ")), esc((r.fixed || []).join(", ")), r.maxCvss != null ? fmt(r.maxCvss) : "–",
-        esc((r.children || []).join(", "))]));
+        markup(`<button type="button" class="link" data-open-vuln="${esc(r.parent)}" data-name="${esc(r.name)}">${esc(r.name)}</button>
+          <div class="muted">${esc(typeLabel(r.rtype))} · ${esc(r.resourceGroup)}</div>`),
+        (r.detected || []).join(", "), (r.fixed || []).join(", "), markup(r.maxCvss != null ? fmt(r.maxCvss) : "–"),
+        (r.children || []).join(", ")]));
     }
   } catch (error) {
     cell.innerHTML = noticeHtml(error);
@@ -361,8 +361,8 @@ function renderVulnCoverage() {
     parts.push(`<details><summary><strong>${c.machines.length}${c.machines_truncated ? "+" : ""} machine(s)</strong> have no vulnerability
         scanner, so they show no findings whatever they run.</summary>
       ${table(["Machine", "Resource group", "Subscription"], c.machines.map((m) => [
-        `<button type="button" class="link" data-open-vuln="${esc(m.id)}" data-name="${esc(m.name)}">${esc(m.name)}</button>`,
-        esc(m.resource_group), esc(subName(m.subscription_id))]))}</details>`);
+        markup(`<button type="button" class="link" data-open-vuln="${esc(m.id)}" data-name="${esc(m.name)}">${esc(m.name)}</button>`),
+        m.resource_group, subName(m.subscription_id)]))}</details>`);
   }
   if (c.defender === "unknown") parts.unshift('<p class="notice">Defender for Cloud\'s plan settings couldn\'t be read for this scope, so what is and isn\'t scanned is unknown.</p>');
   $("vuln-coverage").innerHTML = parts.join("") || '<p class="ok">✓ Defender scans every machine, container and image in scope that it knows about.</p>';
@@ -452,7 +452,7 @@ document.addEventListener("click", async (event) => {
 async function tabVulnerabilities(node, body) {
   const data = await exploreGet("vulnerabilities", node);
   const checks = data.checks.length ? `<h4>Platform checks</h4>${table(["Check", "Value", "Status", "Detail"], data.checks.map((c) => [
-    esc(c.name), esc(c.value), pill(c.status), esc(c.detail)]))}` : "";
+    c.name, c.value, markup(pill(c.status)), c.detail]))}` : "";
   const total = data.totals ? data.totals.findings : data.findings.length;
   body.innerHTML = `${checks}<h4>Defender for Cloud findings <span class="muted">${total.toLocaleString()}</span></h4>
     ${total > data.findings.length ? `<p class="muted">Listing the ${data.findings.length} with the highest CVSS of ${total.toLocaleString()}

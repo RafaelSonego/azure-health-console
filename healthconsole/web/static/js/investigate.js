@@ -257,12 +257,12 @@ function renderInvApps() {
   const progress = m.done < m.total ? `<p class="muted">${loading(`Measuring the last hour: ${m.done.toLocaleString()} of ${m.total.toLocaleString()} components…`)}</p>` : "";
   out.innerHTML = `${noticesHtml([...(inv.notes || []), ...invMeasureNotes()])}${progress}${rows.length ? table(["", "App Insights component", "Apps that report to it",
     "Last hour", "Last 24 h", "Server errors (5xx)", "Same hour last week", "Exceptions", ""], rows.map((c) => [
-      invStatusHtml(c),
-      `<strong>${esc(c.name)}</strong> ${portalLinkHtml(c.id)}<div class="muted">${esc([c.resource_group, subName(c.subscription_id)].filter(Boolean).join(" · "))}</div>`,
-      invAppsHtml(c),
-      invLastHour(c), c.measured ? sparkHtml(c.trend, "Failed requests per hour, last 24 h") : "", invImpact(c), invWeek(c),
-      c.measured ? `<span class="${(c.causes || []).includes("exceptions") ? "worse" : ""}">${fmt(c.exceptions)}</span> <span class="muted">(last week ${fmt(c.week.exceptions)})</span>` : "",
-      `<button type="button" class="${c.status ? "primary" : "link"}" data-inv-app="${esc(c.id)}">Investigate</button>`]), "inv-apps")
+      markup(invStatusHtml(c)),
+      markup(`<strong>${esc(c.name)}</strong> ${portalLinkHtml(c.id)}<div class="muted">${esc([c.resource_group, subName(c.subscription_id)].filter(Boolean).join(" · "))}</div>`),
+      markup(invAppsHtml(c)),
+      markup(invLastHour(c)), markup(c.measured ? sparkHtml(c.trend, "Failed requests per hour, last 24 h") : ""), markup(invImpact(c)), markup(invWeek(c)),
+      markup(c.measured ? `<span class="${(c.causes || []).includes("exceptions") ? "worse" : ""}">${fmt(c.exceptions)}</span> <span class="muted">(last week ${fmt(c.week.exceptions)})</span>` : ""),
+      markup(`<button type="button" class="${c.status ? "primary" : "link"}" data-inv-app="${esc(c.id)}">Investigate</button>`)]), "inv-apps")
     : !all.length ? '<p class="muted">No Application Insights component in scope: widen the scope, or open one with Search.</p>'
       : (inv.appFind || "").trim() ? '<p class="muted">No component or reporting app has that name in scope.</p>'
         : '<p class="ok">✓ Nothing needs a look in the last hour: no red or amber status and no server errors. <strong>Show all</strong> lists every component.</p>'}`;
@@ -487,9 +487,9 @@ async function loadInvEndpoints() {
   invPartCount("endpoints", data.rows.length, "endpoint");
   out.innerHTML = `${noticesHtml(data.errors)}${invRetryHtml("endpoints", data)}${data.rows.length ? BACKEND_NOTE + table(["Endpoint", "Service", `Failed in the ${invSpan()}`, "Out of", "Failure rate",
     "HTTP status codes", "Backend", "Most recent failure", ""],
-    data.rows.map((r) => [endpointHtml(r), serviceHtml(r.role), `<span class="worse">${fmt(r.failed)}</span>`,
-      fmt(r.total), pctText(r.failed_pct, r.failed), codes(r.codes), backendCell(r), seen(r.last_seen),
-      `<button type="button" class="link" data-inv-op="${esc(JSON.stringify({ operation: r.operation, role: r.role }))}">Samples</button>`]), "inv-ops")
+    data.rows.map((r) => [markup(endpointHtml(r)), markup(serviceHtml(r.role)), markup(`<span class="worse">${fmt(r.failed)}</span>`),
+      markup(fmt(r.total)), markup(pctText(r.failed_pct, r.failed)), markup(codes(r.codes)), markup(backendCell(r)), markup(seen(r.last_seen)),
+      markup(`<button type="button" class="link" data-inv-op="${esc(JSON.stringify({ operation: r.operation, role: r.role }))}">Samples</button>`)]), "inv-ops")
     : invNoneHtml(data, "failed requests")}
     <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
   loadEndpointDetails(out, data.rows.map((r) => ({ operation: r.operation || "", role: r.role || "", code: "" })));
@@ -522,9 +522,9 @@ function codeReasonsHtml(r) {
     ${table(["Reason", "Where", "Requests", "Message", ""], r.reasons.map((x) => {
       const [type, where] = [x.type || "–", (x.problem || "").includes(" at ") ? x.problem.split(" at ").pop() : ""];
       const short = type.split(".").pop();
-      return [`<strong>${esc(short)}</strong>${REASON_HINTS[short] ? `<div class="muted">${esc(REASON_HINTS[short])}</div>` : ""}`,
-        where ? `<span class="ai-msg">${esc(where)}</span>` : '<span class="muted">–</span>', fmt(x.requests), `<span class="ai-msg muted">${esc(x.message || "")}</span>`,
-        x.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: x.trace_id, at: x.last_seen }))}">Follow</button>` : ""];
+      return [markup(`<strong>${esc(short)}</strong>${REASON_HINTS[short] ? `<div class="muted">${esc(REASON_HINTS[short])}</div>` : ""}`),
+        markup(where ? `<span class="ai-msg">${esc(where)}</span>` : '<span class="muted">–</span>'), markup(fmt(x.requests)), markup(`<span class="ai-msg muted">${esc(x.message || "")}</span>`),
+        markup(x.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: x.trace_id, at: x.last_seen }))}">Follow</button>` : "")];
     }), "inv-code-reasons")}`;
 }
 async function loadInvCodes() {
@@ -546,9 +546,9 @@ async function loadInvCodes() {
         · <strong>${pctText(r.failed_pct, r.failed)}</strong> of all failures · <strong>${fmt(r.endpoints)}</strong> endpoint${r.endpoints === 1 ? "" : "s"}
         · most recent <strong>${esc(ago(r.last_seen))}</strong></span></summary>
       ${codeReasonsHtml(r)}
-      ${r.top.length ? BACKEND_NOTE : ""}${table(["Endpoint", "Service", `${/^\d{3}$/.test(codeOf(r.code)) ? `${codeOf(r.code)}s` : "Failed"} in the ${invSpan()}`, "Backend", "Most recent", ""], r.top.map((e) => [endpointHtml({ ...e, code: r.code }),
-        serviceHtml(e.role), `<span class="worse">${fmt(e.failed)}</span>`, backendCell({ ...e, code: r.code }), seen(e.last_seen),
-        `<button type="button" class="link" data-inv-op="${esc(JSON.stringify({ operation: e.operation, role: e.role, code: r.code }))}">Samples</button>`]), "inv-codes")}
+      ${r.top.length ? BACKEND_NOTE : ""}${table(["Endpoint", "Service", `${/^\d{3}$/.test(codeOf(r.code)) ? `${codeOf(r.code)}s` : "Failed"} in the ${invSpan()}`, "Backend", "Most recent", ""], r.top.map((e) => [markup(endpointHtml({ ...e, code: r.code })),
+        markup(serviceHtml(e.role)), markup(`<span class="worse">${fmt(e.failed)}</span>`), markup(backendCell({ ...e, code: r.code })), markup(seen(e.last_seen)),
+        markup(`<button type="button" class="link" data-inv-op="${esc(JSON.stringify({ operation: e.operation, role: e.role, code: r.code }))}">Samples</button>`)]), "inv-codes")}
       ${more ? `<p class="muted">Its ${CODE_TOP_SHOWN} busiest of ${fmt(r.endpoints)} endpoints. Failing endpoints below has the rest by endpoint.</p>` : ""}
       ${r.trace_id ? `<p><button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.last_seen }))}">Follow one</button> <span class="muted">a request that failed with ${esc(codeOf(r.code))}, end to end</span></p>` : ""}
     </details>`;
@@ -573,10 +573,10 @@ async function loadInvExceptions() {
   inv.found.exceptions = data.rows;
   invPartCount("exceptions", data.rows.length, "type");
   out.innerHTML = `${noticesHtml(data.errors)}${invRetryHtml("exceptions", data)}${data.rows.length ? table(["Exception", "Operation", "Service", `Count in the ${invSpan()}`, "Most recent", ""],
-    data.rows.map((r) => [`<strong>${esc(r.type || "–")}</strong><div class="ai-msg muted">${esc(r.message || "")}</div>`,
-      endpointHtml(r, { callers: false }), serviceHtml(r.role),
-      `<span class="worse">${fmt(r.total)}</span>`, seen(r.last_seen),
-      r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.last_seen, instance: r.instance }))}">Follow</button>` : ""]), "inv-exc")
+    data.rows.map((r) => [markup(`<strong>${esc(r.type || "–")}</strong><div class="ai-msg muted">${esc(r.message || "")}</div>`),
+      markup(endpointHtml(r, { callers: false })), markup(serviceHtml(r.role)),
+      markup(`<span class="worse">${fmt(r.total)}</span>`), markup(seen(r.last_seen)),
+      markup(r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.last_seen, instance: r.instance }))}">Follow</button>` : "")]), "inv-exc")
     : invNoneHtml(data, "exceptions")}
     <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
 }
@@ -592,10 +592,10 @@ async function loadInvDependencies() {
   inv.found.dependencies = data.rows;
   invPartCount("dependencies", data.rows.length, "target");
   out.innerHTML = `${noticesHtml(data.errors)}${invRetryHtml("dependencies", data)}${data.rows.length ? table(["Type", "Target", "Service", `Failed in the ${invSpan()}`, "Out of", "Failure rate",
-    "Result codes", "p95", "Most recent failure", ""], data.rows.map((r) => [esc(r.type || "–"), `<span class="ai-msg">${esc(r.target || "")}</span>`,
-      serviceHtml(r.role), `<span class="worse">${fmt(r.failed)}</span>`, fmt(r.total),
-      pctText(r.failed_pct, r.failed), codes(r.codes), msText(r.p95_ms), seen(r.last_seen),
-      r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id }))}">Follow</button>` : ""]), "inv-dep")
+    "Result codes", "p95", "Most recent failure", ""], data.rows.map((r) => [r.type || "–", markup(`<span class="ai-msg">${esc(r.target || "")}</span>`),
+      markup(serviceHtml(r.role)), markup(`<span class="worse">${fmt(r.failed)}</span>`), markup(fmt(r.total)),
+      markup(pctText(r.failed_pct, r.failed)), markup(codes(r.codes)), markup(msText(r.p95_ms)), markup(seen(r.last_seen)),
+      markup(r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id }))}">Follow</button>` : "")]), "inv-dep")
     : invNoneHtml(data, "failed dependency calls")}
     <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
 }
@@ -621,9 +621,9 @@ async function loadInvChanges(c) {
   inv.found.changes = data.rows;
   invPartCount("changes", data.rows.length, "change");
   const before = data.before;
-  out.innerHTML = `${data.rows.length ? table(["When", "Resource", "Change", "By", "What changed"], data.rows.map((r) => [invTime(r.at),
-      `${esc(r.name)} ${portalLinkHtml(r.id)}`, esc(r.change),
-      `${esc(r.by || "unknown")}<div class="muted">${esc(r.client || "")}</div>`, changeFieldsHtml(r)]), "inv-chg")
+  out.innerHTML = `${data.rows.length ? table(["When", "Resource", "Change", "By", "What changed"], data.rows.map((r) => [markup(invTime(r.at)),
+      markup(`${esc(r.name)} ${portalLinkHtml(r.id)}`), r.change,
+      markup(`${esc(r.by || "unknown")}<div class="muted">${esc(r.client || "")}</div>`), markup(changeFieldsHtml(r))]), "inv-chg")
     : `<p class="muted">No changes in the last ${data.hours} h.${before ? ` The last one was ${esc(ago(before.at))}
         (${esc(new Date(before.at).toLocaleString())}) on ${esc(before.name)}: ${changeFieldsText(before) || esc(before.change)}.`
         : " None in the 14 days Azure keeps either."}</p>`}
@@ -648,9 +648,9 @@ async function loadInvSamples(op, all = false) {
   }
   box.innerHTML = `<div class="table-tools"><label class="inline"><input type="checkbox" id="inv-all" ${all ? "checked" : ""}> successful ones too</label></div>
     ${noticesHtml(data.errors)}${table(["When", "HTTP status", "Took", "Instance (pod or host)", "URL", ""], data.rows.map((r) => [
-      invTime(r.time), String(r.success).toLowerCase() === "true" ? esc(r.code) : `<span class="worse">${esc(r.code)}</span>`,
-      msText(r.duration_ms), esc(r.instance || ""), `<span class="ai-msg">${esc(r.url || "")}</span>`,
-      `${(inv.followedTraces || new Set()).has(r.trace_id) ? '<span class="inv-seen">✓ followed</span>' : ""}<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.time, instance: r.instance, url: r.url }))}">Follow</button>`]), "inv-samples")}
+      markup(invTime(r.time)), markup(String(r.success).toLowerCase() === "true" ? esc(r.code) : `<span class="worse">${esc(r.code)}</span>`),
+      markup(msText(r.duration_ms)), r.instance || "", markup(`<span class="ai-msg">${esc(r.url || "")}</span>`),
+      markup(`${(inv.followedTraces || new Set()).has(r.trace_id) ? '<span class="inv-seen">✓ followed</span>' : ""}<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.time, instance: r.instance, url: r.url }))}">Follow</button>`)]), "inv-samples")}
     <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
   $("inv-all").addEventListener("change", (event) => loadInvSamples(op, event.target.checked));
 }
@@ -745,10 +745,10 @@ async function loadInvGatewayLogs(g) {
   out.innerHTML = `<h4>${esc(g.name)}: gateway logs within 2 minutes${g.path ? `, URL containing <code>${esc(g.path)}</code>` : ""}</h4>
     <p class="muted">Probable: these rows share no ID with the request, only its time and path.${data.table ? ` From ${esc(data.table)}.` : ""}</p>
     ${noticesHtml(data.errors)}${data.rows.length ? table(["Time", "Method", "URL", "Status", "Backend", "Total", "Backend time", "Error"], data.rows.map((r) => [
-      invTime(r.TimeGenerated), esc(r.Method || ""), `<span class="ai-msg">${esc(r.Url || "")}</span>`,
-      Number(r.ResponseCode) >= 500 ? `<span class="worse">${esc(r.ResponseCode)}</span>` : esc(r.ResponseCode ?? ""),
-      esc(r.BackendResponseCode ?? ""), msText(r.TotalTime), msText(r.BackendTime),
-      `<span class="ai-msg">${esc([r.LastErrorReason, r.LastErrorMessage].filter(Boolean).join(": "))}</span>`]), "inv-gw")
+      markup(invTime(r.TimeGenerated)), r.Method || "", markup(`<span class="ai-msg">${esc(r.Url || "")}</span>`),
+      markup(Number(r.ResponseCode) >= 500 ? `<span class="worse">${esc(r.ResponseCode)}</span>` : esc(r.ResponseCode ?? "")),
+      r.BackendResponseCode ?? "", markup(msText(r.TotalTime)), markup(msText(r.BackendTime)),
+      markup(`<span class="ai-msg">${esc([r.LastErrorReason, r.LastErrorMessage].filter(Boolean).join(": "))}</span>`)]), "inv-gw")
       : '<p class="muted">No gateway log rows matched.</p>'}
     <details class="mon-query"><summary>Queries sent</summary>${queryBlock(data)}</details>`;
 }
@@ -807,14 +807,14 @@ async function loadInvPodDetail(p) {
     ${oom.error ? noticeHtml(oom.error) : (oom.kills || []).length ? oomTable(oom.kills, (ns, pod, container, at) => `<button type="button" class="link"
       data-inv-oom-logs="${esc(JSON.stringify({ namespace: ns, pod, container, at }))}">logs</button>`, "inv-oom") : '<p class="muted">None.</p>'}
     <h4>Warning events in ${esc(p.namespace)}, 15 minutes either side</h4>
-    ${(changes.events || []).length ? table(["Last", "Reason", "Object", "Count", "Message"], changes.events.map((e) => [invTime(e.Last), esc(e.Reason),
-      esc(`${e.Kind || ""} ${e.Object || ""}`.trim()), fmt(e.Count), `<span class="ai-msg">${esc(e.Message || "")}</span>`]), "inv-events")
+    ${(changes.events || []).length ? table(["Last", "Reason", "Object", "Count", "Message"], changes.events.map((e) => [markup(invTime(e.Last)), e.Reason,
+      `${e.Kind || ""} ${e.Object || ""}`.trim(), markup(fmt(e.Count)), markup(`<span class="ai-msg">${esc(e.Message || "")}</span>`)]), "inv-events")
       : '<p class="muted">None.</p>'}
     <h4>Changes on the cluster, 6 hours before to 10 minutes after</h4>${noticesHtml(changes.errors)}
-    ${(changes.changes || []).length ? table(["When", "Change", "By", "Client"], changes.changes.map((c) => [invTime(c.at), esc(c.type), esc(c.by || ""), esc(c.client || "")]), "inv-changes")
+    ${(changes.changes || []).length ? table(["When", "Change", "By", "Client"], changes.changes.map((c) => [markup(invTime(c.at)), c.type, c.by || "", c.client || ""]), "inv-changes")
       : '<p class="muted">No resource changes.</p>'}
-    ${(changes.operations || []).length ? table(["When", "Operation", "Status", "Caller"], changes.operations.map((o) => [invTime(o.at), esc(o.operation),
-      esc(o.status || ""), esc(o.caller || "")]), "inv-operations") : '<p class="muted">No control-plane operations.</p>'}`;
+    ${(changes.operations || []).length ? table(["When", "Operation", "Status", "Caller"], changes.operations.map((o) => [markup(invTime(o.at)), o.operation,
+      o.status || "", o.caller || ""]), "inv-operations") : '<p class="muted">No control-plane operations.</p>'}`;
   $("inv-deps-read").addEventListener("click", () => loadDependencies($("inv-deps"), { id: p.cluster, namespace: p.namespace, pod: p.instance }));
   out.onclick = (event) => {
     const button = event.target.closest("[data-inv-oom-logs]");
@@ -862,10 +862,10 @@ async function runInvSearch() {
   }
   out.innerHTML = `${queryBlock(data)}${noticesHtml(data.errors)}
     <p class="muted">${data.rows.length} line(s), newest first${data.truncated ? " · <strong>only the newest 100</strong>" : ""}.</p>
-    ${table(["Time", "Level", "Kind", "Role · instance", "Operation", "Message", ""], data.rows.map((r) => [invTime(r.time), esc(r.severity ?? ""),
-      esc(r.kind), serviceHtml(r.role, r.instance), endpointHtml(r, { callers: false }),
-      `<span class="ai-msg">${esc((r.message || "").slice(0, 500))}</span>`,
-      r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.time, instance: r.instance }))}">Follow</button>` : ""]), "inv-search")}`;
+    ${table(["Time", "Level", "Kind", "Role · instance", "Operation", "Message", ""], data.rows.map((r) => [markup(invTime(r.time)), r.severity ?? "",
+      r.kind, markup(serviceHtml(r.role, r.instance)), markup(endpointHtml(r, { callers: false })),
+      markup(`<span class="ai-msg">${esc((r.message || "").slice(0, 500))}</span>`),
+      markup(r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.time, instance: r.instance }))}">Follow</button>` : "")]), "inv-search")}`;
 }
 
 function showInvSub(sub) {

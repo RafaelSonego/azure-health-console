@@ -353,7 +353,8 @@ def kubernetes_sections(client, pools, kube_settings, progress):
         by_workload = {}
         for f in result["findings"]:
             where = f"{row['name']} / {f['namespace']}/{f['workload']}"
-            text = f"{f['problem']}: {f['why']}" if f["why"] else f["problem"]
+            problem = f"{f['problem']} (container {f['container']})" if f.get("container") else f["problem"]
+            text = f"{problem}: {f['why']}" if f["why"] else problem
             if f["category"] == "capacity":
                 capacity.append(_item(row, _SEVERITY[f["severity"]], text, f["action"], name=row["name"],
                                       display_type="AKS capacity"))

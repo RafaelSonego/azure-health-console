@@ -104,7 +104,7 @@ function auditItemsHtml(items, labels) {
       <td>${it.until ? `active until ${esc(new Date(it.until).toLocaleDateString())}`
         : it.pim_unknown ? '<span class="muted" title="Neither the subscription nor this resource group lets you read Azure\'s PIM records">standing, or a PIM activation (can\'t tell here)</span>'
         : '<span class="muted">standing</span>'}</td>
-      <td>${it.eligible_too ? '<span class="worse">yes: they can also activate this role through PIM, so this standing assignment can be removed</span>' : ""}</td></tr>`).join("")}</tbody></table>`;
+      <td>${it.eligible_too ? '<span class="near">yes: they can also activate this role through PIM, so this standing assignment can be removed</span>' : ""}</td></tr>`).join("")}</tbody></table>`;
 }
 
 function renderAudit() {
@@ -136,7 +136,7 @@ function renderAudit() {
         <td data-v="${p.items.length}">${fmt(p.items.length)} <span class="muted">${esc([...new Set(p.items.map((it) => it.role))].slice(0, 3).join(", "))}</span></td>
         <td class="muted">${esc([...new Set(p.items.map((it) => it.type_label))].slice(0, 3).join(", "))}</td>
         <td>${direct ? `${fmt(direct)} direct` : ""}${direct && groups.length ? " · " : ""}${groups.length ? `via ${esc(groups.slice(0, 2).join(", "))}${groups.length > 2 ? ` +${groups.length - 2}` : ""}` : ""}</td>
-        <td data-v="${eligible}">${eligible ? `<span class="worse">${fmt(eligible)} role(s)</span>` : ""}</td>
+        <td data-v="${eligible}">${eligible ? `<span class="near">${fmt(eligible)} role(s)</span>` : ""}</td>
         <td><button type="button" class="link" data-audit-person="${p.index}">Show</button></td></tr>
       <tr class="hidden" data-attached data-audit-detail="${p.index}"><td colspan="7"></td></tr>`;
     }).join("")}</tbody></table>`;
@@ -273,8 +273,8 @@ function renderSecurity() {
         body: resourceTable, filtering: !!text })}` : "";
   } else {
     listHtml = rows.length ? table(["", "Resource", "Where", "Area", "Finding", "What to do", `Created / changed (last ${data.change_days} days)`],
-      rows.map((r) => [sevPill(r.severity), resourceCell(r), whereCell(r), esc(label[r.category] || r.category), esc(r.what), esc(r.action || ""),
-        changed(r)]), "security") : "";
+      rows.map((r) => [markup(sevPill(r.severity)), markup(resourceCell(r)), markup(whereCell(r)), label[r.category] || r.category, r.what, r.action || "",
+        markup(changed(r))]), "security") : "";
   }
   $("sec-body").innerHTML = `${data.truncated ? errorHtml(`A read stopped at ${data.max_rows.toLocaleString()} rows: narrow the scope to see the rest.`) : ""}
     ${(data.risky_ports || []).length ? `<p class="muted rule">Ports that are a warning when open to the internet: ${esc(data.risky_ports.join(", "))} · ${settingLink("security.risky_ports", "change")}</p>` : ""}
@@ -354,10 +354,16 @@ async function loadNetwork() {
   }
 }
 
-function usageBar(percent, status) {
+// With `live` (a share too), two layers: the light one is `percent` (reserved), the solid one what's used now.
+function usageBar(percent, status, live = null, liveStatus = "", title = "") {
   if (percent == null) return '<span class="muted">–</span>';
-  return `<div class="usage" title="${percent}%"><span class="used ${status === "critical" || status === "warning" ? status : ""}"
-    style="width:${Math.min(100, percent)}%"></span></div>`;
+  const tone = (t) => (t === "critical" || t === "warning" ? t : "");
+  const width = (n) => `width:${Math.max(0, Math.min(100, n))}%`;
+  if (live == null) {
+    return `<div class="usage" title="${percent}%"><span class="used ${tone(status)}" style="${width(percent)}"></span></div>`;
+  }
+  return `<div class="usage layered" title="${esc(title || `${percent}% reserved · ${live}% used now`)}"><span class="used ${tone(status)}" style="${width(percent)}"></span>
+    <span class="live ${tone(liveStatus)}" style="${width(live)}"></span></div>`;
 }
 
 function renderNetwork() {

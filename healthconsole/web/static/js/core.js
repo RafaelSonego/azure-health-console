@@ -54,6 +54,10 @@ const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&
 function esc(text) {
   return (text == null ? "" : String(text)).replace(/[&<>"']/g, (ch) => ESCAPES[ch]);
 }
+// Markup already escaped by its builder; table() escapes everything that isn't wrapped in this.
+class Html { constructor(text) { this.text = String(text ?? ""); } toString() { return this.text; } }
+const markup = (text) => new Html(text);
+const cellHtml = (cell) => (cell instanceof Html ? cell.text : esc(cell));
 
 // Links carry outside data (runbooks, ServiceNow, Advisor): only http(s) ones become links, so `javascript:` never runs.
 function safeHref(url) {
@@ -69,6 +73,8 @@ const UTC_TIME = /(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/g;
 function escTimes(text) {
   return esc(text).replace(UTC_TIME, (whole, day, time) => `<span class="utc" title="${whole}">${esc(dayTime(`${day}T${time}:00Z`))}</span>`);
 }
+// The same for plain text (a tooltip), where no markup can carry the UTC original.
+const localTimes = (text) => String(text ?? "").replace(UTC_TIME, (whole, day, time) => dayTime(`${day}T${time}:00Z`));
 
 // Browser storage, for per-viewer conveniences only (a window, a sort, a theme). It can be missing or throw (a private
 // window, blocked site data), so every read has a fallback and a failed write is dropped.

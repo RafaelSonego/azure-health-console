@@ -1,6 +1,6 @@
 """ServiceNow and monitoring-tool connections. `status` says, in plain words, what's missing for each one
 (a field, a secret, a sign-in), so the page can always tell the user why something isn't shown."""
-from . import newrelic, secrets, servicenow
+from . import secrets, servicenow
 
 MONITOR_SECRETS = {"newrelic": ("api_key",), "datadog": ("api_key", "app_key"), "grafana": ("token",)}
 SECRET_LABELS = {"password": "password", "client_secret": "client secret", "refresh_token": "ServiceNow sign-in",
@@ -184,14 +184,12 @@ def test(integrations, target, values=None, typed=None):
     state = monitor_status(monitor, typed)
     if state["problems"]:
         return {"ok": False, "message": "Can't test yet: " + " ".join(state["problems"])}
+    from .monitors import provider_for  # here, not at the top: monitors imports this module
+    from .provider import ProviderError
+    provider = provider_for(monitor)
+    if provider is None:
+        return {"ok": False, "message": f"{monitor['type']} connections can't be tested yet."}
     try:
-        result = newrelic.NewRelicClient(monitor, typed=typed).test()
-    except newrelic.NewRelicError as error:
+        return provider.test(typed)
+    except ProviderError as error:
         return {"ok": False, "message": str(error)}
-    missing = [str(a["id"]) for a in result["accounts"] if not a["ok"]]
-    who = f" as {result['who']}" if result["who"] else ""
-    message = f"Connected to New Relic{who}. " + (
-        f"These account IDs aren't visible to this key: {', '.join(missing)}." if missing
-        else f"{len(result['accounts'])} account(s) readable.")
-    return {"ok": result["ok"], "message": message,
-            "details": [{"name": f"{a['id']}", "ok": a["ok"], "detail": a["detail"]} for a in result["accounts"]]}

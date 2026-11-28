@@ -126,39 +126,13 @@ window.addEventListener("popstate", (event) => {
   }
 });
 
-// The address bar keeps only the tenant, so a reload (or a restored tab) always opens on Triage;
-// Copy link builds the full link to what's on screen.
-// The address bar keeps the tenant only when it was chosen (the Tenant picker or a link); otherwise a reload follows
-// whatever `az login` is signed in to now. Copied links always carry it.
+// The address bar keeps the tenant only when it was chosen (the Tenant picker or a link), so a reload opens Triage and
+// follows whatever `az login` is signed in to now; a link typed with ?id=, ?rg= or ?view= still opens that view.
 function updateUrl() {
   const url = new URL(location.href);
   url.search = "";
   if (state.tenant && state.tenantPinned) url.searchParams.set("tenant", state.tenant);
   history.replaceState(history.state, "", url);
-}
-
-function viewLink() {
-  const url = new URL(location.href);
-  url.search = "";
-  if (state.tenant) url.searchParams.set("tenant", state.tenant);
-  if (state.view && state.view !== "browse") url.searchParams.set("view", state.view);
-  if (state.view === "browse" && state.target) {
-    if (state.target.kind === "group") url.searchParams.set("rg", state.target.group);
-    else {
-      url.searchParams.set("id", state.target.id);
-      if (state.target.depth > 0) url.searchParams.set("depth", String(state.target.depth));
-    }
-    const root = state.snapshot && state.snapshot.root_id;
-    if (state.detailNode && (state.target.kind === "group" || !sameId(state.detailNode, root))) url.searchParams.set("node", state.detailNode);
-    if (state.detailNode && state.detailTab && state.detailTab !== "overview") url.searchParams.set("tab", state.detailTab);
-  }
-  return url.toString();
-}
-
-async function copyLink() {
-  if (await copyText(viewLink())) {
-    flash("Link copied. It opens this view for anyone running the console with access to it.", false, 3000);
-  }
 }
 
 // ------------------------------------------------------------------ search

@@ -215,7 +215,7 @@ def test_route_reads_the_scopes_connection(tmp_path, monkeypatch):
 
         def oom_kills(self, name, hours, refresh=False):
             asked.update(name=name, hours=hours)
-            return {"found": True, "rows": [{**KILL, "Kernel": KERNEL}], "queries": [{"account": 1, "nrql": "x"}], "notes": []}
+            return {"found": True, "rows": [{**KILL, "Kernel": KERNEL}], "queries": [{"account": 1, "language": "NRQL", "query": "x"}], "notes": []}
     monkeypatch.setattr(monitors, "provider_for", lambda monitor: Fake())
     data = http.get(f"/api/explore/oom-kills-monitor?id={AKS}&ci_hours=168&connection=New Relic").get_json()
     assert data["available"] and data["rows"][0]["cause"] == "container" and asked == {"name": "shop-aks", "hours": 168}

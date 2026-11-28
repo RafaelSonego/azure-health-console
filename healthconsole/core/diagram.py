@@ -1,6 +1,8 @@
 """A resource group's health as one SVG diagram: bands by role, right-angle connectors, a colour per health status.
 Works on a snapshot's dicts (Snapshot.to_dict), so the page and a new tab draw the same picture. fold() decides what's
 drawn; the page's single-resource graph reads its result too."""
+import base64
+import hashlib
 from functools import lru_cache
 from html import escape
 from pathlib import Path
@@ -488,7 +490,7 @@ def theme_css(light_only=False):
     return css[:css.index("}") + 1] if light_only else css
 
 
-PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
+PAGE = """<!doctype html><html><head><meta charset="utf-8">{csp}<title>{title}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><style>
 {theme}
 body {{ margin: 0; background: var(--bg); color: var(--text); font: 13px -apple-system, sans-serif; }}
@@ -499,7 +501,8 @@ body {{ margin: 0; background: var(--bg); color: var(--text); font: 13px -apple-
 <input data-f type="search" placeholder="Filter: name or type" aria-label="Filter the diagram by name or type">
 <span id="fc"></span><button data-p="1" title="Light every critical or warning box and what it connects to">Problems</button>
 <button data-z="-1">−</button><span id="z">100%</span><button data-z="1">+</button><button data-z="0">Fit</button></div>
-<p class="note">{note}</p><div class="wrap" id="w">{svg}</div><script>
+<p class="note">{note}</p><div class="wrap" id="w">{svg}</div><script>{script}</script></body></html>"""
+SCRIPT = """
 const svg = document.querySelector("#w svg"), w0 = svg.viewBox.baseVal.width, h0 = svg.viewBox.baseVal.height;
 let z = 1; const set = (v) => {{ z = Math.max(0.2, Math.min(3, v)); svg.setAttribute("width", w0 * z);
   svg.setAttribute("height", h0 * z); document.getElementById("z").textContent = Math.round(z * 100) + "%"; }};
@@ -510,10 +513,19 @@ const focus = diagramFocus(document.getElementById("w"));
 document.querySelector("[data-p]").addEventListener("click", () => focus.problems());
 document.querySelector("[data-f]").addEventListener("input", (e) => {{ const n = focus.filter(e.target.value);
   document.getElementById("fc").textContent = e.target.value.trim() ? n + " match" + (n === 1 ? "" : "es") : ""; }});
-</script></body></html>"""
+"""
+
+
+def csp_meta(script=""):
+    """A page opened from a blob: runs as the console's origin; this lets only `script` run, nothing injected."""
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
+    allow = f"script-src 'sha256-{digest}'" if script else "script-src 'none'"
+    return (f'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; {allow}; '
+            "style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'\">")
 
 
 def page(svg, title, note=""):
     """The diagram as a page of its own (the page's "Open in new tab"), view-only, with zoom."""
-    return PAGE.format(title=escape(title), note=escape(note), svg=svg, theme=theme_css(),
-                       focus=FOCUS_JS.read_text(encoding="utf-8"))
+    script = SCRIPT.format(focus=FOCUS_JS.read_text(encoding="utf-8"))
+    return PAGE.format(title=escape(title), note=escape(note), svg=svg, theme=theme_css(), script=script,
+                       csp=csp_meta(script))

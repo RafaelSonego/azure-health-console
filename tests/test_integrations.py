@@ -235,6 +235,7 @@ def test_servicenow_guard(method, url, ok):
     ("# mutation in a comment\n{ actor { user { name } } }", True),
     ("mutation { alertsPolicyDelete(accountId: 1, id: 2) { id } }", False),
     ("query A { actor { user { name } } } mutation B { x }", False),
+    ("query A { actor { user { name } } },mutation B { x }", False),
     ("subscription { x }", False),
 ])
 def test_newrelic_guard(query, ok):
@@ -1028,11 +1029,11 @@ def test_the_plan_shows_what_will_be_read_without_reading_logs(nr_session):
     assert plan["entities"] == [{"name": "shop-api-prod", "type": "Apm Application", "account": "Prod",
                                  "url": "https://one.newrelic.com/redirect/entity/g1", "how": "name", "apm": True}]
     assert plan["mentions"] and plan["logs"]["partitions"] == ["Log", "Log_app"]
-    assert plan["logs"]["queries"][0]["nrql"].startswith("SELECT * FROM Log, Log_app WHERE (entity.guid IN ('g1') OR allColumnSearch(")
+    assert plan["logs"]["queries"][0]["query"].startswith("SELECT * FROM Log, Log_app WHERE (entity.guid IN ('g1') OR allColumnSearch(")
     errors = next(r for r in plan["reports"] if r["key"] == "errors")
-    assert errors["runnable"] and errors["note"] == "" and "FROM TransactionError" in errors["queries"][0]["nrql"]
+    assert errors["runnable"] and errors["note"] == "" and "FROM TransactionError" in errors["queries"][0]["query"]
     no_search = monitors.plan(NR, APP_ID, "shop-api-prod", RESOURCES, 30, mentions=False, by_id=False)
-    assert not no_search["mentions"] and "allColumnSearch" not in no_search["logs"]["queries"][0]["nrql"]
+    assert not no_search["mentions"] and "allColumnSearch" not in no_search["logs"]["queries"][0]["query"]
 
 
 def test_reports_say_up_front_when_no_apm_app_matches(nr_session):
@@ -1077,9 +1078,9 @@ def test_an_entity_plan_shows_what_logs_and_reports_send(nr_session):
     nr_session(GraphSession([], []))
     plan = monitors.entity_plan(NR, ["MXxBUE18QVBQTElDQVRJT058MQ"], 1, "orders-api", apm=True)
     assert plan["available"] and plan["entities"][0]["how"] == "picked"
-    assert "entity.guid IN ('MXxBUE18QVBQTElDQVRJT058MQ')" in plan["logs"]["queries"][0]["nrql"]
+    assert "entity.guid IN ('MXxBUE18QVBQTElDQVRJT058MQ')" in plan["logs"]["queries"][0]["query"]
     errors = next(r for r in plan["reports"] if r["key"] == "errors")
-    assert errors["runnable"] and "lower(appName) = 'orders-api'" in errors["queries"][0]["nrql"]
+    assert errors["runnable"] and "lower(appName) = 'orders-api'" in errors["queries"][0]["query"]
     not_apm = monitors.entity_plan(NR, ["MXxBUE18QVBQTElDQVRJT058MQ"], 1, "orders-api", apm=False)
     assert "isn't an APM app" in next(r for r in not_apm["reports"] if r["key"] == "errors")["note"]
 

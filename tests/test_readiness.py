@@ -132,6 +132,8 @@ def test_kubernetes_sections(monkeypatch):
     findings = [
         {"severity": "HIGH", "category": "availability", "problem": "1 replica and no HPA", "why": "downtime",
          "action": "Run 2.", "namespace": "shop", "workload": "Deployment/solo", "kind": "config"},
+        {"severity": "MEDIUM", "category": "availability", "problem": "No liveness probe", "why": "", "container": "ful-ops",
+         "action": "Add one.", "namespace": "shop", "workload": "Deployment/probe", "kind": "config"},
         {"severity": "HIGH", "category": "hpa", "problem": "HPA cannot scale", "why": "", "action": "Fix metrics.",
          "namespace": "shop", "workload": "Deployment/web", "kind": "now"},
         {"severity": "HIGH", "category": "capacity", "problem": "4 pod(s) are Pending", "why": "", "action": "Scale.",
@@ -146,6 +148,8 @@ def test_kubernetes_sections(monkeypatch):
     assert hpas["aks1 / shop/Deployment/web"]["status"] == "critical"
     assert "HPA cannot scale" in hpas["aks1 / shop/Deployment/web"]["detail"]
     assert any(i["name"] == "aks1 / shop/Deployment/solo" for i in section(result, "single_points")["items"])
+    probe = next(i for i in section(result, "single_points")["items"] if i["name"] == "aks1 / shop/Deployment/probe")
+    assert probe["detail"] == "No liveness probe (container ful-ops)"  # the same label the Workloads tab gives it
     assert any(i["display_type"] == "AKS capacity" for i in section(result, "scaling")["items"])
 
 

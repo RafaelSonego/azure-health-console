@@ -230,9 +230,12 @@ from its cache instead of reading etcd.
 | `GET /api/v1/namespaces/{ns}/pods/{pod}/log?tailLines=N` | opt-in logs for one pod, only when you click "logs" |
 | `GET /api/v1/namespaces/{ns}/pods/{pod}/log?sinceTime=…&timestamps=true&limitBytes=2000000` | Investigate: one pod's lines from 2 minutes before a request; the console keeps those up to 2 minutes after |
 | `GET /api/v1/namespaces/{ns}/pods` | **Running image** on a vulnerable container (Vulnerabilities): the `image:tag` it runs, one read per namespace with findings, only when you click it |
+| `GET /api/v1/namespaces/{ns}/pods/{pod}`, `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}/{name}` | a pod's or workload's details and YAML, when opened |
+| `GET` one namespace's `events`, `replicasets`, `horizontalpodautoscalers`, `poddisruptionbudgets`, pod metrics | a workload's details, when opened |
+| `GET /api/v1/namespaces/{ns}/configmaps/{name}` | host names for Dependencies; a workload's YAML tab (values hidden until Show values) |
+| `GET` one namespace's `controllerrevisions`, `services`, `endpointslices`, `networkpolicies`, `limitranges`, `resourcequotas`; `serviceaccounts/{name}` | a workload's **YAML & changes** tab, only when it opens: revisions to compare, what selects or limits its pods |
 
-Not on the list, so refused: secrets, configmaps, `exec`, `attach`,
-`port-forward`, and every write.
+Not on the list, so refused: secrets, `exec`, `attach`, `port-forward`, and every write.
 
 ## Container registries: sign-in and one read (Vulnerabilities → **find tags**)
 

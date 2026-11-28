@@ -282,6 +282,25 @@ def at_max_since(h):
     return c.get("lastTransitionTime") if c and c.get("status") == "True" and c.get("reason") == "TooManyReplicas" else None
 
 
+def at_max_state(h):
+    """At maxReplicas, why: 'fixed' (min = max), 'held' (ScalingLimited TooManyReplicas: its metrics ask for more) or
+    'not held' (at max, its metrics ask for no more). None when below max."""
+    spec, st = h["spec"], h.get("status", {})
+    if (st.get("currentReplicas") or 0) < spec["maxReplicas"]:
+        return None
+    if spec.get("minReplicas", 1) >= spec["maxReplicas"]:
+        return "fixed"
+    c = next((c for c in st.get("conditions") or [] if c.get("type") == "ScalingLimited"), None)
+    return "held" if c and c.get("status") == "True" and c.get("reason") == "TooManyReplicas" else "not held"
+
+
+def at_max_text(state, since=None):
+    """at_max_state in words, for exports (times stay UTC)."""
+    if state == "held":
+        return f"held there by its metrics since {since}" if since else "held there by its metrics (Kubernetes doesn't say since when)"
+    return {"not held": "at its maximum; its metrics ask for no more", "fixed": "fixed size (min = max)"}.get(state, "not at its maximum")
+
+
 def since_text(stamp, now=None):
     """"3 d 4 h", "5 h 20 min", "12 min": how long ago an ISO time was."""
     try:
@@ -326,7 +345,15 @@ def analyze_hpa(h, containers, cfg, ns, workload):
                          basis=rule(PRACTICE, "aks-pdb")))
     since = at_max_since(h)
     for_how_long = f" for {since_text(since)}" if since else ""
-    if cur >= mx:
+    state = at_max_state(h)
+    if state == "fixed":
+        pass  # "HPA min and max are both N" above already says it can't scale
+    elif state == "not held":
+        f.append(finding("MEDIUM", "scaling", f"At the maximum {mx} replicas, its metrics ask for no more",
+                         "it has no room left: if traffic grows, it can't add pods",
+                         "Consider raising maxReplicas before the peak, and check the node pools can fit the extra pods.", **at,
+                         basis=rule(KUBERNETES, "hpa")))
+    elif state == "held":
         if _held_by_memory(h):
             f.append(finding("HIGH", "scaling", f"At the maximum {mx} replicas{for_how_long}, held there by memory",
                              "memory, not traffic, pushes the HPA up, so raising maxReplicas may only add idle pods",
@@ -384,7 +411,7 @@ def describe_hpa(h):
         f"{'%' if tt == 'Utilization' and c is not None else ''})" for r, tt, v, c in hpa_targets(h))
     return {"name": h["metadata"]["name"], "min": spec.get("minReplicas", 1), "max": spec["maxReplicas"],
             "current": st.get("currentReplicas"), "desired": st.get("desiredReplicas"), "targets": targets,
-            "at_max_since": at_max_since(h)}
+            "at_max_since": at_max_since(h), "at_max": at_max_state(h)}
 
 
 # ------------------------------------------------------------------ PDB
@@ -434,6 +461,7 @@ def analyze_container(c, u, cfg, kind, has_hpa, oom_pods, at):
     f = []
     cpu_now = max((x[1] for x in u), default=None)
     mem_now = max((x[2] for x in u), default=None)
+    busiest = " in its busiest pod" if len({x[0] for x in u}) > 1 else ""  # the figures are its highest pod's, not an average
 
     if cpu_req is None:
         f.append(finding("MEDIUM", "cpu", "No CPU request",
@@ -453,27 +481,27 @@ def analyze_container(c, u, cfg, kind, has_hpa, oom_pods, at):
                          "Raise the memory limit.", **at, signal="oom", basis=rule(KUBERNETES, "memory")))
     if cpu_now is not None:
         if cpu_lim and cpu_now / cpu_lim > cfg.cpu_near_limit:
-            f.append(finding("HIGH", "cpu", f"CPU {fcpu(cpu_now)} is {cpu_now / cpu_lim:.0%} of the limit {fcpu(cpu_lim)}",
+            f.append(finding("HIGH", "cpu", f"CPU {fcpu(cpu_now)}{busiest} is {cpu_now / cpu_lim:.0%} of the limit {fcpu(cpu_lim)}",
                              "at the limit the container is throttled; real demand is higher than measured",
                              "Raise or remove the CPU limit.", **at,
                              basis=rule(THRESHOLD, "cpu", "cpu_near_limit_percent", f"over {cfg.cpu_near_limit:.0%} of the limit")))
         if cpu_req and cpu_now / cpu_req > cfg.cpu_above_request:
-            f.append(finding("MEDIUM", "cpu", f"CPU {fcpu(cpu_now)} is {cpu_now / cpu_req:.0%} of the request {fcpu(cpu_req)}",
+            f.append(finding("MEDIUM", "cpu", f"CPU {fcpu(cpu_now)}{busiest} is {cpu_now / cpu_req:.0%} of the request {fcpu(cpu_req)}",
                              "it relies on spare node CPU and slows down when the node is busy",
                              "Raise the CPU request.", **at,
                              basis=rule(THRESHOLD, "resources", "cpu_above_request_percent", f"over {cfg.cpu_above_request:.0%} of the request")))
         elif cpu_req and cpu_now / cpu_req < cfg.cpu_idle:
-            f.append(finding("LOW", "cpu", f"CPU {fcpu(cpu_now)} is {cpu_now / cpu_req:.0%} of the request {fcpu(cpu_req)}",
+            f.append(finding("LOW", "cpu", f"CPU {fcpu(cpu_now)}{busiest} is {cpu_now / cpu_req:.0%} of the request {fcpu(cpu_req)}",
                              "reserved CPU sits unused right now",
                              "Confirm with busy-period usage before lowering.", **at, kind=CONFIG,
                              basis=rule(THRESHOLD, "aks-resources", "cpu_idle_percent", f"under {cfg.cpu_idle:.0%} of the request")))
     if mem_now is not None:
         if mem_lim and mem_now / mem_lim > cfg.memory_near_limit and not oom_pods:
-            f.append(finding("HIGH", "memory", f"Memory {fmem(mem_now)} is {mem_now / mem_lim:.0%} of the limit {fmem(mem_lim)}",
+            f.append(finding("HIGH", "memory", f"Memory {fmem(mem_now)}{busiest} is {mem_now / mem_lim:.0%} of the limit {fmem(mem_lim)}",
                              "if memory reaches the limit the container is OOMKilled", "Raise the memory limit.", **at,
                              basis=rule(THRESHOLD, "memory", "memory_near_limit_percent", f"over {cfg.memory_near_limit:.0%} of the limit")))
         if mem_req and mem_now > mem_req:
-            f.append(finding("MEDIUM", "memory", f"Memory {fmem(mem_now)} is above the request {fmem(mem_req)}",
+            f.append(finding("MEDIUM", "memory", f"Memory {fmem(mem_now)}{busiest} is above the request {fmem(mem_req)}",
                              "pods above their request are evicted first under node memory pressure",
                              "Raise the memory request.", **at, basis=rule(KUBERNETES, "eviction")))
     return dict(cpu_req=cpu_req, cpu_lim=cpu_lim, mem_req=mem_req, mem_lim=mem_lim,
@@ -550,10 +578,10 @@ def capacity(nodes, pods, node_metrics, cfg, profiles=None):
             if alloc and req / alloc > cfg.pool_requests and can_grow is not True:
                 why = ("it's at its maximum of {} nodes".format(top) if prof and prof.get("autoscale") else "its size is fixed"
                        if prof else "its autoscaler range couldn't be read")
-                f.append(finding("MEDIUM", "capacity", f"Pool {name}: {label} requests are {req / alloc:.0%} of allocatable, and {why}",
+                f.append(finding("MEDIUM", "capacity", f"Pool {name}: {req / alloc:.0%} of its {label} is reserved (pods' requests), and {why}",
                                  "new pods stop fitting soon, and no node will be added for them",
                                  "Raise the pool's maximum (or add a pool), and check VM quota and subnet IPs.",
-                                 basis=rule(THRESHOLD, "aks-autoscaler", "pool_requests_percent", f"over {cfg.pool_requests:.0%} of allocatable")))
+                                 basis=rule(THRESHOLD, "aks-autoscaler", "pool_requests_percent", f"over {cfg.pool_requests:.0%} reserved")))
     rows = [{"pool": name, "mode": modes.get(name) or (profiles.get(name) or {}).get("mode") or "",
              **{k: round(v) if isinstance(v, float) else v for k, v in p.items()}, **growth[name],
              "shapes": [{k: round(v) if isinstance(v, float) else v for k, v in s.items()} for s in shapes[name].values()]}

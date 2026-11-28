@@ -32,7 +32,7 @@ _cache = TtlCache("graph", CACHE_SECONDS)
 
 def check_graph_read(method, url):
     parts = urlsplit(url)
-    if method != "GET" or parts.netloc != GRAPH_HOST or not any(p.match(parts.path) for p in _ALLOWED):
+    if method != "GET" or parts.scheme != "https" or parts.netloc != GRAPH_HOST or not any(p.match(parts.path) for p in _ALLOWED):
         raise WriteBlocked(f"Only reading groups and finding users in Microsoft Graph is allowed, not {method} "
                            f"{parts.netloc}{parts.path}.")
 

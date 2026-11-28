@@ -76,7 +76,8 @@ def hpa(target, current, maximum, minimum=2):
             "spec": {"scaleTargetRef": {"kind": "Deployment", "name": target}, "minReplicas": minimum, "maxReplicas": maximum,
                      "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 70}}}]},
             "status": {"currentReplicas": current, "currentMetrics": [{"type": "Resource", "resource": {"name": "cpu", "current": {"averageUtilization": 95}}}],
-                       "conditions": [{"type": "ScalingActive", "status": "True"}]}}
+                       "conditions": [{"type": "ScalingActive", "status": "True"}]
+                       + ([{"type": "ScalingLimited", "status": "True", "reason": "TooManyReplicas"}] if current >= maximum else [])}}
 
 
 NODE = {"metadata": {"name": "n1", "labels": {"kubernetes.azure.com/agentpool": "user"}},

@@ -201,6 +201,14 @@ def test_new_relic_reads_a_rule_only_in_the_connections_own_accounts():
         provider.alert_rule({**ISSUE, "account_id": 99})
 
 
+def test_the_account_comes_as_text_and_new_relic_reads_its_number():
+    provider, graph = nr([CONDITION])
+    assert provider.alert_rule({**ISSUE, "account_id": "42"})["account_id"] == 42  # the page and CLI send text
+    graph.nrql_conditions = lambda account, name: pytest.fail(f"read account {account}")
+    with pytest.raises(ProviderError, match="account IDs are numbers"):
+        provider.alert_rule({**ISSUE, "account_id": "prod-org"})
+
+
 def test_new_relic_facets_take_the_worst_and_percentiles_are_read():
     provider, _ = nr([CONDITION])
     base = 1_762_000_000

@@ -426,6 +426,14 @@ def test_the_readme_installs_and_upgrades_only_through_checked_files():
     assert section.count("-signature SHA256SUMS.txt.sig SHA256SUMS.txt") == 2 and "azure-health-console verify" in section
 
 
+def test_the_readme_install_by_hand_names_this_version():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    version = (root / "VERSION").read_text().strip()
+    readme = (root / "README.md").read_text()
+    assert f"\nV={version}   #" in readme and f'\n$V = "{version}"   #' in readme
+
+
 def test_the_release_key_file_is_committed_not_ignored():
     import shutil
     import subprocess

@@ -216,6 +216,30 @@ def test_the_printable_report_and_the_new_tab_use_the_diagram():
     assert "data-p=" in diagram.page("<svg></svg>", "t")  # the Problems button
 
 
+def test_report_and_diagram_tabs_run_only_their_own_script():
+    import base64
+    import hashlib
+    from healthconsole.core import report
+    from healthconsole.core.model import Snapshot
+
+    def allowed(page):
+        csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page).group(1)
+        return set(re.findall(r"'sha256-([^']+)'", csp)), csp
+
+    def digest(script):
+        return base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+
+    page = diagram.page('<svg><text>&lt;script&gt;</text></svg>', "t")
+    hashes, csp = allowed(page)
+    scripts = re.findall(r"<script>([\s\S]*?)</script>", page)
+    assert len(scripts) == 1 and hashes == {digest(scripts[0])} and "default-src 'none'" in csp
+    snap = Snapshot(root_id="/subscriptions/s", tenant_id="t", taken_by="me", taken_at="now", depth=1, kind="group",
+                    title="t", nodes=[], edges=[])
+    printable = report.to_html(snap, printable=True)
+    assert allowed(printable)[0] == {digest(report.PRINT_JS)} and "onclick" not in printable
+    assert "script-src 'none'" in allowed(report.to_html(snap))[1]
+
+
 def test_colours_come_only_from_the_consoles_theme():
     css = (diagram.STATIC / "style.css").read_text()
     assert not re.search(r"#[0-9a-fA-F]{3,6}\b", diagram.STYLE)  # the diagram has no colours of its own

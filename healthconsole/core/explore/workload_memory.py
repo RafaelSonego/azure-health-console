@@ -1,11 +1,12 @@
 """A workload's memory over the last 7 days, pod by pod, and a cluster's week: facts to read a memory problem from,
 never a verdict. Each pod's working set per hour with its restarts and OOM kills, how fast it grew since it started,
 and the 24 hours before the last rollout against the 24 after. Container Insights first, else the monitoring tool."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from ..arm import ArmError
 from ..investigate.appinsights import kql_string
 from . import aks, appinsights
+from ..integrations.provider import sent as sent_queries
 from .workload_names import owner_regex
 
 WEEK = "P7D"
@@ -13,6 +14,8 @@ CHART_PODS = 40  # pods drawn on the chart; every pod is in the table
 MIN_POINTS = 6  # hours a pod needs before its growth per hour is worth a number
 WINDOW_HOURS = 24  # each side of the last rollout
 MIB = 2**20
+SERIES_DAYS = 7
+EDGE_HOURS = 2  # a first point this close to the window's start means the pod was running before it
 
 
 def _ci_series_kql(namespace, kind, name):
@@ -112,14 +115,18 @@ def around_rollout(pods, rollout_at):
 
 
 def shape(pods, rollout_at=None, now=None):
-    """Per pod: started, memory now and at its peak (MiB), growth per hour, restarts and OOM kills; the chart's pods (the
-    CHART_PODS still running or most recently seen); the median growth; and the rollout comparison."""
+    """Per pod: its first hour in the window (and whether it ran before the window), memory now and its highest hourly
+    average (MiB), growth per hour, restarts and OOM kills; the chart's pods (the CHART_PODS still running or most
+    recently seen); the median growth; and the rollout comparison."""
+    edge = (now or datetime.now(timezone.utc)) - timedelta(days=SERIES_DAYS, hours=-EDGE_HOURS)
     rows = []
     for name, p in pods.items():
         pts = p["points"]
         if not pts:
             continue
-        rows.append({"pod": name, "started": pts[0][0], "last_seen": pts[-1][0], "now_mib": round(pts[-1][1] / MIB),
+        first = _when(pts[0][0])
+        rows.append({"pod": name, "started": pts[0][0], "before_window": bool(first and first <= edge),
+                     "last_seen": pts[-1][0], "now_mib": round(pts[-1][1] / MIB),
                      "peak_mib": round(max(v for _, v in pts) / MIB), "growth_mib_h": growth_per_hour(pts),
                      "restarts": sum(n for _, n in p["restarts"]), "oom": len(p["oom"])})
     rows.sort(key=lambda r: (r["last_seen"], r["growth_mib_h"] or 0), reverse=True)
@@ -142,7 +149,7 @@ def read(client, workload, rollout_at=None, source=None, can=()):
         except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
             found["reason"] += f" {label}: {str(error).splitlines()[0][:300]}"
         else:
-            sent = [{"label": f"{label}, account {q['account']}", "query": q["nrql"], "timespan": ""} for q in tool["queries"]]
+            sent = sent_queries(label, tool["queries"])
             found = {**tool, "source": label, "queries": found["queries"] + sent,
                      "reason": "" if tool["found"] else f"{found['reason']} {label} has none either."}
     out = {"found": found["found"], "source": found["source"], "queries": found["queries"], "reason": found.get("reason", "").strip()}
@@ -182,6 +189,6 @@ def cluster_week(client, cluster_id, source=None, can=()):
         except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
             return {"found": False, "source": "", "queries": sent, "workloads": [], "hpas": [],
                     "reason": f"{reason} {label}: {str(error).splitlines()[0][:300]}"}
-        tool_sent = [{"label": f"{label}, account {q['account']}", "query": q["nrql"], "timespan": ""} for q in tool["queries"]]
+        tool_sent = sent_queries(label, tool["queries"])
         return {**tool, "source": label, "queries": sent + tool_sent, "reason": "" if tool["found"] else f"{reason} {label} has none either."}
     return {"found": False, "source": "", "queries": sent, "workloads": [], "hpas": [], "reason": reason}

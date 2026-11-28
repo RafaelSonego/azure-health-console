@@ -31,7 +31,7 @@ for (const [button, panel] of [["deps-menu", "deps-panel"], ["export-menu", "exp
     $(panel).classList.toggle("hidden");
   });
 }
-for (const id of ["export-md", "export-pdf", "print", "copy-link", "deps"]) {
+for (const id of ["export-md", "export-pdf", "print", "deps"]) {
   $(id).addEventListener("click", () => { $("export-panel").classList.add("hidden"); $("deps-panel").classList.add("hidden"); });
 }
 document.addEventListener("keydown", (event) => {
@@ -189,7 +189,7 @@ function showGroupCheck(key) {
   state.partialDrawn = false;
   renderPlace(state.target);
   renderSnapshot();
-  for (const id of ["export-md", "export-pdf", "print", "watch", "copy-link", "export-menu"]) $(id).disabled = false;
+  for (const id of ["export-md", "export-pdf", "print", "watch", "export-menu"]) $(id).disabled = false;
   $("rerun").disabled = false;
   updateBrowseControls();
   refreshWatchButtons();
@@ -254,7 +254,7 @@ function renderGroupSummary() {
     <div class="gs-head"><h2>${esc(group.name)}</h2>
       <span class="muted">Resource group · ${esc(subName(group.subscription_id))}${loaded ? ` · ${state.resources.length} resources` : ""}${last ? ` · last checked ${escTimes(last.taken_at)}` : " · not checked yet"}</span>
       <span class="spacer"></span>
-      ${kept ? `<button type="button" class="primary" data-show-check="${esc(key)}" title="Back to the check taken ${esc(kept.snapshot.taken_at)}, without checking again">Show last check</button>` : ""}
+      ${kept ? `<button type="button" class="primary" data-show-check="${esc(key)}" title="Back to the check taken ${esc(localTimes(kept.snapshot.taken_at))}, without checking again">Show last check</button>` : ""}
       <button type="button" ${kept ? "" : 'class="primary"'} data-check-group="${esc(group.subscription_id)}/${esc(group.name)}">${kept ? "Check again" : "Check this group"}</button>
       ${watchButton(groupWatchItem(group.subscription_id, group.name))}</div>
     ${loaded ? `<div class="gs-types">${tiles}</div>` : loading("Loading resources…")}

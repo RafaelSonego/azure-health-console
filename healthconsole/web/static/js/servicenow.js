@@ -149,7 +149,7 @@ function renderServiceNow() {
       ["matches", "Azure resources it names"]])}<tbody>${changes.map((r) => `<tr>
       <td>${pillHtml(SN_CHANGE_TONE[r.window] || "info", r.window)}</td><td>${link(r)}</td>
       <td>${esc(r.title)}${snChangeParts(r) ? `<div class="muted">${esc(snChangeParts(r))}</div>` : ""}${cmdb(r)}</td><td>${esc(r.state)}</td>
-      <td>${r.outcome ? `<span class="${/unsuccess/i.test(r.outcome) ? "worse" : ""}">${esc(r.outcome)}</span>` : '<span class="muted">–</span>'}</td>
+      <td>${r.outcome ? `<span class="${/unsuccess/i.test(r.outcome) ? "near" : ""}">${esc(r.outcome)}</span>` : '<span class="muted">–</span>'}</td>
       <td>${r.start ? `${esc(new Date(r.start).toLocaleString())} → ${esc(r.end ? new Date(r.end).toLocaleString() : "?")}` : '<span class="muted">no dates</span>'}</td>
       <td>${esc(r.group)}</td><td>${resourceChips(r.matches)}</td></tr>`).join("")}</tbody></table>`
       : snNote("change_request", "") ? "" : `<p class="ok">✓ No changes in ${esc(snChangeSpan(data))}.</p>`}
@@ -224,10 +224,10 @@ async function tabServiceNow(node, body) {
       ${esc(ago(data.fetched_at))}.${toolLink(data.instance, "ServiceNow")}</p>${notes}
     ${rows.length ? table(["Type", "Record", "Description", "State", "How it matched"], rows.map((r) => {
       const m = r.matches.find((x) => x.id.toLowerCase() === node.id.toLowerCase()) || r.matches[0];
-      return [esc(r.what) + (r.priority ? ` ${snPill(r)}` : ""), `<a href="${safeHref(r.url)}" target="_blank" rel="noopener">${esc(r.number || "open")}</a>`,
-        `${esc(r.title)}${r.ci ? `<div class="muted">CI: ${r.ci_url ? monLink(r.ci_url, r.ci) : esc(r.ci)}</div>` : ""}${
-          r.cmdb_note ? `<div class="sn-cmdb">⚠ CMDB: ${esc(r.cmdb_note)}</div>` : ""}`, esc(r.state),
-        esc(m ? SN_CONFIDENCE[m.confidence] : "")];
+      return [markup(esc(r.what) + (r.priority ? ` ${snPill(r)}` : "")), markup(`<a href="${safeHref(r.url)}" target="_blank" rel="noopener">${esc(r.number || "open")}</a>`),
+        markup(`${esc(r.title)}${r.ci ? `<div class="muted">CI: ${r.ci_url ? monLink(r.ci_url, r.ci) : esc(r.ci)}</div>` : ""}${
+          r.cmdb_note ? `<div class="sn-cmdb">⚠ CMDB: ${esc(r.cmdb_note)}</div>` : ""}`), r.state,
+        m ? SN_CONFIDENCE[m.confidence] : ""];
     })) : unread.length ? "" : '<p class="ok">✓ No active incidents, changes, alerts or events name this resource.</p>'}`;
 }
 

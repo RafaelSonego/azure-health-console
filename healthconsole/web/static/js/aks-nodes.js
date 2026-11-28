@@ -4,20 +4,23 @@
 // Every node with its pool, readiness and pressure, what's placed on it against what it holds, and its versions;
 // the pools in total above. From the Kubernetes API, or Container Insights' inventory when the API can't be reached.
 
-const cores = (m) => `${(Number(m || 0) / 1000).toFixed(1)}`;
-const gib = (mi) => `${(Number(mi || 0) / 1024).toFixed(1)}`;
 // A pool's mode as a tag: System pools run the cluster's own pods (CoreDNS, metrics-server…), User pools the team's.
 const poolModeHtml = (mode) => (mode === "System"
   ? pillHtml("info", "System pool", { rank: null, title: "Runs the cluster's own pods (CoreDNS, metrics-server, konnectivity…). AKS needs at least one." })
   : mode ? `<span class="muted" title="Runs the team's workloads">${esc(mode.toLowerCase())} pool</span>` : "");
 
-function shareCell(x, unit, warn = 0.8) {  // warn: aks.pool_requests_percent, as Capacity
+// One node's CPU or memory: reserved (amber past the threshold, as its pool), used now, and what's still free to reserve.
+function shareCell(x, unit, warn) {
   if (!x || x.requested_pct == null) return '<span class="muted">–</span>';
-  const tone = (pct) => (pct >= 100 ? "critical" : pct > 100 * warn ? "warning" : "");
-  const amount = unit === "cores" ? cores : gib;
-  return `<span class="${tone(x.requested_pct)}">${x.requested_pct}% requested</span>${x.used_pct != null ? `<br><span class="muted ${tone(x.used_pct)}">${x.used_pct}% used</span>` : ""}
-    <div class="muted">${amount(x.requested)} of ${amount(x.allocatable)} ${unit}</div>`;
+  const text = unit === "cores" ? coresText : gibText, tone = reserveTone(x.requested_pct, warn), liveTone = reserveTone(x.used_pct, warn);
+  return `<strong class="${tone ? `txt-${tone}` : ""}">Reserved ${x.requested_pct}%</strong> <span class="muted">· ${esc(text(x.requested))} of ${esc(text(x.allocatable))}</span>
+    ${usageBar(x.requested_pct, tone, x.used_pct, liveTone)}
+    ${x.used_pct != null ? `<div class="${liveTone ? `txt-${liveTone}` : ""}">Used now ${x.used_pct}%</div>` : '<div class="muted">used now: not read</div>'}
+    <div class="muted">${esc(text(Math.max(0, x.allocatable - x.requested)))} free to reserve</div>`;
 }
+// "canadacentral-2" reads "zone 2": the region is the cluster's anyway.
+const zoneText = (zone) => { const m = /-(\d+)$/.exec(zone || ""); return m ? `zone ${m[1]}` : zone || ""; };
+const NODE_PILL_TITLE = "The node's own conditions: ready, no disk, memory or process pressure, not cordoned, node image not too old. How full it is shows under CPU and Memory.";
 
 async function tabNodes(node, body) {
   const data = await exploreGet("nodes", node);
@@ -40,39 +43,47 @@ async function tabNodes(node, body) {
     <p><strong>${rows.length} node(s)</strong>${pools.length ? ` in ${pools.length} pool(s)` : ""} ·
       ${notReady ? `${pill("critical")} ${notReady} not ready` : '<span class="ok">✓ all ready</span>'}
       ${cordoned ? ` · ${pill("warning")} ${cordoned} cordoned` : ""} ${problems ? ` · ${problems} with something to look at` : ""}
-      ${data.via ? `<br><span class="muted">via ${esc(data.via)} · pool scaling settings are on the Scaling tab</span>` : ""}</p>
+      ${data.via ? `<br><span class="muted" title="${esc(`via ${data.via}`)}">read from the Kubernetes API · pool scaling settings are on the Scaling tab</span>` : ""}</p>
+    ${fromInsights ? "" : reservedExplainHtml()}
     ${unreadableHtml(data.unreadable, node.id)}
-    ${pools.length ? `<h4>Pools ${kubeHowButton("nodes-pools")}</h4>${table(["Pool", "Nodes", "Not ready", "CPU (cores) allocatable / requested / used", "Memory (GiB) allocatable / requested / used"],
-      pools.map((p) => [`${esc(p.pool)} ${poolModeHtml(p.mode)}`, fmt(p.nodes), p.not_ready ? `${pill("critical")} ${fmt(p.not_ready)}` : "0",
-        `${cores(p.alloc_cpu)} / ${cores(p.req_cpu)} / ${p.used_cpu ? cores(p.used_cpu) : "–"}`,
-        `${gib(p.alloc_mem)} / ${gib(p.req_mem)} / ${p.used_mem ? gib(p.used_mem) : "–"}`]))}` : ""}
+    ${pools.length ? `<h4>Pools ${kubeHowButton("nodes-pools")}</h4>${fromInsights ? "" : poolRuleHtml(data.pool_requests_warn)}
+      <div id="nodes-pools">${poolsTable(pools, rows.some((r) => r.cpu && r.cpu.used_pct != null), data.pool_requests_warn)}</div>` : ""}
     <h4>Nodes ${kubeHowButton("nodes-list")}</h4>
     <div class="table-tools"><input id="nodes-filter" type="search" placeholder="Filter by node, pool, VM size, zone or version">
       <label class="inline"><input type="checkbox" id="nodes-problems"> only nodes with something to look at</label>
-      ${data.pool_requests_warn ? `<span class="muted rule">Requested turns amber past ${Math.round(100 * data.pool_requests_warn)}% · ${settingLink("aks.pool_requests_percent", "change")}</span>` : ""}</div>
+      ${data.pool_requests_warn ? `<span class="muted rule">Reserved turns amber past ${Math.round(100 * data.pool_requests_warn)}% · ${settingLink("aks.pool_requests_percent", "change")}</span>` : ""}</div>
     <div id="nodes-table"></div>`;
   const render = () => {
     const words = $("nodes-filter").value.toLowerCase().split(/\s+/).filter(Boolean);
     const only = $("nodes-problems").checked;
     const shown = rows.filter((r) => (!only || r.problems.length)
-      && words.every((w) => `${r.name} ${r.pool} ${r.vm_size} ${r.zone} ${r.kubelet} ${r.node_image || ""}`.toLowerCase().includes(w)));
-    $("nodes-table").innerHTML = shown.length ? `<table class="data-table nodes-table"><thead><tr><th>Node</th><th>State</th>
-        ${fromInsights ? "" : "<th>CPU</th><th>Memory</th><th>Pods</th>"}<th>Versions</th><th>Age</th></tr></thead><tbody>${shown.map((r, i) => `
-      <tr class="clickable" data-node-row="${i}"><td>${pill(r.status)} <strong>${esc(r.name)}</strong>
-          <div class="muted">${esc([r.pool, r.vm_size, r.zone].filter(Boolean).join(" · "))} ${poolModeHtml(r.mode)}</div></td>
-        <td>${r.ready ? "Ready" : '<span class="critical">NotReady</span>'}${r.problems.filter((x) => !x.startsWith("NotReady")).map((x) => `<div class="warning">${esc(x)}</div>`).join("")}
+      && words.every((w) => `${r.name} ${r.pool} ${r.vm_size} ${r.zone} ${zoneText(r.zone)} ${r.kubelet} ${r.node_image || ""}`.toLowerCase().includes(w)));
+    $("nodes-table").innerHTML = shown.length ? `<table class="data-table nodes-table" data-list="nodes" data-nofilter><thead><tr><th>Node</th><th>State</th>
+        ${fromInsights ? "" : "<th>CPU</th><th>Memory</th><th>Pods</th>"}<th>Versions</th><th>Created</th></tr></thead><tbody>${shown.map((r, i) => `
+      <tr class="clickable" data-node-row="${i}"><td data-v="${esc(r.name)}">${pill(r.status, NODE_PILL_TITLE)} <strong>${esc(r.name)}</strong>
+          <div class="muted">${esc([r.pool, r.vm_size, zoneText(r.zone)].filter(Boolean).join(" · "))} ${poolModeHtml(r.mode)}</div></td>
+        <td data-v="${(r.ready ? 0 : 100) + r.problems.length}">${r.ready ? "Ready" : '<span class="txt-critical">NotReady</span>'}${r.problems.filter((x) => !x.startsWith("NotReady")).map((x) => `<div class="txt-warning">${esc(x)}</div>`).join("")}
           ${r.taints && r.taints.length ? `<div class="muted">${r.taints.length} taint(s)</div>` : ""}</td>
-        ${fromInsights ? "" : `<td>${shareCell(r.cpu, "cores", data.pool_requests_warn)}</td><td>${shareCell(r.memory, "GiB", data.pool_requests_warn)}</td>
-          <td>${r.pods ? `${fmt(r.pods.placed)}${r.pods.max ? ` of ${fmt(r.pods.max)}` : ""}` : "–"}</td>`}
-        <td>kubelet ${esc(r.kubelet || "?")}${r.node_image ? `<div class="muted">${esc(r.node_image)}${r.node_image_age != null ? ` (${r.node_image_age} days)` : ""}</div>` : ""}</td>
-        <td class="nowrap">${r.age_days != null ? `${r.age_days} days` : r.last_seen ? `seen ${esc(new Date(r.last_seen).toLocaleTimeString())}` : "–"}</td></tr>
-      <tr class="hidden node-detail" id="node-detail-${i}"><td colspan="${fromInsights ? 4 : 7}">${nodeDetailHtml(r)}</td></tr>`).join("")}</tbody></table>`
+        ${fromInsights ? "" : `<td data-v="${r.cpu?.requested_pct ?? ""}">${shareCell(r.cpu, "cores", data.pool_requests_warn)}</td><td data-v="${r.memory?.requested_pct ?? ""}">${shareCell(r.memory, "GiB", data.pool_requests_warn)}</td>
+          <td data-v="${r.pods ? r.pods.placed : ""}">${r.pods ? `${fmt(r.pods.placed)} pods${r.pods.max ? `<div class="muted" title="The most pods this node accepts">max ${fmt(r.pods.max)}</div>` : ""}` : "–"}</td>`}
+        <td>kubelet ${esc(r.kubelet || "?")}${r.node_image ? `<div class="muted">${esc(r.node_image)}${r.node_image_age != null ? `<br>image ${r.node_image_age} days old` : ""}</div>` : ""}</td>
+        <td class="nowrap" data-v="${r.age_days ?? ""}">${r.age_days != null ? `${r.age_days} days ago` : r.last_seen ? `seen ${esc(new Date(r.last_seen).toLocaleTimeString())}` : "–"}</td></tr>
+      <tr class="hidden node-detail" data-attached id="node-detail-${i}"><td colspan="${fromInsights ? 4 : 7}">${nodeDetailHtml(r)}</td></tr>`).join("")}</tbody></table>`
       : '<p class="muted">No node matches.</p>';
     $("nodes-table").onclick = (event) => {
       const tr = event.target.closest("[data-node-row]");
       if (tr) $(`node-detail-${tr.dataset.nodeRow}`).classList.toggle("hidden");
     };
   };
+  $("nodes-pools")?.addEventListener("click", (event) => {  // a pool's "N nodes ›" filters the list below, not a new visit
+    const go = event.target.closest("[data-goto-nodes]");
+    if (!go) return;
+    const pick = JSON.parse(go.dataset.gotoNodes);
+    $("nodes-filter").value = pick.pool || "";
+    $("nodes-problems").checked = !!pick.problems;
+    render();
+    $("nodes-filter").scrollIntoView({ block: "center" });
+  });
   $("nodes-filter").addEventListener("input", render);
   $("nodes-problems").addEventListener("change", render);
   if (preset) {
@@ -90,8 +101,8 @@ function nodeDetailHtml(r) {
   return `<div class="node-facts">${facts.map(([k, v]) => `<div><span class="muted">${esc(k)}</span> ${esc(v)}</div>`).join("")}</div>
     ${r.taints && r.taints.length ? `<div><span class="muted">Taints</span> ${r.taints.map((t) => `<code>${esc(t)}</code>`).join(" ")}</div>` : ""}
     ${r.conditions && r.conditions.length ? table(["Condition", "Status", "Reason", "Message"], r.conditions.map((c) => [
-      esc(c.type), (c.type === "Ready" ? c.status === "True" : c.status !== "True") ? '<span class="ok">' + esc(c.status) + "</span>" : `<span class="critical">${esc(c.status)}</span>`,
-      esc(c.reason), esc(c.message)])) : ""}`;
+      c.type, markup((c.type === "Ready" ? c.status === "True" : c.status !== "True") ? '<span class="ok">' + esc(c.status) + "</span>" : `<span class="txt-critical">${esc(c.status)}</span>`),
+      c.reason, c.message])) : ""}`;
 }
 
 // The Kubernetes lists a read couldn't get and what that leaves out, so a gap never reads as "healthy" (Workloads, Nodes).
@@ -124,13 +135,13 @@ kubectl logs -n <namespace> <pod> -c <container> --previous` },
     cmd: "kubectl get pods -A | grep -vE 'Running|Completed'\nkubectl get hpa -A\nkubectl top pods -A --containers\nkubectl get nodes" },
   "k-workloads": { title: "All workloads", from: "Kubernetes API: Deployments, StatefulSets, DaemonSets, CronJobs, Jobs, pods, HPAs and ReplicaSets:",
     cmd: "kubectl get deploy,sts,ds,cronjob,job -A\nkubectl get pods -A -o wide\nkubectl get hpa -A\nkubectl describe deploy -n <namespace> <name>" },
-  "k-pools": { title: "Node pools", from: "Allocatable and requested: each node's Allocated resources. Used: metrics-server.",
+  "k-pools": { title: "Node pools", from: "Allocatable and reserved (Requests): each node's Allocated resources. Used now: metrics-server.",
     cmd: "kubectl get nodes -L kubernetes.azure.com/agentpool\nkubectl describe nodes | grep -A 8 'Allocated resources'\nkubectl top nodes" },
   "k-config": { title: "Configuration risks", from: "Kubernetes API: replicas, requests and limits, PodDisruptionBudgets:",
     cmd: String.raw`kubectl get deploy,sts -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,REPLICAS:.spec.replicas'
 kubectl get pods -A -o custom-columns='NS:.metadata.namespace,POD:.metadata.name,CPU_REQ:.spec.containers[*].resources.requests.cpu,MEM_REQ:.spec.containers[*].resources.requests.memory,MEM_LIMIT:.spec.containers[*].resources.limits.memory'
 kubectl get pdb -A` },
-  "nodes-pools": { title: "Pools (Nodes tab)", from: "Requested is a node's Allocated resources → Requests (what pods reserve); used is kubectl top:",
+  "nodes-pools": { title: "Pools (Nodes tab)", from: "Reserved is a node's Allocated resources → Requests (what pods claim); used now is kubectl top:",
     cmd: "kubectl describe nodes | grep -A 8 'Allocated resources'\nkubectl top nodes" },
   "nodes-list": { title: "Nodes", from: "Kubernetes API, the node list:",
     cmd: "kubectl get nodes -o wide -L kubernetes.azure.com/agentpool,topology.kubernetes.io/zone,node.kubernetes.io/instance-type\nkubectl describe node <node>" },
@@ -163,7 +174,7 @@ document.addEventListener("click", (event) => {
 async function tabKubectl(node) {
   const sub = node.id.split("/")[2], rg = node.resource_group, name = node.name;
   const az = `--resource-group ${rg} --name ${name}`, pools = `--resource-group ${rg} --cluster-name ${name}`;
-  const steps = (key, rows) => table(["What", "Command", "When"], rows.map(([what, cmd, when]) => [esc(what), kubeCmdHtml(cmd), esc(when)]), `kubectl-${key}`);
+  const steps = (key, rows) => table(["What", "Command", "When"], rows.map(([what, cmd, when]) => [what, markup(kubeCmdHtml(cmd)), when]), `kubectl-${key}`);
   const part = (title, note, html, open = false) => {
     const key = `kubectl-${title.split(".")[0]}`, kept = stored.json("ahc.aksParts", {})[key];
     return `<details class="aks-part kubectl-part" data-part="${key}" data-default="${open ? 1 : 0}" ${(kept ?? open) ? "open" : ""}><summary><strong>${esc(title)}</strong>
@@ -182,7 +193,7 @@ async function tabKubectl(node) {
       ["What you're allowed to do", "kubectl auth can-i --list\nkubectl auth can-i delete pods -n <namespace>", "Your role in this cluster: read only, or more."],
       ["A private API server", `az aks command invoke ${az} --command "kubectl get pods -A"`, "No network path to a private cluster: Azure runs the command for you (in a short-lived pod in the cluster)."]]), true)}
     ${part("2. What the console shows", "the same as the ⓘ on Workloads and Nodes",
-      table(["Section", "Command", "Where the console reads it"], Object.values(KUBE_HOW).map((h) => [esc(h.title), kubeCmdHtml(h.cmd), esc(h.from)]), "kubectl-how"), true)}
+      table(["Section", "Command", "Where the console reads it"], Object.values(KUBE_HOW).map((h) => [h.title, markup(kubeCmdHtml(h.cmd)), h.from]), "kubectl-how"), true)}
     ${part("3. Find your way", "", steps("find", [
       ["Namespaces", "kubectl get namespaces", "Where workloads live; most commands take -n <namespace>, or -A for all."],
       ["Everything in a namespace", "kubectl get all -n <namespace>", "Deployments, ReplicaSets, pods, services at once."],

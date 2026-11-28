@@ -140,13 +140,13 @@ function renderUserCheck() {
     <h3>Azure roles they have now <span class="muted">${filter ? `${active.length} of ${r.active.length}` : active.length}</span></h3>
     <p class="muted">Standing assignments and PIM roles they've activated, given to them directly or through a group.</p>
     ${active.length ? scopeGroupsHtml("user-active", active, { filtering: !!filter, most, columns: ["Role", "Scope", "Type", "Via group"],
-      cells: (row) => [esc(row.role), scopeCell(row), esc(scopeType(row.scope_type)), via(row)] })
+      cells: (row) => [row.role, markup(scopeCell(row)), scopeType(row.scope_type), markup(via(row))] })
       : '<p class="muted">None in scope.</p>'}
     <h3>Azure roles they can activate <span class="muted">${r.done ? (filter ? `${eligible.length} of ${r.eligible.length}` : eligible.length) : "reading…"}</span></h3>
     ${!r.done ? loading(`${check.phase || "Reading"}…`) : eligible.length ? scopeGroupsHtml("user-eligible", eligible, { filtering: !!filter, most,
       columns: ["Role", "Scope", "Type", "Via group", "Eligible until"],
-      cells: (row) => [esc(row.role), scopeCell(row), esc(scopeType(row.scope_type)), via(row),
-        row.end ? esc(new Date(row.end).toLocaleDateString()) : '<span class="muted">permanent</span>'] })
+      cells: (row) => [row.role, markup(scopeCell(row)), scopeType(row.scope_type), markup(via(row)),
+        markup(row.end ? esc(new Date(row.end).toLocaleDateString()) : '<span class="muted">permanent</span>')] })
       : '<p class="muted">None in scope.</p>'}
     <h3>Groups</h3>
     <div class="ov-cards"><div class="card ov-card"><h4>Groups they're in <span class="muted">(${groupFilter ? `${groups.length} of ` : ""}${r.groups.length})</span></h4>

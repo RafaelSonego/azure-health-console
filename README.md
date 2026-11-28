@@ -146,7 +146,7 @@ brew install rafaelsonego/tools/azure-health-console
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=1.3.0   # the version to install: the newest is at the top of the Releases page
+V=1.6.0   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -160,7 +160,7 @@ pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "1.3.0"   # the version to install: the newest is at the top of the Releases page
+$V = "1.6.0"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }
@@ -180,6 +180,11 @@ To upgrade by hand, download into a new folder as above, but replace the `openss
 `PATH`. pip is only for a virtual environment you made yourself, such as the one [from the source](#from-the-source)
 uses: outside one, macOS has no `pip` command and Homebrew's Python refuses (`externally-managed-environment`).
 Deactivate a virtual environment (`deactivate`) before installing with brew or pipx.
+
+**Does a plain `pipx install azure-health-console` work?** Yes, the package is on PyPI as usual, but pip checks
+nothing about where it came from: it installs whatever PyPI or a mirror serves. The steps above make sure it's the
+file the release pipeline built, dependencies included. `brew install` checks the hashes in the tap's formula, not
+the release's signature; [Check what you install](#check-what-you-install) shows how to compare the two.
 
 ### Check what you install
 
@@ -818,7 +823,7 @@ wrong: more traffic isn't bad.
 - **Dependencies ▾ → Show dependencies** draws what it uses and what points at it, plus what its identities hold a
   role on, as the same kind of diagram with the resource outlined (**Hops** and **also what points at it** are in the
   same menu). `graph.auto` in Settings draws it on every click.
-- **Export ▾:** Markdown, PDF, a printable page, and **Copy link** (a URL that reopens this exact view).
+- **Export ▾:** Markdown, PDF and a printable page.
 - **Watch** adds it to the Watchlist.
 
 The tree follows whatever is open (from search, the Watchlist or a link), with a breadcrumb
@@ -866,7 +871,7 @@ Its tabs, in order (a red count means something is open there):
   sets) are left out of *All namespaces*. Picking one in the namespace picker shows it, and *All namespaces, including
   system* shows everything; either reads the cluster again with them in.
 - **Nodes** (AKS): every node with its pool (*System pool* marked; Capacity's pool table too), VM size and zone, Ready or NotReady (with the reason), memory, disk or
-  PID pressure, cordoned and taints, CPU, memory and pods requested and used against what it holds, kubelet version,
+  PID pressure, cordoned and taints, CPU and memory reserved (the pods' requests) and used now against what it holds, what's still free to reserve, pods placed, kubelet version,
   node image and its age, and the pools in total; click a node for its conditions, OS, kernel and runtime. Worst
   first, with a filter and "only nodes with something to look at". Without the Kubernetes API (a private cluster off
   VPN, a missing role), it falls back to Container Insights' node inventory (readiness, pool, versions) and says so.
@@ -889,6 +894,22 @@ Its tabs, in order (a red count means something is open there):
   Container Insights over the look-back; without it, from the cluster itself (what Kubernetes still keeps, about an
   hour), and from the monitoring tool over the look-back. A read that reaches a tool's own limit says so. The
   sub-tabs' counts and the kind buttons' counts follow the namespace and the filter.
+  **A workload's details** open in tabs (the one last picked opens next time): *Overview* (state, checks, HPA,
+  containers), *Pods & events*, *Memory & history* (read when opened), *YAML & changes* and *Dependencies*. *YAML &
+  changes* is read when opened and shows one thing at a time, picked from chips: the workload, **changes between
+  versions** (its pod template against any older revision Kubernetes keeps, only the changed lines; an env value
+  that changed reads `‹hidden: changed›`, never the value), its HPA and PodDisruptionBudget, a running pod, the
+  ConfigMaps and ServiceAccount it uses (Secrets by name only), the Services that select it with the pods behind
+  each (ready or not), the NetworkPolicies that apply to it, and the namespace's LimitRanges (with what a container
+  gets when it sets no request or limit) and ResourceQuotas. Each has Find, Copy, its `kubectl` command, and Show
+  values for env and ConfigMap values and for secret-looking arguments and annotations (`--password x`,
+  `-Dspring.datasource.password=…`, an annotation key with *token*), which are hidden until asked; JVM flags such as
+  `-Xmx` stay visible. A pod's details have *Overview* and *YAML* tabs.
+  **Export Markdown / PDF** next to the tabs reads the workload again and saves every tab's numbers (overview,
+  checks, HPA, containers, pods, CPU and memory over 7 and 30 days, the requests its HPA targets need, runtime memory,
+  the pods' memory week) with the queries sent, times in UTC, to compare with the monitoring tool. Without the
+  Kubernetes API (off VPN), a workload opened from **Go to workload** still has *Memory & history* and the export,
+  from Container Insights or the monitoring tool; the other tabs say what they'd need.
   **Dependencies of a workload** (namespace and Deployment, StatefulSet or DaemonSet, picked from the cluster's own, or for one namespace from Container Insights or the monitoring tool; also Investigate → pod): the
   Azure resources it uses, from the host names in its env and ConfigMaps (scanned on your machine, values never
   shown, Secrets never read) and from what its workload identity holds roles on, Cosmos DB data roles included.
@@ -1209,8 +1230,8 @@ deleted after `logs.keep_days` (30).
 
 Every view has a URL: `http://127.0.0.1:8765/?id=<resource-id>` (add `&depth=2` for its dependencies),
 `?rg=<subscription-id>/<resource-group>`, `?view=triage`; `&node=<resource-id>` and `&tab=nodes` open a resource
-in a group and one of its tabs. Anyone running the console with access to the resource can open the same link; use
-**Export ▾ → Copy link** to share a view (their browser uses its own console's key). The address bar itself keeps only the tenant, so a reload opens Triage;
+in a group and one of its tabs. Anyone running the console with access to the resource can open the same link (their
+browser uses its own console's key). The address bar itself keeps only the tenant, so a reload opens Triage;
 Back and Forward move between what you opened.
 
 ---
@@ -1436,7 +1457,7 @@ All settings are optional; most are also editable in **Settings**. The annotated
 | `aks.memory_near_limit_percent` / `cpu_near_limit_percent` | `85` / `80` | a container near its memory limit (OOM) / CPU limit (throttled) |
 | `aks.cpu_above_request_percent` / `cpu_idle_percent` | `90` / `30` | CPU above / below this share of its request |
 | `aks.hpa_target_high_percent` / `hpa_near_max_percent` / `hpa_overshoot_percent` | `85` / `80` / `150` | an HPA target that's high; an HPA near its max; a metric this far past its target |
-| `aks.pool_requests_percent` | `80` | a node pool this full is a finding (and amber) when it can't grow |
+| `aks.pool_requests_percent` | `80` | past this share reserved, a node pool and its nodes are amber; a finding too when the pool can't grow |
 | `aks.restarts_warning` | `5` | restarts from this many on are a warning |
 | `aks.leftover_hours` / `rollout_hours` | `24` / `24` | a Failed pod older than this is left over; a rollout this recent shows |
 | `aks.node_image_warning_days` / `node_image_critical_days` | `60` / `180` | node image age that turns yellow / red (Nodes and Security) |

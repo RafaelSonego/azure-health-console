@@ -191,9 +191,12 @@ def oom_cause(row, near_limit=None, node_full=None):
     """(cause, sure, why) for one kill: 'container' (its own memory limit), 'node' (the node ran out) or 'unknown'."""
     kernel = row.get("Kernel") or ""
     if kernel.startswith("Memory cgroup out of memory"):
-        return "container", True, "The kernel says the container's own memory limit was hit (Memory cgroup out of memory)."
+        return "container", True, ("It used all the memory it's allowed (its limit), so it was stopped. The node itself "
+                                   "still had memory free. The kernel's message says so.")
     if kernel.startswith("Out of memory") or row.get("SystemOom"):
-        return "node", True, "The kernel says the node itself ran out of memory, so it killed a process to free some."
+        return "node", True, ("The whole node ran out of memory, so the system stopped a process to free some. It isn't "
+                              "necessarily the one using too much: pods using more than they reserved are stopped first. "
+                              "The kernel's message says so.")
     mem, limit = row.get("MemBytes"), row.get("LimitBytes")
     node_mem, node_alloc = row.get("NodeMemBytes"), row.get("NodeAllocBytes")
     # With no limit set, Container Insights reports the node's capacity as the limit.
@@ -201,17 +204,17 @@ def oom_cause(row, near_limit=None, node_full=None):
     has_limit = bool(limit) and not (node_alloc and limit >= node_alloc)
     node_full = bool(node_mem and node_alloc and node_mem / node_alloc >= full_at)
     if has_limit and mem and mem / limit >= near_limit:
-        return "container", False, (f"No kernel message was collected, but it used {_mib(mem)} of its {_mib(limit)} MiB "
-                                    "limit just before the kill.")
+        return "container", False, (f"Probably its own limit: it was using {_mib(mem)} of the {_mib(limit)} MiB it's allowed "
+                                    "just before. No kernel message was collected to confirm it.")
     if node_full:
-        return "node", False, (f"No kernel message was collected, but the node was at {round(100 * node_mem / node_alloc)}% "
-                               "of its allocatable memory just before the kill.")
+        return "node", False, (f"Probably the node ran out: it was using {round(100 * node_mem / node_alloc)}% of the memory "
+                               "pods can have just before. No kernel message was collected to confirm it.")
     if limit and not has_limit:
-        return "node", False, ("It has no memory limit, so only the node running out of memory can kill it; no kernel "
+        return "node", False, ("It has no memory limit, so only the node running out of memory could stop it. No kernel "
                                "message was collected to confirm it.")
     if mem and has_limit:
-        return "unknown", False, (f"It used {_mib(mem)} of its {_mib(limit)} MiB limit at the last reading (once a minute) "
-                                  "and the node had room: a spike between readings can't be seen.")
+        return "unknown", False, (f"Can't tell: at the last reading (once a minute) it used {_mib(mem)} of the {_mib(limit)} MiB "
+                                  "it's allowed and the node had room. A spike between readings can't be seen.")
     return "unknown", False, ("Neither the kernel's message nor memory readings for that minute were collected "
                               "(the workspace may not keep Perf or node events, or it was too long ago).")
 

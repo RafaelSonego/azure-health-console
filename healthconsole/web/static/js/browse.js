@@ -323,7 +323,7 @@ async function startSnapshot(value, options = {}) {
   exploreCache.clear();
   renderResources();
   followTarget(target).catch((e) => showMessage(e.message, true));
-  for (const id of ["rerun", "deps", "deps-menu", "watch", "copy-link", "export-md", "export-pdf", "print", "export-menu"]) $(id).disabled = true;
+  for (const id of ["rerun", "deps", "deps-menu", "watch", "export-md", "export-pdf", "print", "export-menu"]) $(id).disabled = true;
   $("detail").classList.add("hidden");
   $("graph").classList.remove("as-table");
   document.querySelector(".workspace").classList.remove("solo");
@@ -397,7 +397,7 @@ async function poll(jobId) {
     if (job.snapshot.kind === "group" && state.target && state.target.group) keepGroupCheck(state.target, job.snapshot);
     showMessage("");
     renderSnapshot();
-    for (const id of ["export-md", "export-pdf", "print", "watch", "copy-link", "export-menu"]) $(id).disabled = false;
+    for (const id of ["export-md", "export-pdf", "print", "watch", "export-menu"]) $(id).disabled = false;
     refreshWatchButtons();
     return;
   }

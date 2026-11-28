@@ -34,7 +34,8 @@ from ..core.arm import AccessDenied, ArmClient, ArmError, Throttled, WriteBlocke
 from ..core.credentials import AzureCliTokenProvider, CredentialError
 from ..core.discovery import DiscoveryOptions
 from ..core.explore import (activity, advice, aks, appinsights, dependencies, details, detectors, help_guides, kube, metrics,
-                            kube_yaml, pod_detail, scaling, workload_detail, workload_memory, workload_names, workload_problems)
+                            kube_yaml, pod_detail, scaling, workload_detail, workload_memory, workload_names, workload_problems,
+                            workload_export, workload_yaml, workloads_export)
 from ..core.health import HealthOptions
 from ..core.localfiles import private_dir, read_private_text, write_private_text
 from ..signin import AzLogin, SignInError, accounts as signin_accounts_read, logout as signin_logout
@@ -1388,11 +1389,9 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             if source is None or ALERT_HISTORY not in source.capabilities:
                 return jsonify(available=False, reason=f"{monitor['name']} can't give an alert's rule and history, "
                                                        "so its alerts can't be checked here yet.")
-            try:
-                ref = {"account_id": int(args.get("account", "")), "condition": args.get("condition", ""),
-                       "policy": args.get("policy", ""), "priority": args.get("priority", "")}
-            except ValueError:
-                abort(400, "account must be a New Relic account number")
+            # the tool's own scope (New Relic: an account ID), as text: each provider reads its own kind
+            ref = {"account_id": (args.get("account") or "").strip()[:128], "condition": args.get("condition", ""),
+                   "policy": args.get("policy", ""), "priority": args.get("priority", "")}
             key = f"{monitor['name']}|{json.dumps(ref, sort_keys=True)}"
         else:
             abort(400, "source must be azure or monitor")
@@ -1826,6 +1825,13 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         return jsonify(workload_detail.read(client(), workload["cluster_id"], workload["namespace"], workload["kind"],
                                             workload["name"], kube_settings=settings["aks"]))
 
+    @blueprint.get("/api/workload/yaml")
+    def workload_yaml_read():
+        """A workload's YAML tab: it and what decides how it runs, its revision changes, the Services in front of it."""
+        workload = workload_args(request.args)
+        return jsonify(workload_yaml.read(client(), workload["cluster_id"], workload["namespace"], workload["kind"],
+                                          workload["name"], kube_settings=settings["aks"]))
+
     @blueprint.get("/api/pod/detail")
     def pod_detail_read():
         """One pod as `kubectl describe pod` and `-o yaml` show it: the Kubernetes API, else Container Insights."""
@@ -1877,6 +1883,21 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         source, can = monitor_tool()
         return jsonify(workload_memory.read(client(), workload, rollout, source, can))
 
+    @blueprint.get("/api/workload/export")
+    def workload_export_read():
+        """A workload's details as one file (`format` md, pdf or csv): read again now, the same reads its tabs make.
+        Without the Kubernetes API it still has what Container Insights or the monitoring tool give, and says so."""
+        workload = workload_args(request.args)
+        detail = workload_detail.read(client(), workload["cluster_id"], workload["namespace"], workload["kind"], workload["name"],
+                                      kube_settings=settings["aks"])
+        targets = {m["resource"]: m["target"] for m in (detail.get("hpa") or {}).get("metrics") or []
+                   if m["type"] == "Utilization" and isinstance(m["target"], (int, float))}
+        source, can = monitor_tool()
+        names = (lambda: source.app_names()["names"]) if source is not None and REQUESTS in can else None
+        history = workload_detail.history(client(), workload, targets, source, can, names)
+        memory = workload_memory.read(client(), workload, detail.get("last_rollout"), source, can)
+        return export_table(workload_export.to_doc(workload, detail, history, memory))
+
     @blueprint.get("/api/explore/memory-scaling")
     def memory_scaling_read():
         """A cluster's week per workload (restarts, OOM kills; memory and HPA time at max from the monitoring tool)."""
@@ -1885,6 +1906,18 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             abort(400, "id must be an AKS cluster ID")
         source, can = monitor_tool()
         return jsonify(workload_memory.cluster_week(client(), cluster, source, can))
+
+    @blueprint.get("/api/explore/workloads/export")
+    def workloads_export_read():
+        """Every workload in a cluster as one file (`format` md, pdf or csv), read again now: All workloads and
+        Memory & scaling, the same reads the Workloads tab makes."""
+        cluster = (request.args.get("id") or "").rstrip("/")
+        if not workload_names.CLUSTER_ID.match(cluster):
+            abort(400, "id must be an AKS cluster ID")
+        data = aks.workloads(client(), cluster, include_system=request.args.get("system") == "1", kube_settings=settings["aks"])
+        source, can = monitor_tool()
+        week = workload_memory.cluster_week(client(), cluster, source, can)
+        return export_table(workloads_export.to_doc(cluster, data.get("kubernetes") or {}, week))
 
     @blueprint.get("/api/explore/workload-names")
     def explore_workload_names():

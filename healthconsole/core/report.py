@@ -194,6 +194,9 @@ def layout(snapshot):
     return position, width, height
 
 
+PRINT_JS = 'document.querySelector(".print-bar button").addEventListener("click", () => window.print());'
+
+
 def to_html(snapshot, printable=False):
     environment = Environment(loader=FileSystemLoader(TEMPLATES),
                               autoescape=select_autoescape(["html"]))
@@ -201,6 +204,7 @@ def to_html(snapshot, printable=False):
     return environment.get_template("report.html").render(
         s=snapshot, counts=snapshot.counts(), svg=diagram.render_svg(snapshot.to_dict()), theme=diagram.theme_css(light_only=True),
         summary=summary, colours=STATUS_COLOURS, printable=printable, title=title(snapshot),
+        print_js=PRINT_JS, csp=diagram.csp_meta(PRINT_JS if printable else ""),
     )
 
 

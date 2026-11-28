@@ -10,6 +10,7 @@ from ..investigate.appinsights import kql_string
 from . import aks, aks_checks, appinsights, kube
 from .kube_yaml import yaml_of
 from .runtime_caps import heap_max_mib, memory_flags, runtime_cap
+from ..integrations.provider import sent as sent_queries
 from .workload_names import app_candidates, common_words, owner_regex, tokens
 
 EVENTS_SHOWN = 30
@@ -39,7 +40,7 @@ def hpa_decision(h):
             "metrics": metrics, "decides": top["resource"] if top else None,
             "wants": top["asks"] if top else None, "limited": bool(top and top["asks"] > high),
             "conditions": conditions, "behavior": spec.get("behavior") or {}, "last_scale": st.get("lastScaleTime"),
-            "at_max_since": aks_checks.at_max_since(h)}
+            "at_max_since": aks_checks.at_max_since(h), "at_max": aks_checks.at_max_state(h)}
 
 
 # ------------------------------------------------------------------ containers and pods
@@ -307,7 +308,7 @@ def history(client, workload, targets, source=None, can=(), app_names=None):
         notes.append(usage["reason"])
         found, why = _tool(lambda: source.workload_usage(cluster.rstrip("/").split("/")[-1], namespace, kind, name), label)
         if found:
-            sent = [{"label": f"{label}, account {q['account']}", "query": q["nrql"], "timespan": ""} for q in found["queries"]]
+            sent = sent_queries(label, found["queries"])
             usage = {**found, "source": label, "queries": usage["queries"] + sent,
                      "reason": "" if found["found"] else f"{label} has no CPU or memory for this workload in the last 30 days."}
         else:
@@ -326,7 +327,6 @@ def history(client, workload, targets, source=None, can=(), app_names=None):
             runtime = {"found": False, **(found or {}), "app": app, "why": why, "source": label,
                        "reason": error or ("" if (found or {}).get("found") else f"{label} reports no runtime memory for {app}"
                                            " (Java agents report heap; others may not).")}
-            runtime["queries"] = [{"label": f"{label}, account {q['account']}", "query": q["nrql"], "timespan": ""}
-                                  for q in (found or {}).get("queries") or []]
+            runtime["queries"] = sent_queries(label, (found or {}).get("queries"))
     return {"usage": usage, "needed": needed_requests(usage.get("containers") or [], hpa), "runtime": runtime,
             "notes": [n for n in notes if n]}

@@ -22,7 +22,7 @@ READ_TIMEOUT = 30
 MAX_RESPONSE_BYTES = 128 * 1024 * 1024  # one answer from the API server; a bigger one is refused, not decoded
 CLIENT_TTL_SECONDS = 600
 
-# Read paths only. Secrets, configmaps, exec, attach and port-forward are deliberately absent.
+# Read paths only. Secrets, exec, attach and port-forward are deliberately absent.
 _ALLOWED = [re.compile(p) for p in (
     r"^/version$",
     r"^/api/v1/(nodes|pods|events)$",
@@ -44,6 +44,12 @@ _ALLOWED = [re.compile(p) for p in (
     r"^/apis/autoscaling/v2/namespaces/[^/]+/horizontalpodautoscalers$",
     r"^/apis/policy/v1/namespaces/[^/]+/poddisruptionbudgets$",
     r"^/apis/metrics\.k8s\.io/v1beta1/namespaces/[^/]+/pods$",
+    # what a workload's YAML tab shows next to it (explore/workload_yaml.py), read when that tab opens
+    r"^/apis/apps/v1/namespaces/[^/]+/controllerrevisions$",
+    r"^/api/v1/namespaces/[^/]+/(services|limitranges|resourcequotas)$",
+    r"^/api/v1/namespaces/[^/]+/serviceaccounts/[^/]+$",
+    r"^/apis/discovery\.k8s\.io/v1/namespaces/[^/]+/endpointslices$",
+    r"^/apis/networking\.k8s\.io/v1/namespaces/[^/]+/networkpolicies$",
 )]
 
 

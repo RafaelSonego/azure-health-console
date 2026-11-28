@@ -78,10 +78,10 @@ function filterLogs() {
 function logErrorsHtml(rows, span) {
   if (!rows.length) return `<p class="ok">✓ No errors ${esc(span)}.</p>`;
   return `<p class="muted">An error ID on the page (for example <em>error ID 7f3a2c1d</em>) is the same ID here: type it in the filter above.</p>`
-    + table(["When", "Where", "What happened", "Error ID", ""], rows.map((e, i) => [logWhen(e.at), esc(LOG_SOURCES[e.source] || e.source),
-      `${esc(e.message)}${e.type ? ` <span class="muted">${esc(e.type)}</span>` : ""}${e.stack ? `<details class="log-stack"><summary>Details</summary>
-        <pre>${esc(e.stack)}</pre></details>` : ""}`, `<code class="nowrap">${esc(e.id)}</code>`,
-      `<button type="button" class="link" data-log-copy="${i}" title="Copies this error, with subscription and object IDs hidden, to paste in a bug report">Copy for a bug report</button>`]), "log-errors");
+    + table(["When", "Where", "What happened", "Error ID", ""], rows.map((e, i) => [markup(logWhen(e.at)), LOG_SOURCES[e.source] || e.source,
+      markup(`${esc(e.message)}${e.type ? ` <span class="muted">${esc(e.type)}</span>` : ""}${e.stack ? `<details class="log-stack"><summary>Details</summary>
+        <pre>${esc(e.stack)}</pre></details>` : ""}`), markup(`<code class="nowrap">${esc(e.id)}</code>`),
+      markup(`<button type="button" class="link" data-log-copy="${i}" title="Copies this error, with subscription and object IDs hidden, to paste in a bug report">Copy for a bug report</button>`)]), "log-errors");
 }
 
 function logAuditHtml(rows, span) {
@@ -92,9 +92,9 @@ function logAuditHtml(rows, span) {
   return table(["When", "Who", "What", "Kind", "Result", "Details"], rows.map((e) => {
     const [tone, label] = LOG_ACTION_KINDS[e.kind] || ["unknown", e.kind];
     const ok = e.outcome >= 200 && e.outcome < 300, refused = e.kind === "refused";
-    return [logWhen(e.at), `<span class="nowrap">${esc(e.user) || `<span class="muted">${refused ? "unknown (no key)" : "not signed in"}</span>`}</span>`,
-      esc(LOG_ACTIONS[e.action] || e.action), `<span class="nowrap">${pillHtml(tone, label)}</span>`,
-      `<span class="nowrap">${ok ? '<span class="ok">done</span>' : `<span class="worse">${refused ? "stopped" : `failed (${esc(e.outcome)})`}</span>`}</span>`, detail(e.detail || {})];
+    return [markup(logWhen(e.at)), markup(`<span class="nowrap">${esc(e.user) || `<span class="muted">${refused ? "unknown (no key)" : "not signed in"}</span>`}</span>`),
+      LOG_ACTIONS[e.action] || e.action, markup(`<span class="nowrap">${pillHtml(tone, label)}</span>`),
+      markup(`<span class="nowrap">${ok ? '<span class="ok">done</span>' : `<span class="worse">${refused ? "stopped" : `failed (${esc(e.outcome)})`}</span>`}</span>`), markup(detail(e.detail || {}))];
   }), "log-audit");
 }
 
@@ -143,8 +143,8 @@ function logRequestsHtml(rows, span) {
     return `<h4 class="log-service">${esc(LOG_SERVICES[svc.name] || svc.name)} <span class="muted">${[...svc.hosts].map(esc).join(", ")}
       · ${fmt(svc.count)} request${svc.count === 1 ? "" : "s"}</span></h4>`
       + table(["Method", "What it read", "Requests", "Answers"], list.map((g) => [
-        `<span class="nowrap">${g.method === "GET" ? "GET" : `<strong>${esc(g.method)}</strong>`}</span>`, what(g),
-        `<span class="nowrap" data-v="${g.count}">${fmt(g.count)}</span>`, `<span class="nowrap">${answers(g.outcomes)}</span>`]), `log-requests-${svc.name}`);
+        markup(`<span class="nowrap">${g.method === "GET" ? "GET" : `<strong>${esc(g.method)}</strong>`}</span>`), markup(what(g)),
+        markup(`<span class="nowrap" data-v="${g.count}">${fmt(g.count)}</span>`), markup(`<span class="nowrap">${answers(g.outcomes)}</span>`)]), `log-requests-${svc.name}`);
   }).join("");
   return verdict + counts + blocks;
 }

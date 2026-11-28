@@ -12,6 +12,8 @@ from .provider import (ALERT_HISTORY, ALERTS, ENTITIES, ENTITY_SEARCH_LIMIT, LOG
                        CLUSTER_WEEK, REQUESTS, RUNTIME_MEMORY, WORKLOAD_USAGE,
                        REPORT_LIMIT, SEARCHABLE_NAME, Provider, ProviderError, match_entity)
 
+LANGUAGE = "NRQL"  # the query language each sent query is labelled with (provider.Provider)
+
 CACHE_SECONDS = 60
 MAX_ENTITIES = 1000
 MAX_ISSUES = 500
@@ -89,6 +91,16 @@ class NewRelicProvider(Provider):
 
     def console_url(self):
         return "https://one.eu.newrelic.com" if self.monitor.get("region") == "eu" else "https://one.newrelic.com"
+
+    def test(self, typed=None):
+        result = NewRelicClient(self.monitor, typed=typed).test()
+        missing = [str(a["id"]) for a in result["accounts"] if not a["ok"]]
+        who = f" as {result['who']}" if result["who"] else ""
+        message = f"Connected to New Relic{who}. " + (
+            f"These account IDs aren't visible to this key: {', '.join(missing)}." if missing
+            else f"{len(result['accounts'])} account(s) readable.")
+        return {"ok": result["ok"], "message": message,
+                "details": [{"name": f"{a['id']}", "ok": a["ok"], "detail": a["detail"]} for a in result["accounts"]]}
 
     def _key(self, *extra):
         return ("newrelic", self.monitor.get("tenant"), self.monitor["name"], self.monitor.get("region"),
@@ -208,7 +220,7 @@ class NewRelicProvider(Provider):
             if text:
                 where += f" AND message LIKE {nrql_string('%' + text + '%')}"
             queries.append({"account": account_id, "partitions": chosen,
-                            "nrql": f"SELECT * FROM {', '.join(chosen)} WHERE {where} {_window(window)} LIMIT {LOG_LIMIT}"})
+                            "language": LANGUAGE, "query": f"SELECT * FROM {', '.join(chosen)} WHERE {where} {_window(window)} LIMIT {LOG_LIMIT}"})
         return {"queries": queries, "notes": notes, "partitions": sorted(available, key=lambda n: (n != "Log", n.lower()))}
 
     def logs(self, entities, window, text, partitions=None, match=None):
@@ -217,7 +229,7 @@ class NewRelicProvider(Provider):
         azure_ids = {i.lower() for i in (match or {}).get("resource_ids") or []}
         lines, truncated = [], False
         for query in plan["queries"]:
-            rows = self.client.nrql(query["account"], query["nrql"])
+            rows = self.client.nrql(query["account"], query["query"])
             truncated = truncated or len(rows) >= LOG_LIMIT
             for row in rows:
                 level = next((str(row[k]) for k in LEVEL_ATTRIBUTES if row.get(k) not in (None, "")), "")
@@ -258,15 +270,15 @@ class NewRelicProvider(Provider):
             where = f"({' OR '.join(ors)})" if len(ors) > 1 else ors[0]
             if text:
                 where += f" AND {text_field} LIKE {nrql_string('%' + text + '%')}"
-            queries.append({"account": account_id, "nrql": f"{select} WHERE {where} FACET {', '.join(facets)} "
-                                                           f"{_window(window)} LIMIT {REPORT_LIMIT}"})
+            queries.append({"account": account_id, "language": LANGUAGE,
+                            "query": f"{select} WHERE {where} FACET {', '.join(facets)} {_window(window)} LIMIT {REPORT_LIMIT}"})
         return {"queries": queries, "columns": columns, "facets": facets}
 
     def report(self, kind, entities, window, text, match=None):
         plan = self.report_queries(kind, entities, window, text, match)
         rows, truncated = [], False
         for query in plan["queries"]:
-            found = self.client.nrql(query["account"], query["nrql"])
+            found = self.client.nrql(query["account"], query["query"])
             truncated = truncated or len(found) >= REPORT_LIMIT
             rows += [_facet_row(r, plan["facets"], plan["columns"], query["account"]) for r in found]
         return {"columns": plan["columns"] + ["account"], "rows": rows, "queries": plan["queries"], "truncated": truncated,
@@ -277,10 +289,13 @@ class NewRelicProvider(Provider):
     def alert_rule(self, ref):
         """`ref` is one open issue's {"account_id", "condition", "policy", "priority"}: its NRQL condition, found by
         name in that account (issues name their condition; New Relic's issue API gives no condition ID)."""
-        account, name = ref.get("account_id"), (ref.get("condition") or "").strip()
+        account, name = str(ref.get("account_id") or "").strip(), (ref.get("condition") or "").strip()
         if not account or not name:
             raise ProviderError("This issue doesn't name its condition and account, so its rule can't be read.")
-        if int(account) not in self.accounts:
+        if not account.isdigit():  # the page and CLI pass any tool's scope as text; New Relic's is a number
+            raise ProviderError(f"New Relic account IDs are numbers; '{account}' isn't one.")
+        account = int(account)
+        if account not in self.accounts:
             raise ProviderError(f"Account {account} isn't one of {self.monitor['name']}'s accounts, so its rule isn't read.")
         found = [c for c in self.client.nrql_conditions(account, name) if (c.get("name") or "").lower() == name.lower()]
         if not found:
@@ -308,7 +323,7 @@ class NewRelicProvider(Provider):
             notes.append("The condition fires when the value crosses at least once in its duration, so even one bucket "
                          "over the threshold can fire it.")
         return {"source": f"{self.label} ({self.monitor['name']})", "name": condition.get("name") or name,
-                "id": str(condition.get("id") or ""), "account_id": int(account),
+                "id": str(condition.get("id") or ""), "account_id": account,
                 "query": {"label": "NRQL condition", "text": query},
                 "operator": OPERATORS.get((term.get("operator") or "").upper()),
                 "threshold": None if baseline else term.get("threshold"),
@@ -365,7 +380,7 @@ class NewRelicProvider(Provider):
             found, kills, queries, known, notes = False, [], [], set(), []
             for account_id in self.accounts:
                 clusters, events, restarts = self.client.nrql_many(account_id, lists)
-                queries += [{"account": account_id, "nrql": q} for q in lists]
+                queries += [{"account": account_id, "language": LANGUAGE, "query": q} for q in lists]
                 names = {n for row in clusters for n in row.get("clusters") or []}
                 known |= names
                 if cluster_name not in names and not events:
@@ -408,7 +423,7 @@ class NewRelicProvider(Provider):
             found, rows, queries, known, notes = False, [], [], set(), []
             for account_id in self.accounts:
                 clusters, answer = self.client.nrql_many(account_id, lists)
-                queries += [{"account": account_id, "nrql": q} for q in lists]
+                queries += [{"account": account_id, "language": LANGUAGE, "query": q} for q in lists]
                 names = {n for row in clusters for n in row.get("clusters") or []}
                 known |= names
                 if cluster_name not in names and not answer:
@@ -443,7 +458,7 @@ class NewRelicProvider(Provider):
             found, queries = set(), []
             for account_id in self.accounts:
                 rows = self.client.nrql_many(account_id, [nrql])[0] or [{}]
-                queries.append({"account": account_id, "nrql": nrql})
+                queries.append({"account": account_id, "language": LANGUAGE, "query": nrql})
                 found |= {(kind, name) for kind, field in kinds for name in rows[0].get(field) or [] if name}
             order = [kind for kind, _ in kinds]
             return {"found": bool(found), "queries": queries,
@@ -456,7 +471,7 @@ class NewRelicProvider(Provider):
         sent = []
         for account_id in self.accounts:
             answers = self.client.nrql_many(account_id, nrqls)
-            sent += [{"account": account_id, "nrql": q} for q in nrqls]
+            sent += [{"account": account_id, "language": LANGUAGE, "query": q} for q in nrqls]
             found = read(answers, account_id)
             if found:
                 return found, sent
@@ -469,7 +484,7 @@ class NewRelicProvider(Provider):
             names, sent = set(), []
             for account_id in self.accounts:
                 rows = self.client.nrql_many(account_id, [nrql])[0] or [{}]
-                sent.append({"account": account_id, "nrql": nrql})
+                sent.append({"account": account_id, "language": LANGUAGE, "query": nrql})
                 names |= {n for n in rows[0].get("apps") or [] if n}
             return {"names": sorted(names), "queries": sent}
         return cached(self._key("apps"), 600, fetch, refresh)

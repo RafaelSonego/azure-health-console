@@ -17,7 +17,7 @@ TIMEOUT_SECONDS = 20
 SECRET_FIELDS = ("api_key",)
 _COMMENT = re.compile(r"#[^\n]*")
 _STRING = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"')
-_OPERATION = re.compile(r"(?:^|[}\s])(mutation|subscription)\b")
+_OPERATION = re.compile(r"(?:^|[},\s])(mutation|subscription)\b")  # GraphQL reads a comma as a space
 
 
 class NewRelicError(ProviderError):

@@ -199,21 +199,21 @@ function rolesHeldHtml(node) {
   const byId = new Map(s.nodes.map((n) => [n.id, n]));
   const via = (s.graph && s.graph.via) || {};
   const holders = [node.id, ...Object.entries(via).filter(([, user]) => user === node.id).map(([id]) => id)];
-  const heldBy = (id) => (id === node.id ? "itself" : esc((byId.get(id) || {}).name || id));
+  const heldBy = (id) => (id === node.id ? "itself" : (byId.get(id) || {}).name || id);
   const rows = [
     ...s.edges.filter((e) => e.kind === "role" && holders.includes(e.source))
-      .map((e) => [esc(e.label), `resource ${esc((byId.get(e.target) || {}).name || e.target)}`, heldBy(e.source)]),
+      .map((e) => [e.label, `resource ${(byId.get(e.target) || {}).name || e.target}`, heldBy(e.source)]),
     ...holders.flatMap((id) => ((byId.get(id) || {}).roles || [])
-      .map((r) => [esc(r.role), `${esc(r.scope_kind)} ${esc(r.scope_name)}`, heldBy(id)])),
+      .map((r) => [r.role, `${r.scope_kind} ${r.scope_name}`, heldBy(id)])),
   ];
   return rows.length ? `<h4>Roles it holds</h4>${table(["Role", "On", "Held by"], rows)}` : "";
 }
 
 function tabOverview(node, body) {
   const signals = node.signals.map((sig) => [
-    `${esc(sig.name)}<br><span class="muted">${esc(sig.source)}</span>`, pill(sig.status),
-    `${sig.value != null ? `${fmt(sig.value)} ${esc(sig.unit)}` : "–"}${sig.baseline != null ? `<br><span class="muted">last wk ${fmt(sig.baseline)}</span>` : ""}`,
-    `${esc(sig.threshold)}${sig.threshold ? "<br>" : ""}<span class="muted">${esc(sig.detail)}</span>${(sig.links || []).length ? `<div class="attn-links">${linksHtml(sig.links)}</div>` : ""}`]);
+    markup(`${esc(sig.name)}<br><span class="muted">${esc(sig.source)}</span>`), markup(pill(sig.status)),
+    markup(`${sig.value != null ? `${fmt(sig.value)} ${esc(sig.unit)}` : "–"}${sig.baseline != null ? `<br><span class="muted">last wk ${fmt(sig.baseline)}</span>` : ""}`),
+    markup(`${esc(sig.threshold)}${sig.threshold ? "<br>" : ""}<span class="muted">${esc(sig.detail)}</span>${(sig.links || []).length ? `<div class="attn-links">${linksHtml(sig.links)}</div>` : ""}`)]);
   const isVault = node.type === "microsoft.keyvault/vaults" && node.readable;
   const attention = node.signals.filter((sig) => PROBLEM.has(sig.status))
     .sort((a, b) => (SIGNAL_ORDER[a.status] ?? 5) - (SIGNAL_ORDER[b.status] ?? 5));
@@ -229,13 +229,13 @@ function tabOverview(node, body) {
         <div id="ov-timeline">${loading("Reading the last 24 hours…")}</div></div>
       ${accessHereSlot(node.id)}
       ${node.readable ? `<div class="card ov-card"><h4>Security</h4><div id="ov-security">${loading("Checking its settings and vulnerabilities…")}</div></div>` : ""}
-      <div class="card ov-card"><h4>Open elsewhere</h4><div id="ov-elsewhere">${state.snEnabled || toolKinds().length ? loading("Reading ServiceNow and monitoring tools…")
-        : '<p class="muted">No ServiceNow or monitoring tool is connected for this tenant (Settings → Integrations).</p>'}</div></div>
+      ${state.snEnabled || toolKinds().length ? `<div class="card ov-card"><h4>Open elsewhere</h4><div id="ov-elsewhere">${loading("Reading ServiceNow and monitoring tools…")}</div></div>` : ""}
     </div>
     ${isVault ? `<div id="vault-expiry">${loading("Reading secret and key expiry dates…")}</div>` : ""}
     ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-one" id="aks-one" data-cluster="${esc(node.id)}">${aksOneHtml(node.id)}</div>` : ""}
     <h4 id="signals">Signals</h4>${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}
     ${rolesHeldHtml(node)}
+    ${state.snEnabled || toolKinds().length ? "" : `<p class="muted">ServiceNow incidents and monitoring-tool alerts would show here too; none is connected for this tenant (${paneLink("integrations", "Settings → Integrations")}).</p>`}
     <p class="muted ov-id"><code>${esc(node.id)}</code></p>`;
   if (isVault) renderVaultExpiry(node);
   if ($("ov-ai-now")) renderOverviewAppInsights(node);
@@ -345,7 +345,7 @@ async function renderVaultExpiry(node) {
     box().innerHTML = sections.map((s) => {
       const rows = s.facts.filter((f) => f.status);
       return `<h4>${esc(s.title)}</h4>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}
-        ${rows.length ? table(["Status", "Name", "Expiry"], rows.map((f) => [pill(f.status), esc(f.label), esc(f.value)]))
+        ${rows.length ? table(["Status", "Name", "Expiry"], rows.map((f) => [markup(pill(f.status)), f.label, f.value]))
           : `<p class="muted">${esc((s.facts[0] || {}).value || "None.")}</p>`}`;
     }).join("") + noticesHtml(data.errors);
   } catch (error) {
@@ -355,9 +355,9 @@ async function renderVaultExpiry(node) {
 
 function factsHtml(section) {
   if (section.table) {
-    return table(section.table.columns, section.table.rows.map((r) => r.map((cell) => fmt(cell))));
+    return table(section.table.columns, section.table.rows.map((r) => r.map((cell) => markup(fmt(cell)))));
   }
-  return table(["", "", ""], section.facts.map((f) => [esc(f.label), fmt(f.value), f.status ? pill(f.status) : ""]))
+  return table(["", "", ""], section.facts.map((f) => [f.label, markup(fmt(f.value)), markup(f.status ? pill(f.status) : "")]))
     .replace("<tr><th></th><th></th><th></th></tr>", "");
 }
 
@@ -371,7 +371,7 @@ async function tabScaling(node, body) {
   const data = await exploreGet("scaling", node);
   body.innerHTML = (data.note ? `<p class="muted">${esc(data.note)}</p>` : "")
     + table(["Kind", "Name", "Current", "Min", "Max", "Status", "Detail"], data.items.map((i) => [
-      esc(i.kind), esc(i.name), fmt(i.current), fmt(i.min), fmt(i.max), pill(i.status), esc(i.detail)]))
+      i.kind, i.name, markup(fmt(i.current)), markup(fmt(i.min)), markup(fmt(i.max)), markup(pill(i.status)), i.detail]))
     + (data.items.length ? "" : '<p class="muted">No autoscale settings or node pools for this resource.</p>')
     + noticesHtml(data.errors);
 }
@@ -403,7 +403,7 @@ function safeTable(html) {
   const rows = [...doc.querySelectorAll("tr")].map((tr) => [...tr.querySelectorAll("th,td")].map((c) => c.textContent.trim()));
   if (!rows.length) return "";
   const [head, ...body] = doc.querySelector("th") ? rows : [[], ...rows];
-  return table(head, body.map((r) => r.map((cell) => esc(cell).replace(/\n+/g, "<br>"))));
+  return table(head, body.map((r) => r.map((cell) => markup(esc(cell).replace(/\n+/g, "<br>")))));
 }
 
 function inlineMarkdown(text) {
@@ -563,7 +563,7 @@ async function tabDiagnostics(node, body, all = false) {
     ${i.details.length ? `<details class="more"><summary>View details</summary>
       ${i.details.map((d) => `<h5>${esc(d.name)}</h5><div class="md">${azureText(d.value)}</div>`).join("")}</details>` : ""}</div>`;
   const dataTable = (t) => `<details class="more"><summary>${esc(t.title)} <span class="muted">(${t.total} row${t.total === 1 ? "" : "s"})</span></summary>
-    ${table(t.columns, t.rows.map((r) => r.map((v) => esc(v ?? ""))))}
+    ${table(t.columns, t.rows.map((r) => r.map((v) => v ?? "")))}
     ${t.total > t.rows.length ? `<p class="muted">First ${t.rows.length} of ${t.total}; the portal has the rest.</p>` : ""}</details>`;
   const item = (r, open) => `<details class="detector" data-detector="${esc(r.name)}" ${open ? "open" : ""}>
     <summary>${pill(r.status)} ${esc(r.title)} <span class="muted">${esc(r.category)}</span></summary>
