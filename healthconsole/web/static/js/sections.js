@@ -170,7 +170,7 @@ function podsTable(k, hours) {
   return table(["Namespace", "Pod", "Status", "Ready", "Restarts", "Since", "Node", "Workload"], rows.map((p) => [
     p.namespace, markup(podButton(p.namespace, p.pod)), markup(podStatusHtml(p, hours)),
     markup(`<span data-v="${p.containers ? p.ready / p.containers : 1}">${fmt(p.ready)}/${fmt(p.containers)}</span>`), markup(fmt(p.restarts)), markup(seen(p.since)),
-    markup(esc(p.node) || '<span class="muted">not placed</span>'),
+    markup(nodeLinkHtml(p.node) || '<span class="muted">not placed</span>'),
     markup(p.workload ? workloadButton(p.namespace, p.workload) : esc(p.owner) || '<span class="muted">none</span>')]), "k-pods");
 }
 
@@ -241,10 +241,12 @@ function poolsTable(pools, usage, warn) {
   const nodes = (p) => {
     const pr = p.profile, link = toNodes(p, `${fmt(p.nodes)} node${p.nodes === 1 ? "" : "s"}`);
     if (!pr) return link;
-    if (!pr.autoscale) return `${link}<div class="muted">fixed size</div>`;
+    const stopped = pr.stopped ? `<div class="txt-warning" title="Its nodes are stopped: it runs no pods">pool stopped</div>` : "";
+    if (!pr.autoscale) return `${link}${stopped}${p.mode === "System" ? '<div class="muted">fixed size</div>'
+      : '<div class="txt-warning" title="Autoscaling is off: a user pool of fixed size can\'t absorb a peak">fixed size, autoscaler off</div>'}`;
     const atMax = pr.max != null && p.nodes >= pr.max;
     return `${link}${atMax ? ` ${pillHtml(full(p) ? "warning" : "info", "at max", { rank: null, title: "The autoscaler can't add more nodes to this pool" })}` : ""}
-      <div class="muted" title="The cluster autoscaler adds or removes nodes in this range">autoscale ${fmt(pr.min ?? 0)}–${fmt(pr.max ?? 0)}</div>`;
+      <div class="muted" title="The cluster autoscaler adds or removes nodes in this range">autoscale ${fmt(pr.min ?? 0)}–${fmt(pr.max ?? 0)}</div>${stopped}`;
   };
   const nodesText = (n) => `${fmt(n)} node${n === 1 ? "" : "s"}`;
   const growth = (p) => (p.can_grow === true ? `can grow to ${nodesText(p.max_nodes)}`
@@ -443,10 +445,8 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
       <div data-k-view="pods" class="hidden">${podsTable(k, data.leftover_hours || 24)}</div>` : needsApi("Workloads")}</section></div>`;
 
   html += `<div class="aks-sub" data-sub="capacity"><section class="layer" data-jump="Node pools"><h4>Node pools ${kubeHowButton("k-pools")}</h4>
-    ${k.available ? `${reservedExplainHtml()}${k.usage_available ? "" : '<p class="muted">No live usage: metrics-server isn\'t answering, so only reserved is shown.</p>'}
-      ${poolRuleHtml(k.pool_requests_warn)}
-      ${poolsTable(k.pools, k.usage_available, k.pool_requests_warn)}
-      ${clusterRows.length ? `<h5>The cluster now</h5>${findingsTable(clusterRows, "k-cluster")}` : '<p class="ok">✓ No Pending pods, NotReady nodes or full pools that can\'t grow.</p>'}` : needsApi("Node pools")}</section>
+    ${k.available ? `${poolsLineHtml(k.pools || [], k.pool_requests_warn)}
+      ${clusterRows.length ? `<h5>Cluster-wide problems now</h5>${findingsTable(clusterRows, "k-cluster")}` : '<p class="ok">✓ No Pending pods, NotReady nodes or full pools that can\'t grow.</p>'}` : needsApi("Node pools")}</section>
     <section class="layer" data-jump="Top consumers"><h4>Top consumers <span class="muted">· now</span></h4>
       ${k.available ? `<div class="top-consumers">${topConsumersHtml(k.top, k.pools || [])}</div>` : needsApi("Live use per workload")}</section></div>`;
 
@@ -482,12 +482,14 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
   // Warning events: Container Insights over the look-back, else the cluster's own (Kubernetes keeps about an hour).
   const apiEvents = !ci.available && k.available ? (k.events || []) : [];
   const eventRows = ci.available ? ciRows("events") : apiEvents;
-  const eventsHtml = ci.available ? warningEventsTable(ciRows("events"), "ev-events")
+  const evBase = ci.available ? "Container Insights" : "Kubernetes API", evKey = ci.available ? "ev-events" : "ev-events-api";
+  const evList = (rows) => `<div id="events-list">${rows.length ? warningEventsTable(withSources(rows, evBase), evKey) : '<p class="muted">None.</p>'}</div>`;
+  const eventsHtml = ci.available ? evList(ciRows("events"))
     : k.available ? `<p class="muted">From the Kubernetes API: what the cluster still keeps, usually its last hour (Container Insights isn't sending).</p>
       ${k.events_error ? noticeHtml(`The Kubernetes API's warning events couldn't be read: ${k.events_error}`) : ""}
-      ${apiEvents.length ? warningEventsTable(apiEvents, "ev-events-api") : k.events_error ? "" : '<p class="muted">None.</p>'}
+      ${evList(apiEvents)}
       ${(k.events_total || 0) > apiEvents.length ? `<p class="muted">The ${fmt(apiEvents.length)} seen most often of ${fmt(k.events_total)}.</p>` : ""}`
-    : `<p class="muted">Needs Container Insights, the Kubernetes API (${esc(k.reason || "not read")}) or a monitoring tool; a workload's own events are in its Details.</p>`;
+    : `<p class="muted">Needs Container Insights, the Kubernetes API (${esc(k.reason || "not read")}) or a monitoring tool; a workload's own events are in its Details.</p><div id="events-list"></div>`;
   html += `<div class="aks-sub" data-sub="evidence"><section class="layer"><h4>Pods &amp; events</h4>
     <p class="muted">Each pod and event behind <em>What's wrong now</em>, from every source that saw it. <em>details ›</em> on a line there opens this page filtered to it.</p>
     ${nothing ? noticeHtml(`Neither the Kubernetes API (${k.reason || "not read"}) nor Container Insights (${ci.reason || "not sending"}) can be read, so pods can only be counted.`) : ""}
@@ -497,15 +499,16 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
       Kubernetes gives. Failed pods stay until someone deletes them, so those over ${hoursText(data.leftover_hours || 24)} old are folded apart
       (${settingLink("aks.leftover_hours", "change")}): their workload has usually replaced them.</p>
       ${notRunningHtml(notRunning, problems.leftover, notRunningTable, data.leftover_hours || 24)}` : '<p class="ok">✓ Every pod is running or completed.</p>', "Pods not running")}
-    ${aksPart("ev-oom", `OOM kills, ${span("oomkilled", 24)}`, ciRows("oomkilled").length, true, `${ci.available ? oomTable(ciRows("oomkilled"), podLogsButton, "ci-oom", podButton)
-      : '<p class="muted">Container Insights isn\'t sending for this cluster.</p>'}${oomTool ? `<h5>Also from ${esc(state.selected[oomTool])}</h5><div id="oom-monitor">${loading(`Reading the cluster's OOM kills from ${state.selected[oomTool]}…`)}</div>` : ""}`, "OOM kills")}
+    ${aksPart("ev-oom", `OOM kills, ${span("oomkilled", 24)}`, ciRows("oomkilled").length, true, `<div id="oom-list">${ci.available
+      ? (ciRows("oomkilled").length ? oomTable(withSources(ciRows("oomkilled"), "Container Insights"), podLogsButton, "ci-oom", podButton, nodeLinkHtml) : '<p class="muted">None.</p>')
+      : '<p class="muted">Container Insights isn\'t sending for this cluster.</p>'}</div>${oomTool ? `<div id="oom-monitor" class="mon-status">${loading(`Adding ${state.selected[oomTool]}'s OOM kills to this list…`)}</div>` : ""}`, "OOM kills")}
     ${aksPart("ev-restarts", ci.available ? `Restarts, ${span("restarts", 1)}` : "Restarts", ci.available ? ciRows("restarts").length : apiRestarts.length, true, restartsHtml, "Restarts")}
     ${aksPart("ev-hot", "Containers near their limits, last 15 min", ciRows("hot_containers").length, true, ci.available
       ? table(["Namespace", "Pod", "Container", "CPU % of limit", "Memory % of limit", ""], ciRows("hot_containers").map((r) => [
         r.Namespace, markup(podButton(r.Namespace, r.Pod)), r.Container, markup(fmt(r.CpuPctOfLimit)), markup(fmt(r.MemPctOfLimit)), markup(podLogsButton(r.Namespace, r.Pod, r.Container))]), "ev-hot")
       : '<p class="muted">Needs Container Insights; the Kubernetes API\'s live readings are in <em>What\'s wrong now</em>.</p>', "Near limits")}
     ${aksPart("ev-events", ci.available ? `Warning events, ${span("events", 1)}` : "Warning events", eventRows.length, true,
-      `${eventsHtml}${oomTool ? `<h5>Also from ${esc(state.selected[oomTool])}</h5><div id="events-monitor">${loading(`Reading the cluster's warning events from ${state.selected[oomTool]}…`)}</div>` : ""}`, "Warning events")}
+      `${eventsHtml}${oomTool ? `<div id="events-monitor" class="mon-status">${loading(`Adding ${state.selected[oomTool]}'s warning events to this list…`)}</div>` : ""}`, "Warning events")}
     </section></div>`;
   body.innerHTML = html;
   renderProblems(body, problems, data.timings);
@@ -533,20 +536,20 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
   const systemNs = new Set(k.available ? (k.system_namespaces || []).map((s) => s.namespace) : ["kube-system", "kube-public", "kube-node-lease"]);
   const shownNs = (r) => includeSystem || !systemNs.has(r.namespace ?? r.Namespace);
   const nsChoice = { system: [...systemNs], includeSystem, reload: (system) => { state.aksSystem = system; tabWorkloads(node, body, system); } };
-  if (oomTool) loadEventsMonitor(node, oomTool, eventRows).then((extra) => {
+  if (oomTool) loadEventsMonitor(node, oomTool, eventRows, shownNs, evBase, evKey).then((extra) => {
     if (!extra || !body.isConnected) return;
-    extra.rows = extra.rows.filter(shownNs);
     setPartCount(body, "ev-events", eventRows.length + extra.extra);
+    body.reapplyFilter();  // the merged list was drawn again
     if (!extra.rows.length || !$("aks-problems")) return;
     mergeMonitorEvents(problems, extra.rows, extra.label, extra.hours);
     renderProblems(body, problems, data.timings);
     body.reapplyFilter();
   });
-  if (oomTool) loadOomMonitor(node, oomTool, Array.isArray(ci.oomkilled) ? ci.oomkilled : []).then((extra) => {
+  if (oomTool) loadOomMonitor(node, oomTool, ciRows("oomkilled"), shownNs).then((extra) => {
     if (!extra || !body.isConnected) return;
-    extra.rows = extra.rows.filter(shownNs);
     if (extra.byWorkload) extra.byWorkload = extra.byWorkload.filter(shownNs);
     setPartCount(body, "ev-oom", ciRows("oomkilled").length + extra.extra);
+    body.reapplyFilter();  // the merged list was drawn again
     if (!extra.rows.length || !$("aks-problems")) return;
     mergeMonitorOom(problems, extra.rows, extra.label, extra.byWorkload);
     renderProblems(body, problems, data.timings);

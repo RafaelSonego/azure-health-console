@@ -4,6 +4,65 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-01
+
+### Added
+
+- **A node shows what runs on it and what Kubernetes said about it.** On the Nodes tab, clicking a node lists its
+  pods (those not ready first, the ready ones folded behind one line), each opening like on Workloads with its
+  events, logs and YAML, and the warning events about the node and the pods on it, newest first. Conditions and the
+  node's own facts follow. The Nodes read now also reads the cluster's warning events, alongside the lists it read
+  already.
+- **The cluster now, at the top of a cluster's Overview:** where to start, ordered by impact. 1 Nodes (not ready,
+  under pressure, cordoned, with warning events), 2 Pods (not ready and on how many nodes, Pending, crash-looping or
+  unable to start), 3 Capacity (pools past the reserve rule or at the autoscaler's maximum, and where HPAs are). Each
+  count opens the tab that explains it, with a way back. It reuses the Nodes tab's read, so opening Nodes after it
+  reads nothing again.
+- **A node's name on Workloads opens that node** on the Nodes tab, its detail open, with a way back: in the pod list,
+  the OOM kill tables (Container Insights and the monitoring tool) and node warning events.
+
+### Changed
+
+- **Nodes puts the nodes to look at first**: its own state, then a pod on it not ready, then warning events about
+  it. Each row counts its pods not ready and its warning events (with their window); the line above counts the pods
+  not ready across nodes. "Only nodes to look at" covers all three.
+- **Pools fold on the Nodes tab** unless one is past the reserve rule; the folded line says how many pools there are.
+- **Signals fold on every Overview when all are fine**, with how many were checked; open when one needs attention.
+- **"Pods and detectors" on a cluster's Overview is now "Azure's view of the cluster"**, saying it is Azure's view
+  (state, Azure's pod counts, detectors on request) and that the Kubernetes API's is in The cluster now.
+
+- **OOM kills and warning events are one list each on Workloads → Pods & events**, with *Seen by* naming the
+  sources (Container Insights, the Kubernetes API, the monitoring tool). The monitoring tool's rows join the list
+  instead of an "Also from" table under it; a kill or event both saw is one row with both badges. Its totals, notes
+  and queries sent stay as one line under the list.
+- **Pools are listed in one place, the Nodes tab.** Workloads → Capacity names them in one line (past the reserve
+  rule, at the autoscaler's maximum, stopped) with a link there; its cluster findings are now *Cluster-wide problems
+  now*. The pool table on Nodes also says when a pool is stopped and when a user pool has autoscaling off.
+- **A cluster has no Scaling tab**: everything it showed for a cluster (node pools, sizes, autoscaler ranges) is under
+  Nodes → Pools. Other resource types keep it.
+
+- **Release candidates can be tried before a release.** A run started by hand on a `release/*` branch publishes the
+  next `X.Y.ZrcN` (PyPI and GitHub, marked pre-release; never Homebrew); merging it to main publishes `X.Y.Z` as
+  before. Nothing installs a candidate unless it's named: `azure-health-console upgrade --to 1.7.0rc1`, or
+  `AHC_VERSION=1.7.0rc1` before the install line. README → Upgrade → *Try a pre-release*.
+
+### Fixed
+
+- **A release candidate sorts below its release.** The version check read `1.7.0rc1` as `1.7.1`, so on a candidate
+  `upgrade` would have said there was nothing newer than the final `1.7.0`, and the account menu would never have
+  shown its dot. Versions now compare as `a < b < rc < release`, and "the newest" is the newest final release on PyPI
+  (never a pre-release or a withdrawn one).
+- **About shows release candidates apart.** *Latest* is the newest final release, the count says "N release(s) and
+  M release candidate(s)", and "you have …" compares a candidate the same way the server does (About had its own
+  comparison, with the same 1.7.0rc1-as-1.7.0 slip).
+- **The install line installs the version you set with `AHC_VERSION` on a Mac with Homebrew too.** It went to
+  Homebrew, whose tap holds only the newest version, and quietly installed that instead.
+- **The subscription filter matches what you see.** A few characters match subscription names only; the hidden
+  subscription ID matches from 8 characters (a GUID's first block, for a pasted ID), and a row found by its ID shows
+  the ID. Typing `046` no longer lists a subscription whose name doesn't contain it.
+- **The Alerts history scrolls in the Panes layout.** Panes turned off its scroll box like the ones inside a pane, but
+  the Alerts bar sits in the pinned bars above them, so a long history ran off the bottom of the window.
+
 ## [1.6.0] - 2026-11-28
 
 ### Security

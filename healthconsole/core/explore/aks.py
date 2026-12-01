@@ -3,6 +3,7 @@ cluster), Container Insights (when it sends data), and the Kubernetes API (when 
 import json
 import re
 import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -513,18 +514,24 @@ def nodes(client, cluster_id, kube_settings=None):
     them, metrics-server) when it can be reached, else from Container Insights' node inventory (less detail)."""
     k, why = _connect(client, cluster_id, kube_settings)
     if k is not None:
-        with ThreadPoolExecutor(max_workers=1) as side:
+        with ThreadPoolExecutor(max_workers=2) as side:
             profiles = side.submit(pool_profiles, client, cluster_id)
+            warnings = side.submit(_read_warning_events, k)
             data, failed = read_lists(k, ["nodes", "pods", "node_metrics"])
         if "nodes" not in failed:
             aks_settings = kube_settings or {}
             pools, _findings = aks_checks.capacity(data["nodes"], data["pods"], data["node_metrics"],
                                                    aks_checks.Thresholds.from_settings(aks_settings), profiles.result())
-            return {"available": True, "source": "kubernetes", "via": k.source,
-                    "nodes": aks_checks.node_rows(data["nodes"], data["pods"], data["node_metrics"],
-                                                  warn_days=aks_settings.get("node_image_warning_days")),
+            rows = aks_checks.node_rows(data["nodes"], data["pods"], data["node_metrics"],
+                                        warn_days=aks_settings.get("node_image_warning_days"))
+            hours = look_back_defaults(aks_settings)["events"]
+            event_items, events_error = warnings.result()
+            leftover = aks_settings.get("leftover_hours", 24)
+            attach_node_pods(rows, data["pods"], api_warning_events(event_items, hours), leftover)
+            return {"available": True, "source": "kubernetes", "via": k.source, "nodes": rows,
                     "pools": pools, "pool_requests_warn": aks_checks.Thresholds.from_settings(aks_settings).pool_requests,
-                    "unreadable": unreadable_notes(failed)}
+                    "unreadable": unreadable_notes(failed), "events_hours": hours, "events_error": events_error,
+                    "leftover_hours": leftover}
         why = failed["nodes"]
     try:
         rows = resource_logs(client, cluster_id, _CI_NODES, "PT1H")
@@ -549,6 +556,43 @@ def nodes(client, cluster_id, kube_settings=None):
     return {"available": True, "source": "container_insights", "reason": why, "nodes": out, "pools": []}
 
 
+NODE_EVENT_LIMIT = 50  # warning events listed per node (its own and its pods'), newest first
+
+
+def attach_node_pods(rows, pods, events, leftover_hours=24, now=None):
+    """Each node row gains `pod_list` (the pods placed on it, not-ready first, left-over Failed ones last),
+    `pods.not_ready`, and `events`: the warning events of the node itself and of the pods on it, newest first."""
+    now = now or datetime.now(timezone.utc)
+    on_node, where = defaultdict(list), {}
+    for r in aks_checks.pod_rows(pods, {}, lambda ns: True):
+        if not r["node"] or r["phase"] == "Succeeded":
+            continue
+        kind, _, name = r["owner"].partition("/")
+        r["workload"] = workload_problems.workload_of(kind, name)
+        r["leftover"] = workload_problems.is_leftover(r, now, timedelta(hours=leftover_hours))
+        on_node[r["node"]].append(r)
+        where[(r["namespace"], r["pod"])] = r["node"]
+    by_node = defaultdict(list)
+    for e in events:
+        kind = e.get("ObjectKind") or "Pod"
+        node = e["Object"] if kind == "Node" else where.get((e["Namespace"], e["Object"])) if kind == "Pod" else None
+        if node:
+            by_node[node].append(e)
+    for row in rows:
+        listed = sorted(on_node.get(row["name"], []), key=lambda r: r["leftover"])
+        row["pod_list"] = listed
+        row["pods"]["not_ready"] = sum(1 for r in listed if _not_ready(r))
+        row["events"] = sorted(by_node.get(row["name"], []), key=lambda e: e["Last"] or "", reverse=True)[:NODE_EVENT_LIMIT]
+    return rows
+
+
+def _not_ready(r):
+    """A pod that isn't serving: Pending, Unknown, Failed (unless left over), or Running with a container not ready."""
+    if r["leftover"]:
+        return False
+    return r["phase"] in ("Pending", "Unknown", "Failed") or (r["phase"] == "Running" and r["ready"] < r["containers"])
+
+
 def pool_profiles(client, cluster_id):
     """{pool: {autoscale, min, max, count, vm_size, mode}} from the cluster's ARM record, {} when it can't be read."""
     try:
@@ -557,7 +601,8 @@ def pool_profiles(client, cluster_id):
         return {}
     pools = ((rows[0].get("properties") or {}).get("agentPoolProfiles") or []) if rows else []
     return {p.get("name"): {"autoscale": bool(p.get("enableAutoScaling")), "min": p.get("minCount"), "max": p.get("maxCount"),
-                            "count": p.get("count"), "vm_size": p.get("vmSize"), "mode": p.get("mode") or ""} for p in pools}
+                            "count": p.get("count"), "vm_size": p.get("vmSize"), "mode": p.get("mode") or "",
+                            "stopped": (p.get("powerState") or {}).get("code") == "Stopped"} for p in pools}
 
 
 def workloads(client, cluster_id, include_system=False, kube_settings=None, ci_hours=None):

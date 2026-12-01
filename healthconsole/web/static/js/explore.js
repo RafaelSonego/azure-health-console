@@ -14,7 +14,7 @@ const TABS = [
   ["kubectl", "kubectl", (n) => n.type === AKS_TYPE],
   ["appinsights", "Application Insights", (n) => [AI_TYPE, SITE_TYPE, APIM_TYPE].includes(n.type)],
 ];
-const CONFIG_TABS = [["details", "Details"], ["scaling", "Scaling"], ["diagnostics", "Diagnostics"], ["vulnerabilities", "Vulnerabilities"],
+const CONFIG_TABS = [["details", "Details"], ["scaling", "Scaling", (n) => n.type !== AKS_TYPE],  // a cluster's pools: Nodes → Pools ["diagnostics", "Diagnostics"], ["vulnerabilities", "Vulnerabilities"],
   ["recommendations", "Recommendations"], ["cost", "Cost"]];
 // Plus ServiceNow and one tab per monitoring tool, when this tenant has a turned-on connection of them.
 const allTabs = () => [...TABS, ...(state.snEnabled ? [["servicenow", "ServiceNow"]] : []),

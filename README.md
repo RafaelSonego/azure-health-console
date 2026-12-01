@@ -132,6 +132,15 @@ so a key swapped on GitHub later wouldn't pass. The install line does the same w
 Versions before 1.3.0 don't have `upgrade`: run the install line once. Don't use `pipx upgrade`: it doesn't check
 the files.
 
+**Try a pre-release.** Before a version is released, release candidates (`1.7.0rc1`, `1.7.0rc2`…) are published for
+testing. Nothing installs them unless you name one: the install line, `upgrade` and the account menu's dot only ever
+offer final releases, and Homebrew never gets them. To try one, with its files checked like any release:
+`azure-health-console upgrade --to 1.7.0rc1` (a pipx install), or set `AHC_VERSION=1.7.0rc1` before the install line
+(it then uses pipx, even on a Mac with Homebrew). To keep your release next to it, install the candidate under
+another name, `pipx install --suffix=-rc "azure-health-console==1.7.0rc1"`, and run it on another port,
+`azure-health-console-rc serve --port 8766` (pip checks no signature this way). When the final release is out,
+`upgrade` offers it to a candidate as to any older version.
+
 ### Install by hand
 
 What the line does, step by step: for a machine that won't run a downloaded script, or to see each check yourself.
@@ -146,7 +155,7 @@ brew install rafaelsonego/tools/azure-health-console
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=1.6.0   # the version to install: the newest is at the top of the Releases page
+V=1.7.0   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -160,7 +169,7 @@ pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "1.6.0"   # the version to install: the newest is at the top of the Releases page
+$V = "1.7.0"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }
@@ -849,14 +858,21 @@ jumps away: Triage cards, Secrets, Readiness, Summary, Watchlist and the alert h
 
 Its tabs, in order (a red count means something is open there):
 
-- **Overview:** **Needs attention** lists only what's critical or warning, each saying what it is: for a fired
+- **Overview:** on a cluster it opens with **The cluster now**, where to start, ordered by impact: *1 Nodes* (not
+  ready, under pressure, cordoned, with warning events), *2 Pods* (not ready and on how many nodes, Pending,
+  crash-looping or unable to start), *3 Capacity* (pools past the reserve rule or at the autoscaler's maximum, and
+  where HPAs are). Counts only, each opening the tab that explains it with a way back; it shares the Nodes tab's read
+  from the Kubernetes API. Then, on every resource,
+  **Needs attention** lists only what's critical or warning, each saying what it is: for a fired
   alert, its severity, how often it fired and when, what fired in words ("Average CapacityUnits was 92.3, alert when
   > 80 (over 5 min)"), and links to the alert, its rule and (log alerts) the query results in the portal, plus
   **Is this alert right?** (see [below](#is-this-alert-right)). What ServiceNow or a monitoring tool has open on the
   resource is listed here too, so the page never says "nothing needs attention" while another tool is alerting on it
   (it then says *Azure's own signals: nothing needs attention*). Under it,
   **Recent events** from the last 24 hours with their day and time, leaving out the alerts already listed. Then
-  *Your access here*, what's open in ServiceNow and monitoring tools, and every signal. If you can't read it, the
+  *Your access here*, what's open in ServiceNow and monitoring tools, and every signal (folded when all are fine,
+  with how many were checked). On a cluster, *Azure's view of the cluster* checks power and provisioning state and,
+  on request, Azure's detectors. If you can't read it, the
   roles you could activate through PIM are listed with a link.
 - **Timeline:** what happened in the last 6 h, 24 h, 3, 7, 14 or 30 days, newest first (changes stop at 14 days,
   which is all Azure keeps, and the page says so): alerts fired and resolved, changes,
@@ -872,8 +888,12 @@ Its tabs, in order (a red count means something is open there):
   system* shows everything; either reads the cluster again with them in.
 - **Nodes** (AKS): every node with its pool (*System pool* marked; Capacity's pool table too), VM size and zone, Ready or NotReady (with the reason), memory, disk or
   PID pressure, cordoned and taints, CPU and memory reserved (the pods' requests) and used now against what it holds, what's still free to reserve, pods placed, kubelet version,
-  node image and its age, and the pools in total; click a node for its conditions, OS, kernel and runtime. Worst
-  first, with a filter and "only nodes with something to look at". Without the Kubernetes API (a private cluster off
+  node image and its age, and the pools in total (folded unless one is past the reserve rule). Click a node for what
+  runs on it: its pods, those not ready listed and the ready ones folded, each opening like on Workloads (events,
+  logs, YAML); the warning events about the node and its pods, newest first; then its conditions, OS, kernel and
+  runtime. A node to look at (its own state, a pod on it not ready, or warning events) comes first, with counts on its
+  row; a filter and "only nodes to look at". A node's name on Workloads (pods, OOM kills, node events) opens it here,
+  with a way back. Without the Kubernetes API (a private cluster off
   VPN, a missing role), it falls back to Container Insights' node inventory (readiness, pool, versions) and says so.
 - **Workloads** (AKS): pods by phase, Container Insights, and checks through the Kubernetes API, with pod logs on
   request. **Happening now** (HPAs at max, replicas not ready, pending pods, OOMKilled, nodes NotReady) and
@@ -887,12 +907,14 @@ Its tabs, in order (a red count means something is open there):
   jump bar to each section with its count. **logs** opens under the row you clicked, one at a time (✕, Esc), JSON
   lines as time · level · message, with a filter, errors-and-warnings only, wrap and copy. **OOMKilled** lists each kill with its pod, node and time, and whether the container hit its own memory
   limit or the node ran out (the kernel's message on the node, else memory just before), with the killed instance's
-  logs around the kill. With a monitoring tool picked in the Scope bar (New Relic's Kubernetes integration), **OOM
-  kills from** that tool lists the same for clusters without Container Insights, matched by the cluster's name: every
-  kill in the look-back is counted (in the section's header and in What's wrong now), the newest 200 are listed and
-  the newest 25 get memory readings. **Warning events** (BackOff, FailedMount, a node's OOMKilling…) come from
-  Container Insights over the look-back; without it, from the cluster itself (what Kubernetes still keeps, about an
-  hour), and from the monitoring tool over the look-back. A read that reaches a tool's own limit says so. The
+  logs around the kill. With a monitoring tool picked in the Scope bar (New Relic's Kubernetes integration), its
+  kills join **the same list**, matched by the cluster's name, and *Seen by* says which source saw each one (a kill
+  both saw is one row with both): every kill in the look-back is counted (in the section's header and in What's wrong
+  now), the tool's newest 200 are listed and its newest 25 get memory readings. **Warning events** (BackOff,
+  FailedMount, a node's OOMKilling…) come from Container Insights over the look-back; without it, from the cluster
+  itself (what Kubernetes still keeps, about an hour); the monitoring tool's join the same list, with *Seen by*.
+  *Capacity* names the pools in one line (past the reserve rule, at the autoscaler's maximum, stopped) and links to
+  the Nodes tab, the one place pools are listed. A read that reaches a tool's own limit says so. The
   sub-tabs' counts and the kind buttons' counts follow the namespace and the filter.
   **A workload's details** open in tabs (the one last picked opens next time): *Overview* (state, checks, HPA,
   containers), *Pods & events*, *Memory & history* (read when opened), *YAML & changes* and *Dependencies*. *YAML &
@@ -951,7 +973,9 @@ Its tabs, in order (a red count means something is open there):
 - **ServiceNow** and one tab per **monitoring tool:** the records and entities that name this resource.
 - **Details:** type-specific facts, e.g. Key Vault expiry (names only), SQL usage and replication, Redis patch
   schedule, Service Bus dead letters, private endpoint state.
-- **Scaling:** autoscale and AKS node pools against their maximum. An Application Gateway v2 shows its own range
+- **Scaling:** autoscale settings and App Service plans against their maximum (an AKS cluster has no Scaling tab:
+  its node pools' sizes, autoscaler ranges, stopped pools and user pools with autoscaling off are under Nodes →
+  Pools). An Application Gateway v2 shows its own range
   (`autoscaleConfiguration`; it uses no autoscale setting) or its fixed instance count, and the instances now and at
   most in the last hour, estimated from capacity units (Azure reports no instance count; one instance is about 10).
 - **Diagnostics:** Azure's "Diagnose and solve problems" checks over the last 24 hours, with the same details as

@@ -218,6 +218,7 @@ function tabOverview(node, body) {
   const attention = node.signals.filter((sig) => PROBLEM.has(sig.status))
     .sort((a, b) => (SIGNAL_ORDER[a.status] ?? 5) - (SIGNAL_ORDER[b.status] ?? 5));
   body.innerHTML = `${node.readable ? "" : pimSlot(node.id, (node.signals[0] || {}).detail)}
+    ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-glance" id="aks-glance">${loading("Reading the nodes and the pods on them…")}</div>` : ""}
     <div class="ov-cards">
       <div class="card ov-card ov-wide"><h4>Needs attention</h4>
         ${!node.readable ? `<p class="notice">This resource can't be read: it may no longer exist in Azure (Resource Graph can
@@ -233,12 +234,15 @@ function tabOverview(node, body) {
     </div>
     ${isVault ? `<div id="vault-expiry">${loading("Reading secret and key expiry dates…")}</div>` : ""}
     ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-one" id="aks-one" data-cluster="${esc(node.id)}">${aksOneHtml(node.id)}</div>` : ""}
-    <h4 id="signals">Signals</h4>${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}
+    <details class="ov-signals"${attention.length ? " open" : ""}><summary><h4 id="signals">Signals</h4>
+      <span class="muted">${node.signals.length} checked${attention.length ? `, ${attention.length} need attention (above)` : ", all fine"}</span></summary>
+      ${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}</details>
     ${rolesHeldHtml(node)}
     ${state.snEnabled || toolKinds().length ? "" : `<p class="muted">ServiceNow incidents and monitoring-tool alerts would show here too; none is connected for this tenant (${paneLink("integrations", "Settings → Integrations")}).</p>`}
     <p class="muted ov-id"><code>${esc(node.id)}</code></p>`;
   if (isVault) renderVaultExpiry(node);
   if ($("ov-ai-now")) renderOverviewAppInsights(node);
+  if ($("aks-glance")) renderAksGlance(node);
   if ($("ov-security")) renderOverviewSecurity(node);
   fillAccessHere(body);
   if (node.readable) renderOverviewEvents(node);

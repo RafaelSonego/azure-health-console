@@ -694,6 +694,16 @@ tr.cve-hit td { background: color-mix(in srgb, var(--critical) 8%, transparent);
 .gs-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-top: 12px; }
 .gs-cards .card { min-width: 0; overflow-wrap: anywhere; }
 .aks-one { padding: 10px 12px; margin-bottom: 12px; }
+.aks-glance { padding: 10px 12px; margin-bottom: 12px; }
+.aks-glance h4 { margin: 0 0 6px; }
+.glance-row { display: grid; grid-template-columns: 1.6em auto 6.5em 1fr; gap: 4px 10px; align-items: baseline;
+  padding: 6px 0; border-top: 1px solid var(--border); }
+.glance-num { color: var(--muted); font-weight: 650; }
+.glance-n { font-weight: 650; }
+.glance-note { margin: 6px 0 0; font-size: 12px; }
+.mon-status p { margin: 4px 0; }
+.ov-signals > summary { cursor: pointer; margin: 14px 0 6px; }
+.ov-signals > summary h4 { display: inline; margin: 0 6px 0 0; }
 .aks-one h4 { margin: 0 0 4px; }
 .aks-one-problems { margin: 4px 0 8px 18px; padding: 0; }
 .ov-row .pill { flex-shrink: 0; white-space: nowrap; }
@@ -1319,7 +1329,8 @@ pre.yaml { max-height: 60vh; overflow: auto; background: var(--panel); border: 1
   body.layout-panes #view-browse .pane-head { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 0; z-index: 20;
     background: var(--surface); margin: 0 -16px; padding: 10px 16px 8px; border-bottom: 1px solid var(--border); }
   body.layout-panes .graph.as-table { max-height: none; height: auto; overflow: visible; resize: none; }
-  body.layout-panes :is(.table-box, .card ul, .alert-list, .star-list, .q-list) { max-height: none; overflow: visible; }
+  body.layout-panes :is(.table-box, .card ul, .star-list, .q-list) { max-height: none; overflow: visible; }
+  /* .alert-list keeps its own scroll: the Alerts bar sits in the pinned top bars, outside every pane */
   body.layout-panes :is(.section-body, .md, #network-body, #inv-apps-out, .table-scroll, #audit-body, #audit-notes, #needs-body) {
     overflow-x: visible; }  /* a scroll box would hold the sticky headers below at --head-h inside itself */
   body.layout-panes .view table thead th { position: sticky; top: var(--head-h, 0px); z-index: 3; background: var(--section-head);
