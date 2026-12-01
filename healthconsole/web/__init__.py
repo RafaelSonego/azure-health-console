@@ -33,7 +33,8 @@ from ..core.cache import TtlCache
 from ..core.arm import AccessDenied, ArmClient, ArmError, Throttled, WriteBlocked, rg_clause
 from ..core.credentials import AzureCliTokenProvider, CredentialError
 from ..core.discovery import DiscoveryOptions
-from ..core.explore import (activity, advice, aks, appinsights, dependencies, details, detectors, help_guides, kube, metrics,
+from ..core.explore import (activity, advice, aks, appinsights, dependencies, details, detectors, help_guides, identity_roles, kube,
+                            metrics,
                             kube_yaml, pod_detail, scaling, workload_detail, workload_memory, workload_names, workload_problems,
                             workload_export, workload_yaml, workloads_export)
 from ..core.health import HealthOptions
@@ -2160,6 +2161,8 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             if args.get("service"):
                 return jsonify({"problems": help_guides.problems(arm_client, args["service"])})
             return jsonify({"services": help_guides.services(arm_client, resource_id)})
+        if view == "identity-roles":
+            return jsonify(identity_roles.identity_roles(arm_client, resource_id))
         if view == "details":
             return jsonify(details.details(arm_client, resource_id, settings["health"]["expiry_warning_days"],
                                            settings["health"]["expiry_critical_days"]))

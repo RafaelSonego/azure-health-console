@@ -89,6 +89,11 @@ def commands(method, version, windows=None):
 def run(version=None, dry_run=False, out=print, method=None, session=None, runner=subprocess.run):
     """Check and install a release; returns the exit code. Brew checks its own files, so it skips the download."""
     method = method or install_method()
+    if method == "brew" and version:  # a tap holds only its newest release: brew would quietly keep what's installed
+        out(f"Installed with Homebrew, which only ever has the newest release, so {version} can't come from it.\n"
+            f"To try it next to this copy, with pipx:\n\n    pipx install --suffix=-rc \"{PACKAGE}=={version}\"\n"
+            f"    {PACKAGE}-rc serve --port 8766\n\nRemove it later with: pipx uninstall {PACKAGE}-rc")
+        return 1
     if method == "brew":
         argv, _ = commands(method, version or "")
         out(f"Installed with Homebrew: {shlex.join(argv[0])}")

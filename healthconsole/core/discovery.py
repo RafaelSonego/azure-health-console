@@ -161,28 +161,28 @@ def _add_role_links(client, graph, rows, add_targets=False):
     names = user_access.role_names(client, {r.get("roleGuid") for r in found})
     if add_targets:
         missing = {ids.top_level(ids.normalise(r.get("scope"))) for r in found
-                   if owners.get(r.get("principalId")) and not _scope_kind(ids.normalise(r.get("scope")))}
+                   if owners.get(r.get("principalId")) and not scope_kind(ids.normalise(r.get("scope")))}
         for row in _fetch(client, missing - set(graph.nodes)).values():
             graph.add(_node(row, hop=1, direction="outbound"))
     roles, wide = {}, []
     for r in found:
         source, target = owners.get(r.get("principalId")), ids.normalise(r.get("scope"))
-        target = target if _scope_kind(target) else ids.top_level(target)
+        target = target if scope_kind(target) else ids.top_level(target)
         role = names.get(r.get("roleGuid"), "role")
         if source and target in graph.nodes and source != target:
             roles.setdefault((source, target), set()).add(role)
-        elif source and _scope_kind(target):
+        elif source and scope_kind(target):
             wide.append((source, role, target))
     for (source, target), held in sorted(roles.items()):
         graph.link(source, target, ", ".join(sorted(held)), kind="role")
-    sub_names = _subscription_names(client, {t.split("/")[2] for _, _, t in wide if _scope_kind(t) == "subscription"})
+    sub_names = subscription_names(client, {t.split("/")[2] for _, _, t in wide if scope_kind(t) == "subscription"})
     for source, role, target in sorted(set(wide)):
-        kind = _scope_kind(target)
+        kind = scope_kind(target)
         name = sub_names.get(target.split("/")[2], target.split("/")[2]) if kind == "subscription" else target.split("/")[-1]
         graph.nodes[source].roles.append({"role": role, "scope": target, "scope_kind": kind, "scope_name": name})
 
 
-def _scope_kind(scope):
+def scope_kind(scope):
     """"group", "subscription" or "management group" for a scope wider than one resource; "" otherwise."""
     parts = (scope or "").lower().strip("/").split("/")
     if len(parts) == 2 and parts[0] == "subscriptions":
@@ -194,7 +194,7 @@ def _scope_kind(scope):
     return ""
 
 
-def _subscription_names(client, subscription_ids):
+def subscription_names(client, subscription_ids):
     if not subscription_ids:
         return {}
     try:

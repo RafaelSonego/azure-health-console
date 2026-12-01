@@ -193,20 +193,32 @@ async function renderOverviewAppInsights(node) {
 
 // Roles this resource holds, itself or through the identity only it signs in as: on resources in the picture (the
 // dashed arrows) and on whole groups or subscriptions (core/discovery._add_role_links).
-function rolesHeldHtml(node) {
-  const s = state.snapshot;
-  if (!s || !s.nodes) return "";
-  const byId = new Map(s.nodes.map((n) => [n.id, n]));
-  const via = (s.graph && s.graph.via) || {};
-  const holders = [node.id, ...Object.entries(via).filter(([, user]) => user === node.id).map(([id]) => id)];
-  const heldBy = (id) => (id === node.id ? "itself" : (byId.get(id) || {}).name || id);
-  const rows = [
-    ...s.edges.filter((e) => e.kind === "role" && holders.includes(e.source))
-      .map((e) => [e.label, `resource ${(byId.get(e.target) || {}).name || e.target}`, heldBy(e.source)]),
-    ...holders.flatMap((id) => ((byId.get(id) || {}).roles || [])
-      .map((r) => [r.role, `${r.scope_kind} ${r.scope_name}`, heldBy(id)])),
-  ];
-  return rows.length ? `<h4>Roles it holds</h4>${table(["Role", "On", "Held by"], rows)}` : "";
+// The identities a resource signs in to Azure as (system-assigned, every user-assigned one attached, an AKS cluster's
+// kubelet) and the roles each holds, from GET api/explore/identity-roles: one read, shared by Overview and Details.
+const roleCount = (n) => `${fmt(n)} Azure role${n === 1 ? "" : "s"}`;
+function identityRolesHtml(data) {
+  const head = '<h4>Identities and the Azure roles they hold</h4>';
+  const notes = (data.notes || []).map((n) => `<p class="muted">${esc(n)}</p>`).join("");
+  if (!(data.identities || []).length) return `${head}<p class="muted">No managed identity: this resource doesn't sign in to other Azure resources by itself.</p>${notes}`;
+  return `${head}<p class="muted">What this resource can do in Azure when it signs in (pull images, read secrets, change a network…), not who
+      may change it: your own roles on it are under <em>Your access here</em> on Overview.</p>
+    ${table(["Identity", "Kind", "Roles"], data.identities.map((i) => [
+      markup(`${esc(i.name)}${i.id ? ` ${portalLinkHtml(i.id, { label: "↗", title: "Open the identity in the Azure portal" })}` : ""}`), i.kind_label,
+      markup(i.roles ? fmt(i.roles) : '<span class="muted">none found</span>')]), "identity-list")}
+    ${data.roles.length ? table(["Role", "On", "Identity"], data.roles.map((r) => [r.role, `${r.scope_kind} ${r.scope_name}`, r.identity]), "identity-roles")
+      : '<p class="muted">None of them holds an Azure role in the subscriptions you can read.</p>'}${notes}`;
+}
+
+// Overview: one line pointing to Details (the whole list when this persona has no Details tab).
+async function renderOverviewRoles(node) {
+  const data = await exploreGet("identity-roles", node).catch((error) => ({ identities: [], roles: [], notes: [error.message] }));
+  const box = $("ov-roles");
+  if (!box || !state.exploreNode || state.exploreNode.id !== node.id || !(data.identities || []).length) return;
+  if (!personaTabs(allTabs()).some(([key]) => key === "details")) { box.innerHTML = identityRolesHtml(data); return; }
+  const kinds = [...new Set(data.identities.map((i) => i.kind_label.toLowerCase()))].join(", ");
+  const n = data.identities.length;
+  box.innerHTML = `<p class="muted ov-roles">It signs in as ${fmt(n)} identit${n === 1 ? "y" : "ies"} (${esc(kinds)}) holding ${roleCount(data.roles.length)}
+    · <button type="button" class="link" data-goto-tab="details">see them in Details ›</button></p>`;
 }
 
 function tabOverview(node, body) {
@@ -218,6 +230,7 @@ function tabOverview(node, body) {
   const attention = node.signals.filter((sig) => PROBLEM.has(sig.status))
     .sort((a, b) => (SIGNAL_ORDER[a.status] ?? 5) - (SIGNAL_ORDER[b.status] ?? 5));
   body.innerHTML = `${node.readable ? "" : pimSlot(node.id, (node.signals[0] || {}).detail)}
+    ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-glance" id="aks-glance">${loading("Reading the nodes and the pods on them…")}</div>` : ""}
     <div class="ov-cards">
       <div class="card ov-card ov-wide"><h4>Needs attention</h4>
         ${!node.readable ? `<p class="notice">This resource can't be read: it may no longer exist in Azure (Resource Graph can
@@ -233,15 +246,18 @@ function tabOverview(node, body) {
     </div>
     ${isVault ? `<div id="vault-expiry">${loading("Reading secret and key expiry dates…")}</div>` : ""}
     ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-one" id="aks-one" data-cluster="${esc(node.id)}">${aksOneHtml(node.id)}</div>` : ""}
-    <h4 id="signals">Signals</h4>${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}
-    ${rolesHeldHtml(node)}
+    <details class="ov-signals"${attention.length ? " open" : ""}><summary><h4 id="signals">Signals</h4>
+      <span class="muted">${node.signals.length} checked${attention.length ? `, ${attention.length} need attention (above)` : ", all fine"}</span></summary>
+      ${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}</details>
+    ${node.readable ? '<div id="ov-roles"></div>' : ""}
     ${state.snEnabled || toolKinds().length ? "" : `<p class="muted">ServiceNow incidents and monitoring-tool alerts would show here too; none is connected for this tenant (${paneLink("integrations", "Settings → Integrations")}).</p>`}
     <p class="muted ov-id"><code>${esc(node.id)}</code></p>`;
   if (isVault) renderVaultExpiry(node);
   if ($("ov-ai-now")) renderOverviewAppInsights(node);
+  if ($("aks-glance")) renderAksGlance(node);
   if ($("ov-security")) renderOverviewSecurity(node);
   fillAccessHere(body);
-  if (node.readable) renderOverviewEvents(node);
+  if (node.readable) { renderOverviewEvents(node); renderOverviewRoles(node); }
   else {
     noteBlocked(node.id, node.name, (node.signals[0] || {}).detail);
     const box = $("ov-timeline");  // nothing reads events for a resource that can't be read: say so instead of waiting
@@ -362,9 +378,12 @@ function factsHtml(section) {
 }
 
 async function tabDetails(node, body) {
+  const roles = exploreGet("identity-roles", node).catch((error) => ({ identities: [], roles: [], notes: [error.message] }));
   const data = await exploreGet("details", node);
   body.innerHTML = data.sections.map((s) => `<h4>${esc(s.title)}</h4>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}${factsHtml(s)}`).join("")
-    + noticesHtml(data.errors);
+    + noticesHtml(data.errors) + `<div id="details-roles">${loading("Reading its identities and their roles…")}</div>`;
+  const read = await roles;
+  if ($("details-roles") && state.exploreNode && state.exploreNode.id === node.id) $("details-roles").innerHTML = identityRolesHtml(read);
 }
 
 async function tabScaling(node, body) {

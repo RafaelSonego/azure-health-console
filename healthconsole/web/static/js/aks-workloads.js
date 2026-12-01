@@ -1024,54 +1024,64 @@ function renderProblems(body, problems, timings) {
 
 // The monitoring tool's OOM kills for this cluster, less the ones Container Insights already listed (same container,
 // killed within 3 minutes). `extra` is every kill the tool counted that isn't one of those, listed or not.
-async function loadOomMonitor(node, kind, ciRows) {
+async function loadOomMonitor(node, kind, ciRows, keep = () => true) {
   const params = { id: node.id, ...(state.aksCiHours ? { ci_hours: state.aksCiHours } : {}), ...toolParams(kind) };
   const data = await api("api/explore/oom-kills-monitor", { params }).catch((error) => ({ available: false, reason: error.message }));
-  const box = $("oom-monitor");
+  const box = $("oom-monitor"), list = $("oom-list");
   if (!box) return;
   if (!data.available) { box.innerHTML = noticeHtml([data.reason, data.fix].filter(Boolean).join(" ")); return null; }
+  const label = data.label || toolLabel(kind);
   const same = (a, b) => a.pod && a.pod === b.pod && a.container === b.container
     && Math.abs(new Date(a.killed_at) - new Date(b.killed_at)) < 180000;
-  const rows = data.rows.filter((r) => !ciRows.some((c) => same(r, c)));
-  const shared = data.rows.length - rows.length;
+  const rows = data.rows.filter((r) => !ciRows.some((c) => same(r, c))).filter(keep);
+  const shared = data.rows.filter((r) => ciRows.some((c) => same(r, c))).length;
   const total = data.total ?? data.rows.length;
   const unlisted = total - data.rows.length;
-  const sent = `<details class="mon-query"><summary>Queries sent</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
+  // One list: Container Insights' kills (marked when the tool saw them too) and the tool's own, newest first.
+  const merged = [...ciRows.map((c) => ({ ...c, sources: ["Container Insights", ...(data.rows.some((r) => same(r, c)) ? [label] : [])] })),
+    ...rows.map((r) => ({ ...r, sources: [label] }))].sort((a, b) => new Date(b.killed_at) - new Date(a.killed_at));
+  if (list && merged.length) list.innerHTML = oomTable(merged, podLogsButton, "ci-oom", podButton, nodeLinkHtml);
+  const sent = `<details class="mon-query"><summary>Queries sent to ${esc(label)}</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
   box.innerHTML = `${(data.notes || []).map((n) => noticeHtml(n)).join("")}
-    ${total ? `<p><strong>${fmt(total)} OOM kill${total === 1 ? "" : "s"}</strong> <span class="muted">in ${esc(ciSpan(data.hours))}${unlisted > 0
-      ? ` · the newest ${fmt(data.rows.length)} are listed; every one is counted in What's wrong now` : ""}${(data.detailed ?? total) < data.rows.length
-      ? ` · memory read for the newest ${fmt(data.detailed)} (the kernel's message says the cause for the rest)` : ""}</span></p>` : ""}
-    ${rows.length ? oomTable(rows, podLogsButton, "monitor-oom", podButton) : data.found ? '<p class="muted">None.</p>' : ""}
-    ${shared ? `<p class="muted">${shared} more ${shared === 1 ? "is" : "are"} listed above, from Container Insights.</p>` : ""}${sent}`;
-  return { rows, extra: total - shared, byWorkload: data.by_workload || null, label: data.label || toolLabel(kind) };
+    <p class="muted">${esc(label)}: ${total ? `${fmt(total)} OOM kill${total === 1 ? "" : "s"} in ${esc(ciSpan(data.hours))}, in the list above${unlisted > 0
+      ? ` (its newest ${fmt(data.rows.length)}; every one is counted in What's wrong now)` : ""}${(data.detailed ?? total) < data.rows.length
+      ? ` · memory read for the newest ${fmt(data.detailed)} (the kernel's message says the cause for the rest)` : ""}` : data.found ? "none" : "no data for this cluster"}.</p>${sent}`;
+  return { rows, extra: total - shared, byWorkload: data.by_workload || null, label };
 }
 
 // The monitoring tool's warning events (any tool with the `warning events` capability), less those already listed.
-async function loadEventsMonitor(node, kind, shownRows) {
+async function loadEventsMonitor(node, kind, shownRows, keep = () => true, base = "Container Insights", key = "ev-events") {
   const params = { id: node.id, ...(state.aksCiHours ? { ci_hours: state.aksCiHours } : {}), ...toolParams(kind) };
   const data = await api("api/explore/warning-events-monitor", { params }).catch((error) => ({ available: false, reason: error.message }));
-  const box = $("events-monitor");
+  const box = $("events-monitor"), list = $("events-list");
   if (!box) return null;
   if (!data.available) { box.innerHTML = noticeHtml([data.reason, data.fix].filter(Boolean).join(" ")); return null; }
-  const shown = new Set(shownRows.map(eventKey));
-  const rows = data.rows.filter((r) => !shown.has(eventKey(r)));
-  const shared = data.rows.length - rows.length;
+  const label = data.label || toolLabel(kind);
+  const shown = new Set(shownRows.map(eventKey)), toolKeys = new Set(data.rows.map(eventKey));
+  const rows = data.rows.filter((r) => !shown.has(eventKey(r))).filter(keep);
+  const shared = data.rows.length - data.rows.filter((r) => !shown.has(eventKey(r))).length;
   const total = data.total ?? data.rows.length;
-  const sent = `<details class="mon-query"><summary>Queries sent</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
+  // One list: what was shown (marked when the tool saw it too) and the tool's own, most often first.
+  const merged = [...shownRows.map((r) => ({ ...r, sources: [base, ...(toolKeys.has(eventKey(r)) ? [label] : [])] })),
+    ...rows.map((r) => ({ ...r, sources: [label] }))].sort((a, b) => (b.Count || 0) - (a.Count || 0));
+  if (list && merged.length) list.innerHTML = warningEventsTable(merged, key);
+  const sent = `<details class="mon-query"><summary>Queries sent to ${esc(label)}</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
   box.innerHTML = `${(data.notes || []).map((n) => noticeHtml(n)).join("")}
-    ${total > data.rows.length ? `<p class="muted">The ${fmt(data.rows.length)} seen most often of ${fmt(total)}, in ${esc(ciSpan(data.hours))}.</p>` : ""}
-    ${rows.length ? warningEventsTable(rows, "monitor-events") : data.found ? '<p class="muted">None.</p>' : ""}
-    ${shared ? `<p class="muted">${shared} more ${shared === 1 ? "is" : "are"} listed above.</p>` : ""}${sent}`;
-  return { rows, extra: total - shared, hours: data.hours, label: data.label || toolLabel(kind) };
+    <p class="muted">${esc(label)}: ${total ? `${fmt(total)} reason and object pair${total === 1 ? "" : "s"} in ${esc(ciSpan(data.hours))}, in the list above${total > data.rows.length
+      ? ` (the ${fmt(data.rows.length)} seen most often)` : ""}` : data.found ? "none" : "no data for this cluster"}.</p>${sent}`;
+  return { rows, extra: total - shared, hours: data.hours, label };
 }
 
 // One warning event per reason and object, whichever source: Container Insights, the Kubernetes API or a tool.
 const eventKey = (r) => [r.Reason, r.Namespace, r.Object, r.ObjectKind || "Pod"].join("|");
+// Rows marked with the source that read them, for the lists that merge sources ("Seen by").
+const withSources = (rows, source) => rows.map((r) => ({ ...r, sources: r.sources || [source] }));
 function warningEventsTable(rows, key) {
-  return table(["Reason", "Namespace", "Object", "Count", "Last seen", "Message"], rows.map((r) => [
+  const by = rows.some((r) => r.sources);
+  return table(["Reason", "Namespace", "Object", "Count", "Last seen", "Message", ...(by ? ["Seen by"] : [])], rows.map((r) => [
     r.Reason, r.Namespace, markup((r.ObjectKind || "Pod") === "Pod" ? podButton(r.Namespace, r.Object)
-      : `${esc(r.Object)} <span class="muted">${esc(r.ObjectKind)}</span>`),
-    markup(fmt(r.Count)), markup(r.Last ? invTime(r.Last) : "–"), (r.Message || "").slice(0, 160)]), key);
+      : `${r.ObjectKind === "Node" ? nodeLinkHtml(r.Object) : esc(r.Object)} <span class="muted">${esc(r.ObjectKind)}</span>`),
+    markup(fmt(r.Count)), markup(r.Last ? invTime(r.Last) : "–"), (r.Message || "").slice(0, 160), ...(by ? [markup(sourceBadges(r.sources || []))] : [])]), key);
 }
 
 // A section's count once a later read adds to it: the number, its warning pill, and open unless the user closed it.
@@ -1100,11 +1110,13 @@ function oomMemoryHtml(r) {
   const limit = r.no_limit ? "no limit" : r.limit_mib != null ? `of ${fmt(r.limit_mib)} MiB` : "";
   return `${used} ${esc(limit)}${r.node_pct != null ? `<div class="muted">node ${r.node_pct}%</div>` : ""}`;
 }
-function oomTable(rows, logs = podLogsButton, key = "ci-oom", name = (ns, pod) => esc(pod)) {
-  return table(["Killed", "Namespace", "Pod", "Container", "Node", "Cause", "Memory", ""], rows.map((r) => [
+function oomTable(rows, logs = podLogsButton, key = "ci-oom", name = (ns, pod) => esc(pod), nodeName = esc) {
+  const by = rows.some((r) => r.sources);
+  return table(["Killed", "Namespace", "Pod", "Container", "Node", "Cause", "Memory", ...(by ? ["Seen by"] : []), ""], rows.map((r) => [
     markup(invTime(r.killed_at)), r.namespace, markup(r.pod ? `${name(r.namespace, r.pod)}${r.owner ? `<div class="muted">${esc(r.owner)}</div>` : ""}`
       : '<span class="muted" title="Usually a child process, not the container\'s main one, so the container kept running">No container restarted on this node within 3 minutes</span>'),
-    r.container, r.node, markup(oomCauseHtml(r)), markup(oomMemoryHtml(r)), markup(r.pod ? logs(r.namespace, r.pod, r.container, r.killed_at) : "")]), key);
+    r.container, markup(nodeName(r.node || "")), markup(oomCauseHtml(r)), markup(oomMemoryHtml(r)),
+    ...(by ? [markup(sourceBadges(r.sources || []))] : []), markup(r.pod ? logs(r.namespace, r.pod, r.container, r.killed_at) : "")]), key);
 }
 
 // The lists a Kubernetes read couldn't get, and what that leaves out, so a gap never reads as "healthy".

@@ -179,7 +179,7 @@ def identities(client, cluster, namespace, service_account=None):
     return out, notes
 
 
-def _role_assignments(client, principals, subscriptions):
+def role_assignments(client, principals, subscriptions):
     if not principals:
         return []
     rows = client.query("authorizationresources | where type =~ 'microsoft.authorization/roleassignments'"
@@ -272,7 +272,7 @@ def dependencies(client, subscriptions, cluster_id, namespace, pod=None, workloa
     account = (config or {}).get("service_account")
     found_ids, id_notes = identities(client, cluster, namespace, account)
     principals = [i["principal"] for i in found_ids]
-    assignments = _role_assignments(client, principals, list(subscriptions) or None)
+    assignments = role_assignments(client, principals, list(subscriptions) or None)
     hosts = (config or {}).get("hosts") or {}
     resolved = _resolve(client, list(subscriptions) or None, list(hosts))
 
