@@ -52,7 +52,10 @@ function showDetail(nodeId, tab = "overview", { push = false } = {}) {
     const button = $("detail").querySelector(`.tabs [data-tab="${key}"]`);
     if (button) button.insertAdjacentHTML("beforeend", tabBadgeHtml(badge));
   }
-  if (state.detailNode !== node.id) Object.assign(state, { aksNsPick: null, aksSystem: false, aksCiHours: "" });  // a resource opens unfiltered
+  if (state.detailNode !== node.id) {  // a resource opens unfiltered, and on its first views unless page.remember_views
+    Object.assign(state, { aksNsPick: null, aksSystem: false, aksCiHours: "" });
+    forgetViews();
+  }
   state.detailNode = node.id;
   state.detailTab = tab;
   navRecord(push);
@@ -130,8 +133,9 @@ function dayTime(iso) {
 const SIGNAL_ORDER = { critical: 0, warning: 1, healthy: 2, info: 3, unknown: 4 };
 
 function attentionRow(sig) {
-  return `<div class="attn-row">${pill(sig.status)}<div class="attn-text"><strong>${esc(sig.name)}</strong>
-      ${sig.value != null ? ` ${fmt(sig.value)} ${esc(sig.unit)}${sig.baseline != null ? ` <span class="muted">(last week ${fmt(sig.baseline)})</span>` : ""}` : ""}
+  return `<div class="attn-row">${pill(sig.status)}<div class="attn-text"><strong title="${esc(sig.name)}">${esc(signalName(sig))}</strong>
+      ${sig.value != null ? ` ${signalValue(sig, sig.value)}${sig.baseline != null ? ` <span class="muted">(a week ago ${signalValue(sig, sig.baseline)})</span>` : ""}` : ""}
+      ${sig.aggregation ? `<div class="muted">${esc(signalHow(sig))}</div>` : ""}
       ${sig.at ? ` <span class="muted" title="${esc(new Date(sig.at).toLocaleString())}">· ${esc(dayTime(sig.at))}</span>` : ""}
       ${sig.detail ? `<div class="muted">${escTimes(sig.detail)}</div>` : ""}
       ${(sig.links || []).length ? `<div class="attn-links">${linksHtml(sig.links)}${alertCheckFor(sig)}</div>` : ""}</div></div>`;
@@ -193,39 +197,71 @@ async function renderOverviewAppInsights(node) {
 
 // Roles this resource holds, itself or through the identity only it signs in as: on resources in the picture (the
 // dashed arrows) and on whole groups or subscriptions (core/discovery._add_role_links).
-function rolesHeldHtml(node) {
-  const s = state.snapshot;
-  if (!s || !s.nodes) return "";
-  const byId = new Map(s.nodes.map((n) => [n.id, n]));
-  const via = (s.graph && s.graph.via) || {};
-  const holders = [node.id, ...Object.entries(via).filter(([, user]) => user === node.id).map(([id]) => id)];
-  const heldBy = (id) => (id === node.id ? "itself" : (byId.get(id) || {}).name || id);
-  const rows = [
-    ...s.edges.filter((e) => e.kind === "role" && holders.includes(e.source))
-      .map((e) => [e.label, `resource ${(byId.get(e.target) || {}).name || e.target}`, heldBy(e.source)]),
-    ...holders.flatMap((id) => ((byId.get(id) || {}).roles || [])
-      .map((r) => [r.role, `${r.scope_kind} ${r.scope_name}`, heldBy(id)])),
-  ];
-  return rows.length ? `<h4>Roles it holds</h4>${table(["Role", "On", "Held by"], rows)}` : "";
+// The identities a resource signs in to Azure as (system-assigned, every user-assigned one attached, an AKS cluster's
+// kubelet) and the roles each holds, from GET api/explore/identity-roles: one read, shared by Overview and Details.
+const roleCount = (n) => `${fmt(n)} Azure role${n === 1 ? "" : "s"}`;
+function identityRolesHtml(data) {
+  const head = '<h4>Identities and the Azure roles they hold</h4>';
+  const notes = (data.notes || []).map((n) => `<p class="muted">${esc(n)}</p>`).join("");
+  if (!(data.identities || []).length) return `${head}<p class="muted">No managed identity: this resource doesn't sign in to other Azure resources by itself.</p>${notes}`;
+  return `${head}<p class="muted">What this resource can do in Azure when it signs in (pull images, read secrets, change a network…), not who
+      may change it: your own roles on it are under <em>Your access here</em> on Overview.</p>
+    ${table(["Identity", "Kind", "Roles"], data.identities.map((i) => [
+      markup(`${esc(i.name)}${i.id ? ` ${portalLinkHtml(i.id, { label: "↗", title: "Open the identity in the Azure portal" })}` : ""}`), i.kind_label,
+      markup(i.roles ? fmt(i.roles) : '<span class="muted">none found</span>')]), "identity-list")}
+    ${data.roles.length ? table(["Role", "On", "Identity"], data.roles.map((r) => [r.role, `${r.scope_kind} ${r.scope_name}`, r.identity]), "identity-roles")
+      : '<p class="muted">None of them holds an Azure role in the subscriptions you can read.</p>'}${notes}`;
+}
+
+// Overview: one line pointing to Details (the whole list when this persona has no Details tab).
+async function renderOverviewRoles(node) {
+  const data = await exploreGet("identity-roles", node).catch((error) => ({ identities: [], roles: [], notes: [error.message] }));
+  const box = $("ov-roles");
+  if (!box || !state.exploreNode || state.exploreNode.id !== node.id || !(data.identities || []).length) return;
+  if (!personaTabs(allTabs()).some(([key]) => key === "details")) { box.innerHTML = identityRolesHtml(data); return; }
+  const kinds = [...new Set(data.identities.map((i) => i.kind_label.toLowerCase()))].join(", ");
+  const n = data.identities.length;
+  box.innerHTML = `<p class="muted ov-roles">It signs in as ${fmt(n)} identit${n === 1 ? "y" : "ies"} (${esc(kinds)}) holding ${roleCount(data.roles.length)}
+    · <button type="button" class="link" data-goto-tab="details">see them in Details ›</button></p>`;
+}
+
+// A signal in plain words: Azure's display name, then how it was measured and whose rule judged it (raw name on hover).
+const SIGNAL_SOURCE = { profile: "the console's rule for this type", "alert rule": "your team's alert rule", heuristic: "compared with last week",
+  state: "Azure's state of the resource", "resource health": "Azure Resource Health", detector: "Azure's diagnostics" };
+const SIGNAL_AGG = { Average: "average", Maximum: "highest", Minimum: "lowest", Total: "total", Count: "count" };
+const UNIT_TEXT = { Percent: "%", Count: "", CountPerSecond: "/s", Milliseconds: "ms", Seconds: "s", Bytes: "bytes", BytesPerSecond: "bytes/s" };
+const signalName = (sig) => sig.label || sig.name;
+const signalHow = (sig) => [sig.aggregation ? `${SIGNAL_AGG[sig.aggregation] || sig.aggregation.toLowerCase()}${sig.window_minutes ? ` over the last ${sig.window_minutes} min` : ""}` : "",
+  SIGNAL_SOURCE[sig.source] || sig.source].filter(Boolean).join(" · ");
+function signalValue(sig, v) {
+  const unit = UNIT_TEXT[sig.unit] ?? sig.unit;
+  return `${fmt(v)}${!unit ? "" : unit === "%" ? "%" : ` ${esc(unit)}`}`;
 }
 
 function tabOverview(node, body) {
   const signals = node.signals.map((sig) => [
-    markup(`${esc(sig.name)}<br><span class="muted">${esc(sig.source)}</span>`), markup(pill(sig.status)),
-    markup(`${sig.value != null ? `${fmt(sig.value)} ${esc(sig.unit)}` : "–"}${sig.baseline != null ? `<br><span class="muted">last wk ${fmt(sig.baseline)}</span>` : ""}`),
+    markup(`<span title="${esc(sig.name)}">${esc(signalName(sig))}</span><br><span class="muted">${esc(signalHow(sig))}</span>`), markup(pill(sig.status)),
+    markup(`${sig.value != null ? signalValue(sig, sig.value) : "–"}${sig.baseline != null ? `<br><span class="muted">a week ago ${signalValue(sig, sig.baseline)}</span>` : ""}`),
     markup(`${esc(sig.threshold)}${sig.threshold ? "<br>" : ""}<span class="muted">${esc(sig.detail)}</span>${(sig.links || []).length ? `<div class="attn-links">${linksHtml(sig.links)}</div>` : ""}`)]);
   const isVault = node.type === "microsoft.keyvault/vaults" && node.readable;
-  const attention = node.signals.filter((sig) => PROBLEM.has(sig.status))
+  // Detectors look back 24 h and mix in best practices, so they get their own folded line, not Needs attention.
+  const attention = node.signals.filter((sig) => PROBLEM.has(sig.status) && sig.source !== "detector")
     .sort((a, b) => (SIGNAL_ORDER[a.status] ?? 5) - (SIGNAL_ORDER[b.status] ?? 5));
+  const diagnosed = node.signals.filter((sig) => sig.source === "detector" && PROBLEM.has(sig.status));
+  const slots = '<div id="ov-cluster"></div><div id="ov-external"></div>';
   body.innerHTML = `${node.readable ? "" : pimSlot(node.id, (node.signals[0] || {}).detail)}
+    ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-glance" id="aks-glance">${loading("Reading the nodes and the pods on them…")}</div>` : ""}
     <div class="ov-cards">
       <div class="card ov-card ov-wide"><h4>Needs attention</h4>
         ${!node.readable ? `<p class="notice">This resource can't be read: it may no longer exist in Azure (Resource Graph can
             list a deleted resource for a while), or your access doesn't cover it. ${esc((node.signals[0] || {}).detail || "")}</p>`
-          : attention.length ? attention.map(attentionRow).join("") + '<div id="ov-external"></div>'
-          : `<div id="ov-external"></div><p class="ok" id="ov-ok">✓ Nothing needs attention${node.signals.length ? ` · ${node.signals.length} signal(s) checked, all below` : ": no signals for this type"}.</p>`}
+          : attention.length ? slots + attention.map(attentionRow).join("")
+          : `${slots}<p class="ok" id="ov-ok">✓ Nothing needs attention${node.signals.length ? ` · ${node.signals.length} signal(s) checked, all below` : ": no signals for this type"}.</p>`}
+        ${diagnosed.length ? `<details class="ov-diag"><summary>Azure's diagnostics found ${diagnosed.length} thing${diagnosed.length === 1 ? "" : "s"}
+          <span class="muted">· last 24 h, problems and best practices mixed</span></summary>${diagnosed.map(attentionRow).join("")}
+          <button type="button" class="link" data-goto-tab="diagnostics">All of Azure's diagnostics ›</button></details>` : ""}
         ${node.readable && [AI_TYPE, SITE_TYPE, APIM_TYPE].includes(node.type) ? `<div id="ov-ai-now">${loading("Reading the last hour from Application Insights…")}</div>` : ""}
-        <h5 class="ov-sub">Recent events <span class="muted">last 24 hours, newest first</span></h5>
+        <h5 class="ov-sub">${esc(activityTitle())} <span class="muted">last 24 hours, newest first</span></h5>
         <div id="ov-timeline">${loading("Reading the last 24 hours…")}</div></div>
       ${accessHereSlot(node.id)}
       ${node.readable ? `<div class="card ov-card"><h4>Security</h4><div id="ov-security">${loading("Checking its settings and vulnerabilities…")}</div></div>` : ""}
@@ -233,15 +269,18 @@ function tabOverview(node, body) {
     </div>
     ${isVault ? `<div id="vault-expiry">${loading("Reading secret and key expiry dates…")}</div>` : ""}
     ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-one" id="aks-one" data-cluster="${esc(node.id)}">${aksOneHtml(node.id)}</div>` : ""}
-    <h4 id="signals">Signals</h4>${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}
-    ${rolesHeldHtml(node)}
+    <details class="ov-signals"${attention.length ? " open" : ""}><summary><h4 id="signals">Signals</h4>
+      <span class="muted">${node.signals.length} checked${attention.length ? `, ${attention.length} need attention (above)` : ", all fine"}</span></summary>
+      ${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}</details>
+    ${node.readable ? '<div id="ov-roles"></div>' : ""}
     ${state.snEnabled || toolKinds().length ? "" : `<p class="muted">ServiceNow incidents and monitoring-tool alerts would show here too; none is connected for this tenant (${paneLink("integrations", "Settings → Integrations")}).</p>`}
     <p class="muted ov-id"><code>${esc(node.id)}</code></p>`;
   if (isVault) renderVaultExpiry(node);
   if ($("ov-ai-now")) renderOverviewAppInsights(node);
+  if ($("aks-glance")) renderAksGlance(node);
   if ($("ov-security")) renderOverviewSecurity(node);
   fillAccessHere(body);
-  if (node.readable) renderOverviewEvents(node);
+  if (node.readable) { renderOverviewEvents(node); renderOverviewRoles(node); }
   else {
     noteBlocked(node.id, node.name, (node.signals[0] || {}).detail);
     const box = $("ov-timeline");  // nothing reads events for a resource that can't be read: say so instead of waiting
@@ -250,6 +289,17 @@ function tabOverview(node, body) {
 }
 
 const PROBLEM = new Set(["critical", "warning"]);
+// Once something else fills Needs attention (an open incident, the cluster now), "Nothing needs attention" can't stay.
+function signalsNoneNote() {
+  const ok = $("ov-ok");
+  if (ok) ok.outerHTML = '<p class="muted">Azure\'s own signals: none past its threshold.</p>';
+}
+// Overview's list, named in Azure's terms: its Activity log (alerts, changes, operations, Resource Health), with the
+// other tools' items when they're connected. A cluster's Kubernetes events are on Workloads → Pods & events.
+const activityTitle = () => {
+  const others = [...(state.snEnabled ? ["ServiceNow"] : []), ...toolKinds().map(toolLabel)];
+  return `Activity log${others.length ? `, with ${others.join(" and ")}` : ""}`;
+};
 
 // A tab's count, kept per resource ({count, tone, title}); `nodeId` for a read that may end after you moved on.
 const tabBadgeHtml = (b) => {
@@ -276,8 +326,9 @@ async function renderOverviewEvents(node) {
   const open = [];
   for (const r of results) {
     if (r.kind === "servicenow" && r.raw) {
-      for (const i of r.raw.incidents) open.push({ key: snKey(i), status: i.priority === 1 ? "critical" : i.priority === 2 ? "warning" : "info",
-        tool: "ServiceNow", what: "ServiceNow incident", text: `${i.number} ${i.title}`, url: i.url });
+      for (const i of r.raw.incidents) open.push({ key: snKey(i), status: snStatus(i.priority), badge: snPill(i),
+        tool: "ServiceNow", what: `ServiceNow incident · ${[i.priority_label, i.state, i.group].filter(Boolean).join(" · ")}`,
+        text: `${i.number} ${i.title}`, url: i.url });
       setTabBadge("servicenow", r.raw.incidents.length);
     } else if (r.raw && r.kind !== "azure") {
       for (const i of r.raw.issues) open.push({ key: toolKey(r.kind, i), status: i.priority === "critical" ? "critical" : i.priority === "warning" ? "warning" : "info",
@@ -294,23 +345,30 @@ async function renderOverviewEvents(node) {
       setTabBadge(`tool-${r.kind}`, r.raw.issues.length + alerting.length);
     }
   }
-  // Each item is shown once: what another tool has open and is urgent goes in Needs attention (the page never says
-  // "nothing" while one is open), and the lists below leave out what's already there.
+  // Each item is shown once: whatever another tool has open for it goes in Needs attention, whatever its priority (the
+  // page never says "nothing" while one is open), and the lists below leave out what's already there.
   const external = $("ov-external");
-  const urgent = external ? open.filter((o) => PROBLEM.has(o.status)) : [];
+  const urgent = external ? open.slice().sort((a, b) => (SIGNAL_ORDER[a.status] ?? 5) - (SIGNAL_ORDER[b.status] ?? 5)) : [];
   const shown = new Set(urgent.map((o) => o.key));
   if (urgent.length) {
-    external.innerHTML = urgent.map((o) => `<div class="attn-row">${pill(o.status)}<div class="attn-text"><strong>${o.url ? monLink(o.url, o.text) : esc(o.text)}</strong>
+    external.innerHTML = urgent.map((o) => `<div class="attn-row">${o.badge || pill(o.status)}<div class="attn-text"><strong>${o.url ? monLink(o.url, o.text) : esc(o.text)}</strong>
         <div class="muted">${esc(o.what)}</div>${o.check ? `<div class="attn-links">${alertCheckButton(o.check)}</div>` : ""}</div></div>`).join("");
-    const ok = $("ov-ok");
-    if (ok) ok.outerHTML = '<p class="muted">Azure\'s own signals: nothing needs attention.</p>';
+    signalsNoneNote();
   }
   const box = $("ov-timeline");
   if (box) {
     const listed = new Set(node.signals.filter((sig) => sig.source === "alert" && PROBLEM.has(sig.status)).map((sig) => sig.name));
-    const recent = all.filter((e) => !(e.source === "Alert" && listed.has(e.name)) && !(e.key && shown.has(e.key)));
+    const others = all.filter((e) => !(e.source === "Alert" && listed.has(e.name)) && !(e.key && shown.has(e.key)));
+    // Role assignments and PIM steps (often your own activation) fold into one line; the Timeline lists each.
+    const access = others.filter((e) => e.access && e.status !== "critical");
+    const recent = others.filter((e) => !access.includes(e));
+    const callers = [...new Set(access.map((e) => e.caller).filter(Boolean))];
+    if (access.length) recent.push({ at: access[0].at, status: "info", source: "Access", folded: true,
+      title: `${access.length} role assignment and PIM operation${access.length === 1 ? "" : "s"}${callers.length === 1 ? ` by ${callers[0]}` : callers.length ? ` by ${callers.length} people` : ""}` });
+    recent.sort((a, b) => new Date(b.at) - new Date(a.at));
     box.innerHTML = recent.length ? `${recent.slice(0, 6).map((e) => `<div class="ov-row"><span class="ov-time" title="${esc(new Date(e.at).toLocaleString())}">${esc(dayTime(e.at))}</span>
-        ${pill(e.status)} <span class="ov-text"><span class="muted">${esc(e.source)}</span> ${e.url ? monLink(e.url, e.title) : esc(e.title)}</span></div>`).join("")}
+        ${pill(e.status)} <span class="ov-text"><span class="muted">${esc(e.source)}</span> ${e.url ? monLink(e.url, e.title) : esc(e.title)}${e.folded
+          ? ` <button type="button" class="link" data-goto-tab="timeline">each on the timeline ›</button>` : ""}</span></div>`).join("")}
         <button type="button" class="link ov-more" data-goto-tab="timeline">Open the timeline (${all.length})</button>`
       : `<p class="muted">${all.length ? "Nothing else in the last 24 hours." : "Nothing in the last 24 hours."}</p>${all.length ? `<button type="button" class="link ov-more" data-goto-tab="timeline">Open the timeline (${all.length})</button>` : ""}`;
   }
@@ -318,10 +376,8 @@ async function renderOverviewEvents(node) {
   if (elsewhere && (state.snEnabled || toolKinds().length)) {
     const unavailable = results.filter((r) => r.unavailable && r.name !== "Azure");
     const rest = open.filter((o) => !shown.has(o.key));
-    const above = Object.entries(urgent.reduce((by, o) => ({ ...by, [o.tool]: [...(by[o.tool] || []), o] }), {})).map(([tool, items]) => {
-      const counts = ["critical", "warning"].map((s) => [s, items.filter((o) => o.status === s).length]).filter(([, n]) => n);
-      return `<p class="muted">${esc(tool)}: ${counts.map(([s, n]) => `${n} ${s}`).join(", ")}, shown in Needs attention.</p>`;
-    }).join("");
+    const above = Object.entries(urgent.reduce((by, o) => ({ ...by, [o.tool]: [...(by[o.tool] || []), o] }), {})).map(([tool, items]) =>
+      `<p class="muted">${esc(tool)}: ${items.length} open, shown in Needs attention.</p>`).join("");
     elsewhere.innerHTML = above + (rest.length ? rest.slice(0, 5).map((o) => `<div class="ov-row">${pill(o.status)} <span><span class="muted">${esc(o.tool)}</span>
         ${o.url ? monLink(o.url, o.text) : esc(o.text)}</span></div>`).join("")
       : above ? '<p class="ok">✓ Nothing else open that names this resource.</p>' : '<p class="ok">✓ Nothing open that names this resource.</p>')
@@ -362,9 +418,12 @@ function factsHtml(section) {
 }
 
 async function tabDetails(node, body) {
+  const roles = exploreGet("identity-roles", node).catch((error) => ({ identities: [], roles: [], notes: [error.message] }));
   const data = await exploreGet("details", node);
   body.innerHTML = data.sections.map((s) => `<h4>${esc(s.title)}</h4>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}${factsHtml(s)}`).join("")
-    + noticesHtml(data.errors);
+    + noticesHtml(data.errors) + `<div id="details-roles">${loading("Reading its identities and their roles…")}</div>`;
+  const read = await roles;
+  if ($("details-roles") && state.exploreNode && state.exploreNode.id === node.id) $("details-roles").innerHTML = identityRolesHtml(read);
 }
 
 async function tabScaling(node, body) {

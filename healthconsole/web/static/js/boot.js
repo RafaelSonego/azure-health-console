@@ -54,6 +54,18 @@ $("about").addEventListener("click", (event) => {
   if (event.target.closest("[data-copy-update]") && state.update) navigator.clipboard?.writeText(state.update.command).then(() => showMessage("Copied."), () => {});
 });
 
+// X.Y.Z or a release candidate of it as numbers that sort (a < b < rc < final), like the server's pypi_stats._key.
+const VERSION_RANK = { a: 0, b: 1, rc: 2 };
+function versionKey(version) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?$/.exec(String(version || "").trim());
+  return m ? [+m[1], +m[2], +m[3], m[4] ? VERSION_RANK[m[4]] : 3, +(m[5] || 0)] : null;
+}
+function versionNewer(a, b) {
+  const x = versionKey(a), y = versionKey(b);
+  if (!x || !y) return false;
+  const i = x.findIndex((n, j) => n !== y[j]);
+  return i >= 0 && x[i] > y[i];
+}
 // Read when About opens (kept 6 h on the server): the latest release and pypistats' downloads, without mirrors.
 async function fillAboutPypi(refresh = false) {
   const box = $("about-pypi");
@@ -65,9 +77,8 @@ async function fillAboutPypi(refresh = false) {
     <button type="button" class="link" id="about-pypi-refresh">Read again</button>`;
   if (d.error) { box.innerHTML = `<p class="muted">${esc(d.error)}</p><p class="muted">${links}</p>`; wireAboutPypi(); return; }
   const n = (v) => (v == null ? "–" : Number(v).toLocaleString());
-  const parts = (v) => String(v).split(".").map((x) => parseInt(x, 10) || 0);
-  const newer = (a, b) => { const [x, y] = [parts(a), parts(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
-  const current = state.version && d.latest && newer(d.latest, state.version)
+
+  const current = state.version && d.latest && versionNewer(d.latest, state.version)
     ? ` <span class="min-note">you have ${esc(state.version)}</span>` : "";
   box.innerHTML = `<div class="about-stats">
       <div><span class="n">${esc(d.latest || "–")}</span><span class="muted">latest${current}</span></div>
@@ -75,7 +86,7 @@ async function fillAboutPypi(refresh = false) {
       <div><span class="n">${n(d.last_week)}</span><span class="muted">last week</span></div>
       <div><span class="n">${n(d.last_month)}</span><span class="muted">last month</span></div>
       <div><span class="n">${n(d.total)}</span><span class="muted">in all${d.counted_from ? `, since ${esc(d.counted_from)}` : ""}</span></div></div>
-    <p class="muted">${d.releases} release(s)${d.first_release ? `, the first on ${esc(d.first_release)}` : ""}. Downloads from pypistats.org, without
+    <p class="muted">${d.releases} release(s)${d.candidates ? ` and ${d.candidates} release candidate(s), which install only when named` : ""}${d.first_release ? `, the first on ${esc(d.first_release)}` : ""}. Downloads from pypistats.org, without
       mirrors, updated once a day; installs through brew or pipx count too. Read ${esc(ago(d.read_at))}. ${links}</p>`;
   wireAboutPypi();
 }

@@ -57,7 +57,8 @@ verify() {  # $1: folder with the release files
 }
 
 main() {
-    if [ "$(uname -s)" = Darwin ] && has brew; then
+    # A tap holds only its newest version, so a chosen one (AHC_VERSION, e.g. a pre-release) goes through pipx.
+    if [ "$(uname -s)" = Darwin ] && has brew && [ -z "${AHC_VERSION:-}" ]; then
         if brew list --formula "$PACKAGE" >/dev/null 2>&1; then
             say "Upgrading with Homebrew…"; brew upgrade "$PACKAGE"
         else

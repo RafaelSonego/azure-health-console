@@ -4,11 +4,10 @@
 // Active incidents, changes now or in the next 24 hours, and Event Management alerts and events, each with the
 // Azure resources it names. Shown only when ServiceNow is turned on; when it can't be read, the page says why.
 
-const SN_PRIORITY_TONE = { 1: "critical", 2: "soon", 3: "warning" };
 const SN_CONFIDENCE = { exact: "exact match (Azure ID)", name: "matched by name", possible: "possible match (short or common name)" };
 
 function snPill(record) {
-  const tone = SN_PRIORITY_TONE[record.priority] || "info";
+  const tone = snStatus(record.priority);
   return pillHtml(tone, `P${record.priority}`, { rank: record.priority, title: record.priority_label });
 }
 
@@ -131,8 +130,12 @@ function renderServiceNow() {
     const found = lists.filter(([key]) => (data.lists || {})[key]).map(([key, label]) => ({ url: data.lists[key], label }));
     return found.length ? ` <span class="h-links" title="The same query in ServiceNow, read with your own access">${linksHtml(found)}</span>` : "";
   };
+  // Only the tables ticked in Settings get a section; the rest are named once at the end, not shown as warnings.
+  const on = (t) => !data.tables || data.tables.includes(t);
+  const off = [["incident", "incidents"], ["change_request", "changes"], ["em_alert", "Event Management alerts"], ["em_event", "Event Management events"]]
+    .filter(([t]) => !on(t)).map(([, label]) => label);
   $("sn-body").innerHTML = `
-    <h3>Incidents <span class="muted">(${incidents.length})</span>${inSn(["incident", "Open this list in ServiceNow"])}</h3>
+    ${on("incident") ? `<h3>Incidents <span class="muted">(${incidents.length})</span>${inSn(["incident", "Open this list in ServiceNow"])}</h3>
     ${snNote("incident", "Incidents")}${truncated("incident", "incidents", "Incidents: most records")}${hidden(data.incidents.filter((r) => r.priority <= maxPriority), incidents, "incident(s)")}
     ${incidents.length ? `<table class="data-table" data-list="sn-incident">${snHead([["priority", "Priority"], ["number", "Number"],
       ["title", "Short description"], ["state", "State"], ["group", "Assignment group"], ["opened_at", "Opened"],
@@ -141,7 +144,8 @@ function renderServiceNow() {
       <td>${esc(r.group)}${r.assigned_to ? `<div class="muted">${esc(r.assigned_to)}</div>` : ""}</td>
       <td>${agoHtml(r.opened_at)}</td><td>${resourceChips(r.matches)}</td></tr>`).join("")}</tbody></table>`
       : snNote("incident", "") ? "" : `<p class="ok">✓ No active incidents${scopeOnly ? " name an Azure resource in scope" : " match these filters"}.</p>`}
-    <h3>Changes: ${esc(snChangeSpan(data))} <span class="muted">(${changes.length})</span>${inSn(["change_request", "Open changes in ServiceNow"], ["change_closed", "Closed ones"])}</h3>
+    ` : ""}
+    ${on("change_request") ? `<h3>Changes: ${esc(snChangeSpan(data))} <span class="muted">(${changes.length})</span>${inSn(["change_request", "Open changes in ServiceNow"], ["change_closed", "Closed ones"])}</h3>
     ${snNote("change_request", "Change requests")}${truncated("change_request", "open changes", "Changes: most records")}
     ${truncated("change_closed", "closed changes", "Changes: most records")}${hidden(data.changes, changes, "change(s)")}
     ${changes.length ? `<table class="data-table" data-list="sn-change">${snHead([["window", "When"], ["number", "Number"],
@@ -153,13 +157,14 @@ function renderServiceNow() {
       <td>${r.start ? `${esc(new Date(r.start).toLocaleString())} → ${esc(r.end ? new Date(r.end).toLocaleString() : "?")}` : '<span class="muted">no dates</span>'}</td>
       <td>${esc(r.group)}</td><td>${resourceChips(r.matches)}</td></tr>`).join("")}</tbody></table>`
       : snNote("change_request", "") ? "" : `<p class="ok">✓ No changes in ${esc(snChangeSpan(data))}.</p>`}
-    ${snNote("change_closed", "Closed changes")}${snNote("task_ci", "Affected CIs")}${snNote("change_task", "Change tasks")}
-    <h3>Event Management alerts <span class="muted">(${alerts.length})</span>${inSn(["em_alert", "Open this list in ServiceNow"])}</h3>
+    ${snNote("change_closed", "Closed changes")}${snNote("task_ci", "Affected CIs")}${snNote("change_task", "Change tasks")}` : ""}
+    ${on("em_alert") ? `<h3>Event Management alerts <span class="muted">(${alerts.length})</span>${inSn(["em_alert", "Open this list in ServiceNow"])}</h3>
     ${snNote("em_alert", "Alerts")}
-    ${alerts.length ? snEventTable("alert", alerts) : snNote("em_alert", "") ? "" : '<p class="ok">✓ No open alerts.</p>'}
-    <h3>Event Management events, last 24 hours <span class="muted">(${events.length})</span>${inSn(["em_event", "Open this list in ServiceNow"])}</h3>
+    ${alerts.length ? snEventTable("alert", alerts) : snNote("em_alert", "") ? "" : '<p class="ok">✓ No open alerts.</p>'}` : ""}
+    ${on("em_event") ? `<h3>Event Management events, last 24 hours <span class="muted">(${events.length})</span>${inSn(["em_event", "Open this list in ServiceNow"])}</h3>
     ${snNote("em_event", "Events")}
-    ${events.length ? snEventTable("event", events) : snNote("em_event", "") ? "" : '<p class="ok">✓ No events.</p>'}
+    ${events.length ? snEventTable("event", events) : snNote("em_event", "") ? "" : '<p class="ok">✓ No events.</p>'}` : ""}
+    ${off.length ? `<p class="muted">Not read, turned off in ${paneLink("integrations", "Settings → Integrations")} → ServiceNow → What to read: ${esc(off.join(", "))}.</p>` : ""}
     <p class="muted">Matching: an Azure resource ID on the record's configuration item is an exact match; a distinctive resource
       name in ${esc("the record's text")} is a name match; short or common names are only "possible". ⚠ CMDB marks records
       whose configuration item doesn't map the resource they name.</p>`;
@@ -249,7 +254,7 @@ async function loadServiceNowCards(scope) {
   }
   if (token !== state.triageToken) return;
   if (!data.available) { holder.innerHTML = `<h3>ServiceNow</h3>${snUnavailable(data)}`; return; }
-  const allUrgent = data.incidents.filter((r) => r.priority <= 3);
+  const allUrgent = data.incidents;  // an open incident is a problem whatever its priority
   const allChanges = data.changes;  // in the connection's span: recent, in progress, scheduled
   const urgent = allUrgent.filter(namesResource);
   const changes = allChanges.filter(namesResource);
@@ -261,14 +266,15 @@ async function loadServiceNowCards(scope) {
     <h3>${title}<span class="count">${rows.length}</span></h3><p class="desc">${desc}</p>${note ? noticeHtml(note) : ""}
     ${rows.length ? `<ul>${rows.map(render).join("")}</ul>` : note ? "" : '<p class="ok">✓ Nothing naming a resource in scope</p>'}${extra}</div>`;
   const via = ` <span class="muted">· ${esc(data.name)}</span>`;
-  holder.outerHTML = card("sn-incidents", `ServiceNow: P1–P3 incidents${via}`, "Active priority 1 to 3 incidents naming Azure resources in scope",
-    urgent, urgent.some((r) => r.priority === 1) ? "critical" : "warning", (r) => item(r, snPill(r)),
-    others(allUrgent, urgent, "P1–P3 incident" + (allUrgent.length - urgent.length === 1 ? "" : "s")), (data.notes || {}).incident)
-    + card("sn-changes", `ServiceNow: changes${via}`, `Change requests in ${snChangeSpan(data)} that name Azure resources in scope (often the cause)`,
+  const on = (t) => !data.tables || data.tables.includes(t);
+  holder.outerHTML = (on("incident") ? card("sn-incidents", `ServiceNow: open incidents${via}`, "Open incidents naming Azure resources in scope, highest priority first",
+    urgent, urgent.some((r) => snStatus(r.priority) === "critical") ? "critical" : "warning", (r) => item(r, snPill(r)),
+    others(allUrgent, urgent, "open incident" + (allUrgent.length - urgent.length === 1 ? "" : "s")), (data.notes || {}).incident) : "")
+    + (on("change_request") ? card("sn-changes", `ServiceNow: changes${via}`, `Change requests in ${snChangeSpan(data)} that name Azure resources in scope (often the cause)`,
       changes, changes.some((r) => ["in progress", "past its window"].includes(r.window)) ? "warning" : "info",
       (r) => item(r, `${pillHtml(SN_CHANGE_TONE[r.window] || "info", r.window)}${r.start ? ` <span class="muted">${esc(dayTime(r.start))}</span>` : ""}`),
       others(allChanges, changes, "change" + (allChanges.length - changes.length === 1 ? "" : "s")),
-      (data.notes || {}).change_request);
+      (data.notes || {}).change_request) : "");
 }
 
 $("triage-cards").addEventListener("click", (event) => {

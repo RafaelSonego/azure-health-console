@@ -37,6 +37,8 @@ class Signal:
     at: str = ""  # when it happened (a fired alert's latest start), for the page to show as a time
     links: list = field(default_factory=list)  # alert_detail.links: where to look at it
     label: str = ""  # Azure's display name for a metric ("Overall Vault Saturation" for SaturationShoebox)
+    aggregation: str = ""  # a metric's: how its points over the window were combined
+    window_minutes: int | None = None  # a metric's look-back
 
 
 @dataclass

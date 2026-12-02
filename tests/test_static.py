@@ -163,7 +163,8 @@ def test_a_followed_sample_folds_its_list_and_the_way_back_is_on_both_steps():
     js, html = app_js(), (TEMPLATES / "index.html").read_text()
     assert html.count("data-inv-back-samples") == 2  # step 3's folded heading and step 4's heading
     followed = re.search(r"^function invFollowedSample\(button\) \{(.*?)^\}", js, re.S | re.M).group(1)
-    assert '"collapsed"' in followed and "inv.followedTraces" in followed and "✓ followed" in followed
+    assert '"collapsed"' in followed and "inv.followedTraces" in followed and "FOLLOWED_HTML" in followed
+    assert """const FOLLOWED_HTML = '<span class="seen-mark">✓ followed</span>';""" in js  # shared with What's wrong now
     assert "inv.followedTraces || new Set()).has(r.trace_id)" in js  # marks survive the list being drawn again
 
 
@@ -216,11 +217,86 @@ def test_panes_turns_off_every_horizontal_scroll_box_around_tables():
         assert box in turned_off, box
 
 
+def test_the_alerts_history_scrolls_in_every_layout():
+    """The Alerts bar is pinned above the panes and Panes never scrolls the page, so its list scrolls on its own."""
+    css = (STATIC / "style.css").read_text()
+    assert re.search(r"\n\.alert-list \{[^}]*max-height: 40vh; overflow: auto;", css)
+    for rule in re.findall(r"body\.layout-panes [^{]*\{[^}]*\}", css):
+        if "overflow: visible" in rule or "max-height: none" in rule:
+            assert ".alert-list" not in rule, rule
+
+
+def test_a_subscription_matches_by_id_only_from_a_guid_block():
+    """Typing a few characters matches the names you see; an ID (hidden) matches from 8 characters, and says so."""
+    js = (STATIC / "js" / "scope.js").read_text()
+    assert "const SUB_ID_MIN = 8;" in js and "s.id.includes(filter)" not in js
+    assert 'title="Matched by its subscription ID"' in js
+
+
+def test_a_cluster_s_overview_starts_with_the_cluster_now_and_folds_fine_signals():
+    """AKS Overview: the impact strip (nodes, pods, capacity) comes before every other card and reuses the Nodes read;
+    the Signals table is open only when one needs attention."""
+    tabs = (STATIC / "js" / "resource-tabs.js").read_text()
+    nodes = (STATIC / "js" / "aks-nodes.js").read_text()
+    assert tabs.index('id="aks-glance"') < tabs.index('<div class="ov-cards">')
+    assert "renderAksGlance(node)" in tabs and 'exploreGet("nodes", node)' in nodes.split("async function renderAksGlance")[1][:200]
+    assert '<details class="ov-signals"${attention.length ? " open" : ""}>' in tabs
+    for row in ('line("1", "Nodes"', 'line("2", "Pods"', 'line("3", "Capacity"'):
+        assert row in nodes
+
+
+def test_a_cluster_shows_each_fact_once():
+    """OOM kills and warning events are one list each with the sources that saw them (no "Also from" tables); pools,
+    why each is flagged and Top consumers are on Nodes only (Workloads has no Capacity page); a cluster has no Scaling
+    tab, its pools' sizes and ranges being under Nodes → Pools."""
+    sections = (STATIC / "js" / "sections.js").read_text()
+    workloads = (STATIC / "js" / "aks-workloads.js").read_text()
+    explore = (STATIC / "js" / "explore.js").read_text()
+    nodes = (STATIC / "js" / "aks-nodes.js").read_text()
+    assert "Also from" not in sections and "poolsTable(k.pools" not in sections and 'data-sub="capacity"' not in sections
+    assert '["capacity", "Capacity"]' not in sections and "topConsumersHtml(top, pools)" in nodes
+    assert "poolWhyHtml(pools, data.pool_workloads, warn)" in nodes
+    assert workloads.count('...(by ? ["Seen by"] : [])') == 2 and 'list.innerHTML = oomTable(merged' in workloads
+    assert 'list.innerHTML = warningEventsTable(merged, key)' in workloads
+    assert '["scaling", "Scaling", (n) => n.type !== AKS_TYPE]' in explore
+
+
+def test_a_resource_s_identities_and_roles_are_on_details_with_one_line_on_overview():
+    """Configuration, not health: Details lists every identity (system, user-assigned, kubelet) and its roles; Overview
+    counts them in one line from the same cached read, or shows the list when the persona hides Details."""
+    tabs = (STATIC / "js" / "resource-tabs.js").read_text()
+    assert tabs.count('exploreGet("identity-roles", node)') == 2 and "rolesHeldHtml" not in tabs
+    assert '<div id="details-roles">' in tabs and '<div id="ov-roles"></div>' in tabs
+    assert 'if (!personaTabs(allTabs()).some(([key]) => key === "details")) { box.innerHTML = identityRolesHtml(data); return; }' in tabs
+
+
+def test_every_way_into_a_workload_opens_its_page_and_back_returns_to_the_list():
+    """Workloads: lists, then one workload's page in their place, then back (as Investigate). The text-filter jump,
+    the Open bar and the panel under the toolbar are gone; details › opens the page on Pods & events."""
+    sections = (STATIC / "js" / "sections.js").read_text()
+    workloads = (STATIC / "js" / "aks-workloads.js").read_text()
+    assert 'openWorkloadPage(body, node, JSON.parse(workload.dataset.workload), { row: workload.closest("tr") })' in sections
+    assert 'openWorkloadPage(body, node, JSON.parse(more.dataset.evidence), { view: "pods", row: more.closest("tr") })' in sections
+    assert 'openWorkloadPage(body, node, { namespace: w.namespace, kind: w.kind, workload: w.name }, { from: "Go to workload" })' in workloads
+    assert "filter.value = more.dataset.evidence" not in sections and "openPanelBar" not in workloads and "aks-go-out" not in sections
+    assert 'class="aks-lists"' in sections and 'class="wl-page hidden"' in sections and 'class="trail wl-trail hidden"' in sections
+    assert "openWorkload(page.querySelector(\".wl-page-body\"), page.querySelector(\".wl-page-head\"), node.id, target, view, !view)" in workloads
+
+
+def test_where_you_were_is_kept_only_with_remember_views_and_a_new_resource_starts_fresh():
+    core, tabs = (STATIC / "js" / "core.js").read_text(), (STATIC / "js" / "resource-tabs.js").read_text()
+    for key in ("ahc.aksSub", "ahc.wlView", "ahc.aksParts"):
+        assert f'"{key}"' in core.split("const VIEW_KEYS")[1].split("\n")[0]
+    assert "const inMemory = (key) => VIEW_KEYS.has(key) && !state.rememberViews;" in core
+    assert "forgetViews();" in tabs.split("if (state.detailNode !== node.id)")[1][:300]
+    assert '<h5 class="ov-sub">${esc(activityTitle())}' in tabs and "Recent events" not in tabs
+
+
 def test_a_section_s_header_counts_what_later_reads_add():
     """OOM kills and warning events from a monitoring tool arrive after the page is drawn: the header must count them
     (it read "none" above New Relic's kills), and What's wrong now must count every kill, not the rows listed."""
     sections, workloads = (STATIC / "js" / "sections.js").read_text(), (STATIC / "js" / "aks-workloads.js").read_text()
-    assert 'setPartCount(body, "ev-oom", ciRows("oomkilled").length + extra.extra)' in sections
+    assert 'setPartCount(body, "ev-oom", oomBase.length + extra.extra)' in sections
     assert 'setPartCount(body, "ev-events", eventRows.length + extra.extra)' in sections
     assert "mergeMonitorOom(problems, extra.rows, extra.label, extra.byWorkload)" in sections
     assert "for (const r of byWorkload || rows)" in workloads
@@ -247,3 +323,12 @@ def test_table_cells_are_escaped_unless_marked_as_markup():
     body = explore[explore.index("function table("):explore.index("\n}\n", explore.index("function table("))]
     assert "<td>${cellHtml(cell)}</td>" in body and "<td>${cell}</td>" not in body
     assert "const cellHtml = (cell) => (cell instanceof Html ? cell.text : esc(cell));" in core
+
+
+def test_every_configuration_tab_is_in_the_list_not_in_a_comment():
+    """A trailing comment once swallowed Diagnostics and Vulnerabilities from CONFIG_TABS on every resource."""
+    explore = (STATIC / "js" / "explore.js").read_text()
+    line = next(l for l in explore.splitlines() if l.startswith("const CONFIG_TABS"))
+    code = line.split("//")[0]
+    for tab in ('["diagnostics", "Diagnostics"]', '["vulnerabilities", "Vulnerabilities"]', '["details", "Details"]'):
+        assert tab in code

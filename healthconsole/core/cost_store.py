@@ -27,6 +27,7 @@ FORMAT = 2                   # 2: days also keep their booked part (ChargeType);
 BOOKED_CHARGES = ("purchase", "refund")  # ChargeType values that are payments, not usage
 FRESH_SECONDS = 6 * 3600     # older than this, the next view rereads the last SETTLE_DAYS
 SETTLE_DAYS = 3              # Azure can still change a day's cost this long after it
+OUTDATED_DAYS = 1            # a stored entry whose last day is older than this isn't shown until reread
 RECENT_DAYS = 30
 REFUSED_SECONDS = 6 * 3600   # a subscription whose costs were refused is asked again after this (or Refresh access)
 PARALLEL = 4                 # Cost Management throttles by data read; more at once only meets 429s sooner
@@ -175,8 +176,11 @@ class Store:
         return out
 
     def has_recent(self, sub):
+        """Stored and current enough to show: its days reach yesterday. An older entry (Cost not opened for days) waits
+        for its reread, a few days' query, so last 7 days and this month are never measured against missing days."""
         entry = self.entry(sub)
-        return bool(entry and "recent_read" in entry)
+        return bool(entry and "recent_read" in entry
+                    and entry.get("to", "") >= (self._today() - timedelta(days=OUTDATED_DAYS)).isoformat())
 
     # ---- reading Azure
 

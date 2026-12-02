@@ -6,6 +6,15 @@
 // Fields go to config.yaml; secrets go to the OS keychain and never come back to the page.
 
 const snTables = () => Object.entries((state.integrations || {}).servicenow_tables || {});
+const snTableLabel = (t) => ((state.integrations || {}).servicenow_tables || {})[t] || t;
+// Settings' groups, plus any table the server knows that no group lists (so none is ever hidden).
+function snTableGroups() {
+  const groups = (state.integrations || {}).servicenow_table_groups || [];
+  const grouped = new Set(groups.flatMap(([, t]) => t));
+  const rest = snTables().map(([t]) => t).filter((t) => !grouped.has(t));
+  return [...groups, ...rest.map((t) => [snTableLabel(t), [t]])].map(([g, t]) => [g, t.filter((x) => snTables().some(([k]) => k === x))])
+    .filter(([, t]) => t.length);
+}
 const SN_AUTH = [["basic", "Username and password"], ["oauth_browser", "OAuth: sign in with your own ServiceNow login"],
   ["oauth_client", "OAuth: client credentials (service account)"]];
 const SN_SECRETS = { basic: ["password"], oauth_client: ["client_secret"], oauth_browser: ["client_secret"] };
@@ -117,11 +126,15 @@ function snCard(saved, st) {
       ${signIn}
       <details class="int-advanced"><summary>What to read <span class="muted">(tables, filter, matching: defaults are fine to start)</span></summary>
         <div class="int-form">
-          <fieldset><legend>Tables</legend>${snTables().map(([t, l]) => `<label class="inline-check"><input type="checkbox" data-sn-table="${t}"
-            ${cfg.tables.includes(t) ? "checked" : ""}> ${esc(l)} <code>${t}</code></label>`).join("")}
+          <fieldset><legend>Tables</legend>${snTableGroups().map(([group, tables]) => `<div class="sn-table-group"><strong>${esc(group)}</strong>
+            ${tables.map((t, i) => `<label class="inline-check${i ? " sn-adds" : ""}"><input type="checkbox" data-sn-table="${t}"${i ? ` data-sn-parent="${tables[0]}"` : ""}
+              ${cfg.tables.includes(t) ? "checked" : ""}${i && !cfg.tables.includes(tables[0]) ? " disabled" : ""}> ${esc(snTableLabel(t))} <code>${t}</code></label>`).join("")}
+            ${tables.length > 1 ? `<span class="int-hint">${esc(tables.slice(1).map(snTableLabel).join(" and "))} only add to ${esc(snTableLabel(tables[0]).toLowerCase())}.</span>` : ""}</div>`).join("")}
             <span class="int-hint">A table the instance doesn't have, or you can't read, is reported by Test and skipped.</span></fieldset>
           <label>Incident filter <input type="text" data-s="incident_filter" value="${v("incident_filter")}">
-            <span class="int-hint">Incidents only (changes use the days below). A ServiceNow encoded query; <code>active=true</code> includes Resolved (state 6) until it auto-closes.</span></label>
+            <span class="int-hint">Incidents only (changes use the days below). A ServiceNow encoded query.</span></label>
+          <label class="inline-check"><input type="checkbox" data-s="include_resolved" ${cfg.include_resolved ? "checked" : ""}> Also list resolved incidents
+            <span class="int-hint">Off: Resolved, Closed and Canceled incidents are left out whatever the filter says (ServiceNow keeps a resolved one "active" until it closes).</span></label>
           <label>Look for Azure resource names in <input type="text" data-s="match_fields" value="${esc(cfg.match_fields.join(", "))}">
             <span class="int-hint">Field names, comma separated.</span></label>
           <label>Most records per query <input type="number" min="1" data-s="max_records" value="${v("max_records")}">
@@ -191,7 +204,7 @@ function readServiceNowCard(card, original) {
   const value = (key) => { const el = card.querySelector(`[data-s="${key}"]`); return el ? (el.type === "checkbox" ? el.checked : el.value.trim()) : saved[key]; };
   return {
     name: value("name") || original.name, enabled: value("enabled"), instance: value("instance"), auth: value("auth"),
-    username: value("username"), client_id: value("client_id"), incident_filter: value("incident_filter"),
+    username: value("username"), client_id: value("client_id"), incident_filter: value("incident_filter"), include_resolved: value("include_resolved"),
     max_records: Number(value("max_records")) || 500,
     match_fields: String(value("match_fields") ?? "").split(",").map((f) => f.trim()).filter(Boolean),
     change_match_fields: String(value("change_match_fields") ?? "").split(",").map((f) => f.trim()).filter(Boolean),
@@ -313,6 +326,9 @@ $("integrations-body").addEventListener("change", async (event) => {
   const el = event.target;
   state.noteTarget = noteTargetOf(el);
   const snCardEl = el.closest("[data-sn]");
+  if (snCardEl && el.dataset.snTable) {  // a table that only adds to another is off while that one is
+    for (const child of snCardEl.querySelectorAll(`[data-sn-parent="${el.dataset.snTable}"]`)) child.disabled = !el.checked;
+  }
   if (snCardEl && (el.dataset.s === "enabled" || el.dataset.s === "auth")) {
     const data = state.integrations;
     const index = data.servicenow_settings.findIndex((c) => c.name === snCardEl.dataset.sn);

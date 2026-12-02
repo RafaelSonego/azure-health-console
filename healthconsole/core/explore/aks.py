@@ -3,6 +3,7 @@ cluster), Container Insights (when it sends data), and the Kubernetes API (when 
 import json
 import re
 import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -416,7 +417,9 @@ def _kubernetes(client, cluster_id, include_system=False, kube_settings=None, ev
     result.get("pod_rows", []).sort(key=lambda r: r["leftover"])  # stable: left over last, the rest as they were
     event_items, events_error = warnings.result()
     events = api_warning_events(event_items, events_hours)
+    oom = api_oom_rows(data["pods"], in_scope)
     return {"available": True, "server": k.server, "source": k.source, **result, "workload_rows": result.get("workloads", []),
+            "oom_rows": oom,
             "workloads": workload_names(objs), "rollouts": [{"namespace": ns, "workload": w, **r} for (ns, w), r in rolled.items()],
             "unreadable": unreadable_notes(failed), "events": events[:API_EVENT_LIMIT], "events_total": len(events),
             "events_hours": events_hours, "events_error": events_error}, pod_owner
@@ -482,7 +485,7 @@ def workload_names(objs):
 _LIST_EFFECTS = {
     "nodes": "node pools, NotReady nodes and the Pending-pod and capacity checks are missing",
     "node_metrics": "node usage is missing from the node pool table",
-    "pod_metrics": "live CPU and memory usage per container is missing, so the near-limit checks can't run",
+    "pod_metrics": "live CPU and memory use per pod is missing (near-limit checks, use now in Top consumers and per pool)",
     "pods": "restarts, OOMKilled and Pending pods are missing",
     "hpas": "HPA checks are missing",
     "pdbs": "PodDisruptionBudget checks are missing",
@@ -513,18 +516,28 @@ def nodes(client, cluster_id, kube_settings=None):
     them, metrics-server) when it can be reached, else from Container Insights' node inventory (less detail)."""
     k, why = _connect(client, cluster_id, kube_settings)
     if k is not None:
-        with ThreadPoolExecutor(max_workers=1) as side:
+        with ThreadPoolExecutor(max_workers=2) as side:
             profiles = side.submit(pool_profiles, client, cluster_id)
-            data, failed = read_lists(k, ["nodes", "pods", "node_metrics"])
+            warnings = side.submit(_read_warning_events, k)
+            data, failed = read_lists(k, ["nodes", "pods", "node_metrics", "pod_metrics"])
         if "nodes" not in failed:
             aks_settings = kube_settings or {}
             pools, _findings = aks_checks.capacity(data["nodes"], data["pods"], data["node_metrics"],
                                                    aks_checks.Thresholds.from_settings(aks_settings), profiles.result())
-            return {"available": True, "source": "kubernetes", "via": k.source,
-                    "nodes": aks_checks.node_rows(data["nodes"], data["pods"], data["node_metrics"],
-                                                  warn_days=aks_settings.get("node_image_warning_days")),
+            rows = aks_checks.node_rows(data["nodes"], data["pods"], data["node_metrics"],
+                                        warn_days=aks_settings.get("node_image_warning_days"))
+            hours = look_back_defaults(aks_settings)["events"]
+            event_items, events_error = warnings.result()
+            leftover = aks_settings.get("leftover_hours", 24)
+            attach_node_pods(rows, data["pods"], api_warning_events(event_items, hours), leftover)
+            pod_metrics = data.get("pod_metrics") or []
+            return {"available": True, "source": "kubernetes", "via": k.source, "nodes": rows,
+                    "pool_workloads": pool_workloads(data["nodes"], data["pods"], pod_metrics),
+                    "top": aks_checks.top_consumers(data["pods"], pod_metrics, pod_owners(data["pods"]), lambda ns: True,
+                                                    node_pool={n["metadata"]["name"]: aks_checks._pool_of(n) for n in data["nodes"]}),
                     "pools": pools, "pool_requests_warn": aks_checks.Thresholds.from_settings(aks_settings).pool_requests,
-                    "unreadable": unreadable_notes(failed)}
+                    "unreadable": unreadable_notes(failed), "events_hours": hours, "events_error": events_error,
+                    "leftover_hours": leftover}
         why = failed["nodes"]
     try:
         rows = resource_logs(client, cluster_id, _CI_NODES, "PT1H")
@@ -549,6 +562,130 @@ def nodes(client, cluster_id, kube_settings=None):
     return {"available": True, "source": "container_insights", "reason": why, "nodes": out, "pools": []}
 
 
+def api_oom_rows(pods, in_scope=lambda ns: True):
+    """Containers whose last stop Kubernetes recorded as OOMKilled, shaped like `oom_rows` (newest first). Kubernetes
+    keeps only each container's last termination: no memory readings and no kernel message, so the cause is probable."""
+    out = []
+    for pod in pods:
+        meta, spec, status = pod.get("metadata") or {}, pod.get("spec") or {}, pod.get("status") or {}
+        if not in_scope(meta.get("namespace")):
+            continue
+        limits = {c.get("name"): ((c.get("resources") or {}).get("limits") or {}).get("memory") for c in spec.get("containers") or []}
+        owner = next(iter(meta.get("ownerReferences") or []), {})
+        for cs in status.get("containerStatuses") or []:
+            ended = next((s for s in ((cs.get("state") or {}).get("terminated"), (cs.get("lastState") or {}).get("terminated"))
+                          if s and s.get("reason") == "OOMKilled"), None)
+            if not ended:
+                continue
+            limit = limits.get(cs.get("name"))
+            mib = round(aks_checks.parse_mem(limit)) if limit else None
+            why = (f"Kubernetes recorded OOMKilled as how it last stopped. With a {mib} MiB limit, that's usually its own limit; "
+                   "it doesn't say whether the node ran out instead." if mib else
+                   "Kubernetes recorded OOMKilled as how it last stopped, and it has no memory limit: only the node running "
+                   "out of memory stops it.")
+            out.append({"killed_at": ended.get("finishedAt"), "namespace": meta.get("namespace") or "", "pod": meta.get("name") or "",
+                        "container": cs.get("name") or "", "node": spec.get("nodeName") or "",
+                        "owner": " ".join(filter(None, (owner.get("kind"), owner.get("name")))),
+                        "workload": workload_problems.workload_of(owner.get("kind"), owner.get("name")),
+                        "memory_mib": None, "limit_mib": mib, "no_limit": not mib, "node_pct": None,
+                        "cause": "container" if mib else "node", "sure": False, "why": why, "kernel": ""})
+    return sorted(out, key=lambda r: r["killed_at"] or "", reverse=True)
+
+
+NODE_EVENT_LIMIT = 50  # warning events listed per node (its own and its pods'), newest first
+POOL_WORKLOAD_LIMIT = 5   # workloads listed per pool on the Nodes tab
+
+
+def _workload(meta):
+    owner = next(iter(meta.get("ownerReferences") or []), {})
+    return workload_problems.workload_of(owner.get("kind"), owner.get("name")) or f"Pod/{meta['name']}"
+
+
+def pod_owners(pods):
+    """{(namespace, pod): (namespace, kind, name)} from each pod's own owner reference (a ReplicaSet's Deployment by
+    its name), so the Nodes read needs no ReplicaSet or Job lists."""
+    out = {}
+    for p in pods:
+        meta = p["metadata"]
+        kind, _, name = _workload(meta).partition("/")
+        if kind != "Pod":
+            out[(meta["namespace"], meta["name"])] = (meta["namespace"], kind, name)
+    return out
+
+
+def pool_workloads(nodes, pods, pod_metrics, limit=POOL_WORKLOAD_LIMIT):
+    """Per pool, the workloads whose pods reserve most of it (requests of the pods on its nodes, by CPU and by memory,
+    with their use now) and those using more memory than they reserve: the first evicted or OOM-killed when a node
+    fills. Every namespace counts, since a system pod's reservation takes room like any other."""
+    node_pool = {n["metadata"]["name"]: aks_checks._pool_of(n) for n in nodes}
+    usage = {}
+    for m in pod_metrics:
+        containers = m.get("containers") or []
+        usage[(m["metadata"]["namespace"], m["metadata"]["name"])] = (
+            sum(aks_checks.parse_cpu((c.get("usage") or {}).get("cpu")) or 0 for c in containers),
+            sum(aks_checks.parse_mem((c.get("usage") or {}).get("memory")) or 0 for c in containers))
+    agg = {}
+    for p in pods:
+        meta, spec = p["metadata"], p.get("spec") or {}
+        pool = node_pool.get(spec.get("nodeName"))
+        if not pool or (p.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+            continue
+        workload = _workload(meta)
+        w = agg.setdefault((pool, meta["namespace"], workload), {
+            "namespace": meta["namespace"], "workload": workload, "pods": 0, "cpu_request": 0.0, "memory_request": 0.0,
+            "cpu": None, "memory": None})
+        req_cpu, req_mem = aks_checks.pod_requests(spec)
+        w["pods"] += 1
+        w["cpu_request"] += req_cpu
+        w["memory_request"] += req_mem
+        used = usage.get((meta["namespace"], meta["name"]))
+        if used:
+            w["cpu"], w["memory"] = (w["cpu"] or 0) + used[0], (w["memory"] or 0) + used[1]
+    out = defaultdict(list)
+    for (pool, _, _), w in agg.items():
+        out[pool].append({k: round(v) if isinstance(v, float) else v for k, v in w.items()})
+    return {pool: {"by_cpu": sorted(rows, key=lambda r: -r["cpu_request"])[:limit],
+                   "by_memory": sorted(rows, key=lambda r: -r["memory_request"])[:limit],
+                   "over_memory": sorted((r for r in rows if r["memory"] is not None and r["memory_request"] and r["memory"] > r["memory_request"]),
+                                         key=lambda r: r["memory_request"] - r["memory"])[:limit],
+                   "measured": any(r["memory"] is not None for r in rows)}
+            for pool, rows in out.items()}
+
+
+def attach_node_pods(rows, pods, events, leftover_hours=24, now=None):
+    """Each node row gains `pod_list` (the pods placed on it, not-ready first, left-over Failed ones last),
+    `pods.not_ready`, and `events`: the warning events of the node itself and of the pods on it, newest first."""
+    now = now or datetime.now(timezone.utc)
+    on_node, where = defaultdict(list), {}
+    for r in aks_checks.pod_rows(pods, {}, lambda ns: True):
+        if not r["node"] or r["phase"] == "Succeeded":
+            continue
+        kind, _, name = r["owner"].partition("/")
+        r["workload"] = workload_problems.workload_of(kind, name)
+        r["leftover"] = workload_problems.is_leftover(r, now, timedelta(hours=leftover_hours))
+        on_node[r["node"]].append(r)
+        where[(r["namespace"], r["pod"])] = r["node"]
+    by_node = defaultdict(list)
+    for e in events:
+        kind = e.get("ObjectKind") or "Pod"
+        node = e["Object"] if kind == "Node" else where.get((e["Namespace"], e["Object"])) if kind == "Pod" else None
+        if node:
+            by_node[node].append(e)
+    for row in rows:
+        listed = sorted(on_node.get(row["name"], []), key=lambda r: r["leftover"])
+        row["pod_list"] = listed
+        row["pods"]["not_ready"] = sum(1 for r in listed if _not_ready(r))
+        row["events"] = sorted(by_node.get(row["name"], []), key=lambda e: e["Last"] or "", reverse=True)[:NODE_EVENT_LIMIT]
+    return rows
+
+
+def _not_ready(r):
+    """A pod that isn't serving: Pending, Unknown, Failed (unless left over), or Running with a container not ready."""
+    if r["leftover"]:
+        return False
+    return r["phase"] in ("Pending", "Unknown", "Failed") or (r["phase"] == "Running" and r["ready"] < r["containers"])
+
+
 def pool_profiles(client, cluster_id):
     """{pool: {autoscale, min, max, count, vm_size, mode}} from the cluster's ARM record, {} when it can't be read."""
     try:
@@ -557,7 +694,8 @@ def pool_profiles(client, cluster_id):
         return {}
     pools = ((rows[0].get("properties") or {}).get("agentPoolProfiles") or []) if rows else []
     return {p.get("name"): {"autoscale": bool(p.get("enableAutoScaling")), "min": p.get("minCount"), "max": p.get("maxCount"),
-                            "count": p.get("count"), "vm_size": p.get("vmSize"), "mode": p.get("mode") or ""} for p in pools}
+                            "count": p.get("count"), "vm_size": p.get("vmSize"), "mode": p.get("mode") or "",
+                            "stopped": (p.get("powerState") or {}).get("code") == "Stopped"} for p in pools}
 
 
 def workloads(client, cluster_id, include_system=False, kube_settings=None, ci_hours=None):

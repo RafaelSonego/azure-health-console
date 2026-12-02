@@ -278,13 +278,14 @@ def check(client, token_provider, user, subscriptions, progress=None, publish=No
     return result(eligible, True)
 
 
-def standing(client, token_provider):
+def standing(client, token_provider, refresh=False):
     """A loader for `pim.roles`: every role you hold now, standing or activated, direct or through a group, in every
-    subscription you can read and at management groups, so PIM doesn't list what you already have as "eligible"."""
+    subscription you can read and at management groups, so PIM doesn't list what you already have as "eligible".
+    `refresh` reads your groups again too, so a role through a group you just joined shows on the first Refresh."""
     def load():
         me = (client.identity.object_id or "").lower()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            groups_f = pool.submit(graph.my_groups, token_provider) if token_provider is not None else None
+            groups_f = pool.submit(graph.my_groups, token_provider, refresh=refresh) if token_provider is not None else None
             built_f = pool.submit(built_in_roles, client)
         groups = groups_f.result() if groups_f else []
         try:

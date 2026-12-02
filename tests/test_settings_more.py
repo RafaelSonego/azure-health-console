@@ -67,3 +67,10 @@ def test_the_ports_setting_is_checked(value, tmp_path):
     bad.write_text(f"security:\n  risky_ports: {value}\n")
     with pytest.raises(config.ConfigError):
         config.load(str(bad))
+
+
+def test_remember_views_is_a_general_setting_and_off_by_default():
+    from healthconsole.core import config as cfg
+    assert cfg.DEFAULTS["page"] == {"remember_views": False}
+    assert any(section == "page" and key == "remember_views" and kind == "bool" for section, key, kind, _ in cfg.SCHEMA)
+    assert cfg.load("/nonexistent")["page"]["remember_views"] is False

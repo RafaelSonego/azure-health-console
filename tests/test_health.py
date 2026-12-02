@@ -292,3 +292,28 @@ def test_the_health_check_runs_the_same_detectors_as_the_diagnostics_tab(monkeyp
     monkeypatch.setattr(detectors, "run", lambda client, rid, **kw: asked.append(kw) or {"results": []})
     health._detector_signals(FakeClient(), types.SimpleNamespace(id="/r"))
     assert asked == [{}]  # no narrower words: the plan's own, as the tab uses
+
+
+def test_a_metric_only_some_tiers_have_is_left_out_where_absent_and_says_how_it_was_measured():
+    client = FakeClient(gets={
+        "metricDefinitions": {"value": [{"name": {"value": "serverLoad", "localizedValue": "Server Load"}, "unit": "Percent",
+                                         "primaryAggregationType": "Maximum"}]},
+        "/metrics": {"value": [{"name": {"value": "serverLoad"}, "timeseries": [{"data": [{"maximum": 30.0}]}]}]},
+    })
+    profile = profiles.parse({"type": "microsoft.cache/redis", "metrics": [
+        {"name": "serverLoad", "aggregation": "Maximum", "warn": 80, "crit": 90},
+        {"name": "dtu_consumption_percent", "aggregation": "Maximum", "warn": 80, "crit": 90, "when_present": True},
+        {"name": "missingOne", "aggregation": "Average"}]})
+    signals = health._metric_signals(client, _node(), HealthOptions(window_minutes=15), profile, [])
+    names = [s.name for s in signals]
+    assert not any("dtu" in n for n in names) and "missingOne" in names  # only the marked one is silent
+    load = next(s for s in signals if s.name.startswith("serverLoad"))
+    assert (load.aggregation, load.window_minutes) == ("Maximum", 15)
+    with pytest.raises(ProfileError, match="when_present"):
+        profiles.parse({"type": "x", "metrics": [{"name": "a", "aggregation": "Total", "when_present": "yes"}]})
+
+
+def test_the_sql_profile_watches_dtu_where_the_database_has_it():
+    sql = profiles.load()["microsoft.sql/servers/databases"]
+    dtu = next(m for m in sql.metrics if m.name == "dtu_consumption_percent")
+    assert dtu.when_present and dtu.aggregation == "Maximum"

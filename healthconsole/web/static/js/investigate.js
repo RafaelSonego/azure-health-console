@@ -56,16 +56,14 @@ function renderInvTrail() {
   const crumbs = INV_TRAIL.filter(([id, label]) => !$(id).classList.contains("hidden") && label());
   const trail = $("inv-trail");
   trail.classList.toggle("hidden", !inv.component || inv.sub === "search" || crumbs.length < 2);
-  trail.innerHTML = crumbs.map(([id, label], i) => `${i ? '<span class="sep" aria-hidden="true">›</span>' : ""}<button type="button"
-    data-inv-goto="${id}" title="${esc(label())}" ${i === crumbs.length - 1 ? 'aria-current="step"' : ""}>${esc(label())}</button>`).join("");
+  trail.innerHTML = trailHtml(crumbs.map(([id, label]) => ({ label: label(), attr: `data-inv-goto="${id}"` })));
 }
 
 // Going deeper from step 2 folds it to its heading, which says what you picked; Show all again opens it at that row.
 function invCameFrom(button) {
   const row = button.closest("tr");
   if (!row || !button.closest("#inv-ops")) return;
-  $("inv-ops").querySelectorAll("tr.inv-came-from").forEach((r) => r.classList.remove("inv-came-from"));
-  row.classList.add("inv-came-from");
+  markCameFrom($("inv-ops"), row);
   const what = row.cells[0].textContent.trim().replace(/\s+/g, " ").slice(0, 90);
   const code = button.dataset.invOp && JSON.parse(button.dataset.invOp).code;
   inv.picked = { label: code ? `${codeOf(code)} · ${what}` : what, row };
@@ -79,9 +77,8 @@ function invCameFrom(button) {
 function invFollowedSample(button) {
   const row = button.closest("tr");
   if (!row || !button.closest("#inv-samples")) return;
-  $("inv-samples").querySelectorAll("tr.inv-came-from").forEach((r) => r.classList.remove("inv-came-from"));
-  row.classList.add("inv-came-from");
-  if (!row.querySelector(".inv-seen")) button.insertAdjacentHTML("beforebegin", '<span class="inv-seen">✓ followed</span>');
+  markCameFrom($("inv-samples"), row);
+  if (!row.querySelector(".seen-mark")) button.insertAdjacentHTML("beforebegin", FOLLOWED_HTML);
   (inv.followedTraces = inv.followedTraces || new Set()).add(JSON.parse(button.dataset.invFollow).trace);
   inv.followedRow = row;
   const label = [...row.cells].slice(0, 3).map((cell) => cell.textContent.trim().replace(/\s+/g, " ")).join(" · ");
@@ -650,7 +647,7 @@ async function loadInvSamples(op, all = false) {
     ${noticesHtml(data.errors)}${table(["When", "HTTP status", "Took", "Instance (pod or host)", "URL", ""], data.rows.map((r) => [
       markup(invTime(r.time)), markup(String(r.success).toLowerCase() === "true" ? esc(r.code) : `<span class="worse">${esc(r.code)}</span>`),
       markup(msText(r.duration_ms)), r.instance || "", markup(`<span class="ai-msg">${esc(r.url || "")}</span>`),
-      markup(`${(inv.followedTraces || new Set()).has(r.trace_id) ? '<span class="inv-seen">✓ followed</span>' : ""}<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.time, instance: r.instance, url: r.url }))}">Follow</button>`)]), "inv-samples")}
+      markup(`${(inv.followedTraces || new Set()).has(r.trace_id) ? FOLLOWED_HTML : ""}<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.time, instance: r.instance, url: r.url }))}">Follow</button>`)]), "inv-samples")}
     <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
   $("inv-all").addEventListener("change", (event) => loadInvSamples(op, event.target.checked));
 }
@@ -661,7 +658,11 @@ function invPath(url) {
 
 function invSpanRow(s) {
   const failed = String(s.success).toLowerCase() === "false";
-  const detail = s.kind === "exception" ? `<details><summary>${esc((s.message || "").slice(0, 300) || "(no message)")}</summary>
+  // An exception leads with its innermost cause; the outer message (often a host's "Exception while executing…") follows.
+  const chain = s.chain || [];
+  const detail = s.kind === "exception" ? `<details><summary>${esc((s.cause || s.message || "").slice(0, 300) || "(no message)")}</summary>
+      ${chain.length > 1 ? `<p class="muted">Outer to inner, the last one is the cause:</p><ol class="inv-chain">${chain.map((c) => `<li>${esc(c.slice(0, 500))}</li>`).join("")}</ol>`
+        : s.cause ? `<p class="muted">${esc((s.message || "").slice(0, 300))}</p>` : ""}
       ${s.stack ? `<pre>${esc(s.stack)}</pre>` : '<p class="muted">No stack was sent.</p>'}</details>`
     : `<span class="ai-msg">${esc((s.message || s.target || "").slice(0, 400))}</span>`;
   return `<tr class="${failed ? "inv-failed" : ""}"><td class="num" data-v="${Number(s.offset_ms)}">+${msLabel(s.offset_ms)}</td>

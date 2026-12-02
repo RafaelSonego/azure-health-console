@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from healthconsole.core.explore import aks, aks_checks, kube
 
@@ -23,6 +23,39 @@ def node(name, pool="user", ready=True, reason="", pressure=None, cordoned=False
 def pod(node_name, cpu="500m", memory="1Gi", phase="Running"):
     return {"spec": {"nodeName": node_name, "containers": [{"resources": {"requests": {"cpu": cpu, "memory": memory}}}]},
             "status": {"phase": phase}}
+
+
+def named(p, name, ns="shop", owner=("ReplicaSet", "web-7d9f8c6b5"), ready=True, restarts=0, finished=None):
+    p["metadata"] = {"name": name, "namespace": ns, "creationTimestamp": "2026-11-30T10:00:00Z",
+                     "ownerReferences": [{"kind": owner[0], "name": owner[1]}] if owner else []}
+    state = {"terminated": {"reason": "Error", "finishedAt": finished}} if finished else {"running": {}}
+    p["status"]["containerStatuses"] = [{"name": "app", "ready": ready, "restartCount": restarts, "state": state}]
+    return p
+
+
+def warning(reason, kind, name, ns="", last=None):
+    last = last or (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"type": "Warning", "reason": reason, "involvedObject": {"kind": kind, "name": name, "namespace": ns},
+            "lastTimestamp": last, "count": 2, "message": f"{reason} happened"}
+
+
+def test_each_node_lists_its_pods_and_the_events_of_both():
+    now = datetime(2026, 12, 1, 10, 30, tzinfo=timezone.utc)
+    pods = [named(pod("a"), "web-1"), named(pod("a"), "web-2", ready=False, restarts=7),
+            named(pod("a", phase="Failed"), "old", finished="2026-11-20T00:00:00Z"),  # left over: listed last, not counted
+            named(pod("a", phase="Pending"), "new"), named(pod("a", phase="Succeeded"), "done"),  # finished: not on it
+            named(pod("b"), "db-0", ns="data", owner=("StatefulSet", "db")), named(pod(None, phase="Pending"), "unplaced")]
+    at = "2026-12-01T10:00:00Z"
+    events = aks.api_warning_events([warning("BackOff", "Pod", "web-2", "shop", last=at), warning("OOMKilling", "Node", "a", last="2026-12-01T10:20:00Z"),
+                                     warning("FailedMount", "Pod", "db-0", "data", last=at), warning("Ghost", "Pod", "gone", "shop", last=at),
+                                     warning("ScalingLimited", "HorizontalPodAutoscaler", "web", "shop", last=at)], 24, now)
+    rows = [{"name": "a", "pods": {"placed": 3}}, {"name": "b", "pods": {"placed": 1}}, {"name": "c", "pods": {"placed": 0}}]
+    a, b, c = aks.attach_node_pods(rows, pods, events, leftover_hours=24, now=now)
+    assert [p["pod"] for p in a["pod_list"]] == ["web-2", "new", "web-1", "old"]  # Workloads' order; left over last
+    assert a["pods"]["not_ready"] == 2 and a["pod_list"][-1]["leftover"]
+    assert [e["Reason"] for e in a["events"]] == ["OOMKilling", "BackOff"]  # newest first; the HPA's and gone pod's aren't a node's
+    assert b["pod_list"][0]["workload"] == "StatefulSet/db" and [e["Reason"] for e in b["events"]] == ["FailedMount"]
+    assert c["pod_list"] == [] and c["events"] == [] and c["pods"]["not_ready"] == 0
 
 
 def test_node_rows():
@@ -51,14 +84,26 @@ def test_nodes_through_the_api_and_the_fallback(monkeypatch):
         def get(self, path, params=None, raw=False):
             return {"gitVersion": "v1.34.4"}
 
-        def items(self, path):
-            return {"/api/v1/nodes": [node("a")], "/api/v1/pods": [pod("a")],
-                    "/apis/metrics.k8s.io/v1beta1/nodes": []}[path]
+        def items(self, path, params=None):
+            return {"/api/v1/nodes": [node("a")], "/api/v1/pods": [named(pod("a"), "web-1")],
+                    "/apis/metrics.k8s.io/v1beta1/nodes": [],
+                    "/apis/metrics.k8s.io/v1beta1/pods": [{"metadata": {"name": "web-1", "namespace": "shop"},
+                                                           "containers": [{"usage": {"cpu": "50m", "memory": "1536Mi"}}]}],
+                    "/api/v1/events": [warning("BackOff", "Pod", "web-1", "shop"), warning("NodeNotReady", "Node", "a")]}[path]
 
     monkeypatch.setattr(kube, "client_for", lambda *a, **k: Kube())
     out = aks.nodes(object(), "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/shop")
     assert out["source"] == "kubernetes" and [n["name"] for n in out["nodes"]] == ["a"]
     assert out["pools"][0]["pool"] == "user" and out["pools"][0]["nodes"] == 1 and out["unreadable"] == []
+    a = out["nodes"][0]
+    assert [p["pod"] for p in a["pod_list"]] == ["web-1"] and a["pod_list"][0]["workload"] == "Deployment/web"
+    assert sorted(e["Reason"] for e in a["events"]) == ["BackOff", "NodeNotReady"]  # its own and its pod's
+    assert out["events_hours"] == 1 and out["events_error"] is None
+    user = out["pool_workloads"]["user"]  # who reserves the pool, and who uses more memory than it reserves
+    assert user["by_cpu"][0] == {"namespace": "shop", "workload": "Deployment/web", "pods": 1, "cpu_request": 500,
+                                 "memory_request": 1024, "cpu": 50, "memory": 1536}
+    assert [r["workload"] for r in user["over_memory"]] == ["Deployment/web"] and user["measured"]
+    assert out["top"]["by_cpu"][0]["workload"] == "Deployment/web" and out["top"]["by_cpu"][0]["pools"] == ["user"]
 
     def unreachable(*a, **k):
         raise kube.KubeUnavailable("The cluster's API server isn't reachable from this machine.")
@@ -119,3 +164,16 @@ def test_a_refused_cluster_is_asked_again(monkeypatch):
     aks._connect(object(), "/c", None)
     aks._connect(object(), "/c", None)
     assert len(tries) == 2  # a 403 answers fast; only a missing network path is remembered
+
+
+def test_pool_profiles_say_when_a_pool_is_stopped():
+    class Client:
+        def query(self, kql):
+            return [{"properties": {"agentPoolProfiles": [
+                {"name": "user", "enableAutoScaling": True, "minCount": 1, "maxCount": 5, "count": 2, "vmSize": "D4", "mode": "User",
+                 "powerState": {"code": "Stopped"}},
+                {"name": "sys", "enableAutoScaling": False, "count": 3, "vmSize": "D2", "mode": "System", "powerState": {"code": "Running"}}]}}]
+
+    pools = aks.pool_profiles(Client(), "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/shop")
+    assert pools["user"]["stopped"] is True and pools["sys"]["stopped"] is False
+    assert pools["user"]["max"] == 5 and pools["sys"]["autoscale"] is False

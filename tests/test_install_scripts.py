@@ -73,3 +73,9 @@ def test_install_sh_accepts_the_signed_release_and_refuses_a_changed_one(tmp_pat
     other = tmp_path / "other"
     sign_release(other)
     assert "isn't signed by the release pipeline" in sh_verify(tmp_path, other, pem).stderr
+
+
+def test_a_chosen_version_never_comes_from_homebrew():
+    """A tap holds only its newest version: AHC_VERSION (an older release or a pre-release) must go through pipx."""
+    script = (ROOT / "install.sh").read_text()
+    assert 'has brew && [ -z "${AHC_VERSION:-}" ]; then' in script

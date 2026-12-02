@@ -193,7 +193,7 @@ function aksOneHtml(clusterId) {
   const run = (state.aksOne || {})[clusterId.toLowerCase()];
   const controls = `<button type="button" data-aks-one>${run && run.result ? "Check again" : "Check pods and detectors"}</button>
     <label class="inline"><input type="checkbox" data-aks-one-detectors ${run && run.detectors ? "checked" : ""}> include Azure's detectors (slower)</label>`;
-  const head = '<h4>Pods and detectors</h4><p class="muted">Asks the cluster for pending, failed or unknown pods, and optionally Azure\'s "Diagnose and solve problems" findings: the same check as Triage\'s AKS card, for this cluster.</p>';
+  const head = '<h4>Azure\'s view of the cluster</h4><p class="muted">Its version, power and provisioning state and Azure\'s pod counts, and optionally Azure\'s "Diagnose and solve problems" findings: the same check as Triage\'s AKS card. The Kubernetes API\'s view is in The cluster now, above.</p>';
   if (!run) return head + controls;
   if (run.running) return head + loading(`${run.running}…`);
   if (run.error) return head + noticeHtml(run.error) + controls;

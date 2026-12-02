@@ -556,3 +556,17 @@ def test_listed_endpoints_carry_a_recent_failed_request_s_method_and_path():
     from healthconsole.core.investigate.appinsights import CODES, OPERATIONS
     assert "path=take_anyif(name, success == false)" in OPERATIONS
     assert "arg_max(timestamp, operation_Id, name)" in CODES and "path=name" in CODES
+
+
+def test_an_exception_leads_with_its_innermost_cause_and_a_readable_stack():
+    import json as _json
+    from healthconsole.core.investigate.appinsights import exception_parts
+    details = [{"type": "Microsoft.Azure.WebJobs.Script.Workers.Rpc.RpcException", "message": "Result: Failure",
+                "parsedStack": [{"method": "Host.Run", "fileName": "/src/Host.cs", "line": 361, "level": 0}]},
+               {"type": "System.TimeoutException", "message": "The operation timed out", "rawStack": "at Worker.Call()"}]
+    parts = exception_parts({"exc_details": _json.dumps(details), "stack": "{\"assembly\": ...}"})
+    assert parts["cause"] == "System.TimeoutException: The operation timed out"
+    assert parts["chain"][0].startswith("Microsoft.Azure.WebJobs") and len(parts["chain"]) == 2
+    assert "  at Host.Run (/src/Host.cs:361)" in parts["stack"] and "at Worker.Call()" in parts["stack"]
+    assert "assembly" not in parts["stack"]  # parsedStack JSON is never shown as is
+    assert exception_parts({"stack": "x" * 9000}) == {"stack": "x" * 8000}  # other spans, and old rows

@@ -158,7 +158,7 @@ def test_my_access_here(monkeypatch):
         "eligible": [{"scope": rg, "scope_id": rg, "scope_name": "app-rg", "scope_type": "resource group", "role": "Contributor",
                       "role_id": CONTRIBUTOR, "member_type": "Group", "end": None, "via": "ops"}],
         "held": [{"scope": rg, "role_id": READER, "end": held_end}], "error": None})
-    monkeypatch.setattr(graph, "my_groups", lambda provider: [{"id": GROUP, "name": "ops"}])
+    monkeypatch.setattr(graph, "my_groups", lambda provider, refresh=False: [{"id": GROUP, "name": "ops"}])
     user_access._built_in.clear()
 
     class Client(FakeClient):
@@ -232,7 +232,7 @@ def test_roles_add_up_and_an_eligible_role_says_what_it_adds():
 
 def test_standing_reads_your_own_roles_through_groups_in_batches(monkeypatch):
     setup(monkeypatch)
-    monkeypatch.setattr(graph, "my_groups", lambda provider: [{"id": GROUP, "name": "ops"}])
+    monkeypatch.setattr(graph, "my_groups", lambda provider, refresh=False: [{"id": GROUP, "name": "ops"}])
     monkeypatch.setattr(user_access, "PRINCIPAL_BATCH", 1)
     client = AccessClient()
     client.identity = type("Identity", (), {"object_id": USER, "tenant_id": "t"})()
@@ -241,3 +241,15 @@ def test_standing_reads_your_own_roles_through_groups_in_batches(monkeypatch):
     assert sum("principalId in" in q for q in client.queries) == 2
     assert {(r["scope"], r["role_id"], r["via"]) for r in rows} >= {
         (f"/subscriptions/{SUB_B}", "custom-1", "ops"), (MG, READER, "ops")}
+
+
+def test_refresh_reads_your_groups_again(monkeypatch):
+    """A role held through a group you just joined must show on the first Refresh, not the second."""
+    setup(monkeypatch)
+    asked = []
+    monkeypatch.setattr(graph, "my_groups", lambda provider, refresh=False: asked.append(refresh) or [])
+    client = AccessClient()
+    client.identity = type("Identity", (), {"object_id": USER, "tenant_id": "t"})()
+    user_access.standing(client, FakeTokens())()
+    user_access.standing(client, FakeTokens(), refresh=True)()
+    assert asked == [False, True]

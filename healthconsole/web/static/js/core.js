@@ -78,11 +78,19 @@ const localTimes = (text) => String(text ?? "").replace(UTC_TIME, (whole, day, t
 
 // Browser storage, for per-viewer conveniences only (a window, a sort, a theme). It can be missing or throw (a private
 // window, blocked site data), so every read has a fallback and a failed write is dropped.
+// Where you were (VIEW_KEYS) is kept in the browser only with page.remember_views; otherwise in this page's memory,
+// forgotten when another resource opens (`forgetViews`), so a jump within one resource still comes back.
+const VIEW_KEYS = new Set(["ahc.aksSub", "ahc.aksKind", "ahc.wlView", "ahc.aksParts", "ahc.costSub", "ahc.secSub", "ahc.invParts"]);
+const viewMemory = new Map();
+const inMemory = (key) => VIEW_KEYS.has(key) && !state.rememberViews;
+function forgetViews() { viewMemory.clear(); }
 const stored = {
   get(key, fallback = null) {
+    if (inMemory(key)) return viewMemory.has(key) ? viewMemory.get(key) : fallback;
     try { const value = localStorage.getItem(key); return value === null ? fallback : value; } catch { return fallback; }
   },
   json(key, fallback) {
+    if (inMemory(key)) return viewMemory.has(key) ? JSON.parse(viewMemory.get(key)) : fallback;
     try { const value = localStorage.getItem(key); return value === null ? fallback : JSON.parse(value); } catch { return fallback; }
   },
   choice(key, allowed, fallback) {  // the saved value only while it's still one of `allowed`
@@ -90,6 +98,11 @@ const stored = {
     return allowed.includes(value) ? value : fallback;
   },
   set(key, value) {  // null removes it; anything but text is saved as JSON
+    if (inMemory(key)) {
+      if (value == null) viewMemory.delete(key);
+      else viewMemory.set(key, typeof value === "string" ? value : JSON.stringify(value));
+      return;
+    }
     try {
       if (value == null) localStorage.removeItem(key);
       else localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));

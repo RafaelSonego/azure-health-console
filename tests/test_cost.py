@@ -140,6 +140,20 @@ def test_a_stale_subscription_is_served_then_only_its_last_days_reread(tmp_path)
     assert store.needs(SUB) == [cost_store.PARTS]
 
 
+def test_figures_kept_from_days_ago_wait_for_their_reread_instead_of_reading_as_zero(tmp_path):
+    today, now = [TODAY], Now()
+    store = cost_store.Store(tmp_path / "costs.json.gz", cost.fetch, cost._body, lambda: today[0], now)
+    fake = FakeClient(posts={"CostManagement/query": azure()}, gets={"budgets": {"value": []}})
+    cost.summary(fake, f"/subscriptions/{SUB}", store, TODAY)
+    store.stop()
+    today[0], now.at = TODAY + timedelta(days=13), now.at + timedelta(days=13)  # Cost not opened for 13 days
+    assert not store.has_recent(SUB) and store.progress([SUB])["read"] == []
+    assert cost.from_store(store, [SUB], today[0])["subscriptions"] == []  # not shown as last 7 days = 0, -100%
+    store.read(fake, SUB, cost_store.RECENT)
+    assert store.has_recent(SUB)
+    assert cost.from_store(store, [SUB], today[0])["subscriptions"][0]["last_7_days"] > 0
+
+
 def test_no_cost_access_is_named_remembered_and_asked_again_after_refresh_access(tmp_path):
     def refused(body):
         raise AccessDenied(f"/subscriptions/{SUB}/providers/Microsoft.CostManagement/query", "RBACAccessDenied")

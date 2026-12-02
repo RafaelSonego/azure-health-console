@@ -20,10 +20,13 @@ function summaryCardKeys() {
   return wanted.filter((k) => SUMMARY_TITLES[k]);
 }
 
+// The button names the view it opens, as the top bar calls it (Problems now opens Triage).
+const viewName = (view, fallback) => (((document.querySelector(`button[data-view="${view}"][role="tab"]`) || {}).firstChild || {}).textContent || "").trim() || fallback;
+
 function summaryCard(key, body) {
   const [title, view] = SUMMARY_TITLES[key];
   return `<div class="card summary-card" data-summary="${key}"><h3>${esc(title)}
-    ${view ? `<button type="button" class="link" data-show-view="${view}">Open ${esc(title)} →</button>` : ""}</h3>${body}</div>`;
+    ${view ? `<button type="button" class="link" data-show-view="${view}">Open ${esc(viewName(view, title))} →</button>` : ""}</h3>${body}</div>`;
 }
 
 // `tone` colours the card's chip in the status line (critical, warning, healthy, or none); `items` feed What changed.

@@ -505,6 +505,8 @@ def _metric_signals(client, node, options, profile, rules):
     for check in checks:
         definition = definitions.get(check.spec.name.lower())
         if not definition:
+            if check.spec.when_present:
+                continue
             signals.append(Signal(check.source, check.spec.name, INFO,
                                   "Metric isn't available on this resource."))
             continue
@@ -526,6 +528,7 @@ def _metric_signals(client, node, options, profile, rules):
         definition = definitions[check.spec.name.lower()]
         signal = _evaluate(check, current.get(key), baseline.get(key), definition["unit"], options)
         signal.label = definition.get("label") or ""
+        signal.aggregation, signal.window_minutes = check.spec.aggregation, options.window_minutes
         signals.append(signal)
     return signals
 

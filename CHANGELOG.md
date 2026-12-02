@@ -4,6 +4,152 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-01
+
+### Added
+
+- **A node shows what runs on it and what Kubernetes said about it.** On the Nodes tab, clicking a node lists its
+  pods (those not ready first, the ready ones folded behind one line), each opening like on Workloads with its
+  events, logs and YAML, and the warning events about the node and the pods on it, newest first. Conditions and the
+  node's own facts follow. The Nodes read now also reads the cluster's warning events, alongside the lists it read
+  already.
+- **The cluster now, at the top of a cluster's Overview:** where to start, ordered by impact. 1 Nodes (not ready,
+  under pressure, cordoned, with warning events), 2 Pods (not ready and on how many nodes, Pending, crash-looping or
+  unable to start), 3 Capacity (pools past the reserve rule or at the autoscaler's maximum, and where HPAs are). Each
+  count opens the tab that explains it, with a way back. It reuses the Nodes tab's read, so opening Nodes after it
+  reads nothing again.
+- **A node's name on Workloads opens that node** on the Nodes tab, its detail open, with a way back: in the pod list,
+  the OOM kill tables (Container Insights and the monitoring tool) and node warning events.
+
+### Changed
+
+- **Nodes puts the nodes to look at first**: its own state, then a pod on it not ready, then warning events about
+  it. Each row counts its pods not ready and its warning events (with their window); the line above counts the pods
+  not ready across nodes. "Only nodes to look at" covers all three.
+- **Pools fold on the Nodes tab** unless one is past the reserve rule; the folded line says how many pools there are.
+- **Signals fold on every Overview when all are fine**, with how many were checked; open when one needs attention.
+- **"Pods and detectors" on a cluster's Overview is now "Azure's view of the cluster"**, saying it is Azure's view
+  (state, Azure's pod counts, detectors on request) and that the Kubernetes API's is in The cluster now.
+
+- **OOM kills and warning events are one list each on Workloads → Pods & events**, with *Seen by* naming the
+  sources (Container Insights, the Kubernetes API, the monitoring tool). The monitoring tool's rows join the list
+  instead of an "Also from" table under it; a kill or event both saw is one row with both badges. Its totals, notes
+  and queries sent stay as one line under the list.
+- **Pools are listed in one place, the Nodes tab.** Workloads → Capacity names them in one line (past the reserve
+  rule, at the autoscaler's maximum, stopped) with a link there; its cluster findings are now *Cluster-wide problems
+  now*. The pool table on Nodes also says when a pool is stopped and when a user pool has autoscaling off.
+- **A cluster has no Scaling tab**: everything it showed for a cluster (node pools, sizes, autoscaler ranges) is under
+  Nodes → Pools. Other resource types keep it.
+
+- **Release candidates can be tried before a release.** A run started by hand on a `release/*` branch publishes the
+  next `X.Y.ZrcN` (PyPI and GitHub, marked pre-release; never Homebrew); merging it to main publishes `X.Y.Z` as
+  before. Nothing installs a candidate unless it's named: `azure-health-console upgrade --to 1.7.0rc1`, or
+  `AHC_VERSION=1.7.0rc1` before the install line. README → Upgrade → *Try a pre-release*.
+
+- **A resource's identities and their roles are on Details, and user-assigned identities count.** The list read only
+  the system-assigned identity, a cluster's kubelet one, and user-assigned identities in the same group, so a
+  resource using a user-assigned identity from elsewhere (a usual setup) showed nothing. Details now lists every
+  identity it signs in as (system-assigned, each user-assigned one attached, the kubelet identity) with the Azure roles
+  each holds, searched across every subscription you can read (`GET /api/explore/identity-roles`). It was on Overview
+  next to *Your access here* (your own roles), easy to mix up; Overview keeps one line, "It signs in as N identities
+  (…) holding M Azure roles · see them in Details ›", or the list when your persona has no Details tab.
+
+- **The console opens on each page's first view, unless you ask it to remember.** It reopened where you'd last been
+  (Workloads on Pods & events, a workload on its last tab, sections as you folded them), which was confusing on the
+  next visit. New setting `page.remember_views` (Settings → General → Page, "Open where I left off"), off by default:
+  each opens on its first view, and a place is kept only while you stay on that resource. Your theme, layout, sorting
+  and time windows are kept either way.
+- **Overview's list is the Activity log.** "Recent events" read as Kubernetes events on a cluster; it's Azure's
+  Activity log (alerts, changes, operations, Resource Health), now named so, with ServiceNow and the monitoring tool
+  in its heading when they're connected.
+- **Workloads moves like Investigate: the lists, then one workload's page, then back.** A workload opened in three
+  places (under its row, under the toolbar from Go to workload, and Pods & events, where **details ›** typed its name
+  into Filter and switched page), panels could sit on a sub-page you weren't on, and the filter stayed set. Now every
+  way in (its name on any list, Go to workload, details ›) opens its page in place of the lists, full width, with
+  its tabs; the pinned toolbar shows the trail (*Workloads › What's wrong now › shop / Deployment web*) and **← back**
+  returns to the same list at the same place, the row marked **✓ followed**. details › opens it on Pods & events
+  without changing the tab you open by default, and is shown only where a page exists (Deployments, StatefulSets,
+  DaemonSets; a CronJob's line keeps its pods and logs). The **Open:** bar is gone, and Filter changes only when you
+  type in it. Pods and logs still open under their row.
+- **Signals read in plain words.** Each row shows Azure's name for the metric ("CPU percentage", not `cpu_percent
+  (Average)`), how it was measured ("average over the last 15 min", "highest over the last 15 min") and whose rule
+  judged it ("the console's rule for this type", "your team's alert rule"); units read as `%`, `ms`, `/s`, and the
+  raw name is on hover. Needs attention uses the same name.
+- **ServiceNow's tables are grouped in Settings** (Incidents; Changes with change tasks and affected CIs, which only add
+  to change requests and are greyed out while it's off; Event Management alerts and events). **The ServiceNow page
+  shows only the tables you read:** a table turned off no longer gets a section with a warning (it was never read);
+  one line at the end names what's off. Triage's ServiceNow cards follow the same choice.
+- **Investigate leads an exception with its cause.** It showed the outer message, often a host's wrapper ("Exception
+  while executing function…", Functions' `RpcException`), and the stack as raw `parsedStack` JSON. Now the summary is
+  the innermost exception (type: message), the chain is listed outer to inner, and the stack reads as `at method
+  (file:line)` per exception.
+- **Capacity lives on the Nodes tab, and says why a pool is flagged.** Workloads → Capacity is gone: its pool line
+  pointed to Nodes and its cluster findings repeated What's wrong now. Under the Nodes tab's pools, each pool over the
+  reserve threshold says why in words ("pods reserve 93% of its CPU (162 of 174 cores), over the 85% rule") and lists
+  the workloads reserving most of it, with what each reserves and uses now, so a workload reserving 160 cores and using
+  7 is next to the flag it causes. Any pool names the workloads using more memory than they reserve (the first evicted
+  or OOM-killed when a node fills), also counted in The cluster now. **Top consumers** moved to Nodes (every
+  namespace) and reads in words: "uses 4% of what it reserves", "uses more than it reserves: 118%", and its share of
+  the cluster on the page instead of on hover. "Past the reserve rule" now reads "over 85% reserved". The Nodes read
+  also reads pod usage from metrics-server (one more list).
+- **A SQL database on the DTU model is watched on DTU %** (highest over the window: warn > 80, crit > 90). Profiles
+  take `when_present: true` for a metric only some tiers have: left out where the resource has none, instead of
+  listed as "Metric isn't available".
+
+### Fixed
+
+- **An open incident or issue is always in Needs attention.** Only critical and warning ones were; a P3 ServiceNow
+  incident went to *Open elsewhere* as "info" while Needs attention said "Nothing needs attention". Now every open
+  item that names the resource is there with its own badge (P3) and priority, state and group, and Overview shows it
+  once (not again in the Activity log or Open elsewhere). An open incident is a problem whatever its priority: P1 and
+  P2 are critical and the rest warning, the same on Overview, the timeline, the ServiceNow tab and Triage, whose card
+  now lists open incidents of every priority (it was P1–P3).
+- **Resolved incidents are left out.** ServiceNow keeps a Resolved incident `active` until it closes, so with the
+  filter `active=true` one still showed as open. Resolved, Closed and Canceled incidents are now left out whatever the
+  filter says, unless **Also list resolved incidents** is ticked (`include_resolved`); the default filter is `active=true`.
+- **Cost no longer shows −100% after days away.** Costs kept from the last time Cost was opened were measured against
+  today's dates, so with 13-day-old figures the last 7 days and this month read 0 and −100%. Kept figures whose last
+  day is older than yesterday now wait for their reread (only the missing days); "as of" shows the date when it isn't
+  today, and long ages read in days.
+- **A cluster's Overview agrees with itself.** The cluster now said Pods critical while Needs attention led with a
+  detector's best-practice note. Now the strip's critical counts (nodes or pods not ready, Pending, crash-looping) are
+  also rows in Needs attention, opening the tab that explains them, and counts read "2 of 412 pods not ready".
+  Azure's diagnostics (detectors, every resource type) left Needs attention for one folded line under it, *Azure's
+  diagnostics found N things* (last 24 h, problems and best practices mixed), with a link to the Diagnostics tab.
+- **Role assignment and PIM operations fold into one line** in Overview's Activity log ("6 role assignment and PIM
+  operations by …"), each still on the Timeline. Marked by Azure's own operation names: `Microsoft.Authorization/role…`
+  and PIM's audit events, which carry a plain-text name (a policy action isn't one).
+- **The Diagnostics and Vulnerabilities tabs were missing on every resource** in the earlier 1.7.0 candidates: a
+  comment added with "no Scaling tab for a cluster" swallowed them from the tab list. They're back (and a test guards it).
+- **Summary's card buttons name the view they open:** "Open Triage →", not "Open Problems now →".
+- **OOM kills lists what What's wrong now counts, with no monitoring tool.** What's wrong now counts OOMKilled pods
+  from the Kubernetes API, but the OOM kills list only had Container Insights and the monitoring tool: with New Relic
+  turned off (and no Container Insights) it said "Container Insights isn't sending" next to a count of OOM-killed pods.
+  It now also lists each container whose last stop Kubernetes recorded as OOMKilled (when, node, limit, probable
+  cause), Seen by Kubernetes API, in the same list as the other sources (a kill two saw is one row), and says the API
+  keeps only each container's last stop.
+- **Access → Refresh reads your groups again.** The roles you have now include those held through your groups, and
+  that list kept its cached copy of your groups, so a role through a group you'd just joined (or a PIM for Groups
+  activation) only showed on the second Refresh. The button now says "Reading again…" while it works, and when the
+  roles were read.
+- **A release candidate sorts below its release.** The version check read `1.7.0rc1` as `1.7.1`, so on a candidate
+  `upgrade` would have said there was nothing newer than the final `1.7.0`, and the account menu would never have
+  shown its dot. Versions now compare as `a < b < rc < release`, and "the newest" is the newest final release on PyPI
+  (never a pre-release or a withdrawn one).
+- **About shows release candidates apart.** *Latest* is the newest final release, the count says "N release(s) and
+  M release candidate(s)", and "you have …" compares a candidate the same way the server does (About had its own
+  comparison, with the same 1.7.0rc1-as-1.7.0 slip).
+- **The install line installs the version you set with `AHC_VERSION` on a Mac with Homebrew too.** It went to
+  Homebrew, whose tap holds only the newest version, and quietly installed that instead.
+- **`upgrade --to` on a Homebrew install says what to do instead of running `brew upgrade`.** A tap holds only its
+  newest release, so `--to 1.7.0rc1` ran `brew upgrade` anyway and Homebrew answered that 1.6.0 was already
+  installed. It now names the pipx line that installs the version next to the Homebrew copy.
+- **The subscription filter matches what you see.** A few characters match subscription names only; the hidden
+  subscription ID matches from 8 characters (a GUID's first block, for a pasted ID), and a row found by its ID shows
+  the ID. Typing `046` no longer lists a subscription whose name doesn't contain it.
+- **The Alerts history scrolls in the Panes layout.** Panes turned off its scroll box like the ones inside a pane, but
+  the Alerts bar sits in the pinned bars above them, so a long history ran off the bottom of the window.
+
 ## [1.6.0] - 2026-11-28
 
 ### Security

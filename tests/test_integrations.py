@@ -532,13 +532,16 @@ def test_collect_matches_incidents_and_windows_changes(monkeypatch):
     assert sn_data.for_resource(data, WEB_ID)["incidents"] == []
 
 
-def test_default_incident_filter_leaves_out_resolved(monkeypatch):
-    sn_data._cache.clear()
+def test_resolved_incidents_are_left_out_whatever_the_filter_unless_asked(monkeypatch):
     seen = {}
     monkeypatch.setattr(servicenow.ServiceNowClient, "_read",
-                        lambda self, name, query="", fields=(), limit=100, offset=0: (seen.setdefault(name, query) and [], 0))
+                        lambda self, name, query="", fields=(), limit=100, offset=0: (seen.__setitem__(name, query), [], 0)[1:])
+    sn_data._cache.clear()
     sn_data.collect(sn_cfg(), RESOURCES)
-    assert seen["incident"] == "active=true^state!=6^ORDERBYpriority^ORDERBYDESCsys_updated_on"
+    assert seen["incident"] == "active=true^stateNOT IN6,7,8^ORDERBYpriority^ORDERBYDESCsys_updated_on"
+    sn_data._cache.clear()
+    sn_data.collect(sn_cfg(include_resolved=True), RESOURCES)
+    assert seen["incident"] == "active=true^ORDERBYpriority^ORDERBYDESCsys_updated_on"
 
 
 def test_unselected_tables_say_so(monkeypatch):
@@ -1305,3 +1308,11 @@ def test_a_name_glued_to_more_text_by_an_underscore_still_matches():
     text = "Operation 5xx errors | shop-prod-cc-rg_prod query result is > 4.0 for 10 minutes on - Operation 5xx errors -"
     assert [(m["name"], m["confidence"]) for m in sn_data.match([text], [], index, by_id)] == [("shop-prod-cc-rg", "name")]
     assert [m["name"] for m in sn_data.match(["api_v2 is down"], [], index, by_id)] == ["api_v2"]  # whole word still counts
+
+
+def test_settings_group_every_servicenow_table_once(tmp_path, keychain):
+    web, _ = tenant_app(tmp_path)
+    groups = web.get("/api/integrations").get_json()["servicenow_table_groups"]
+    listed = [t for _, tables in groups for t in tables]
+    assert sorted(listed) == sorted(config.SERVICENOW_TABLES) and len(listed) == len(set(listed))
+    assert dict(groups)["Changes"][0] == "change_request"  # the rest of the group only add to it

@@ -401,6 +401,10 @@ body.signed-out .topbar .search, body.signed-out .topbar label, body.signed-out 
 .int-hint { font-weight: 400; color: var(--muted); font-size: 11px; }
 .int-hint.ok { color: var(--healthy); }
 .int-form fieldset { border: 1px solid var(--border); border-radius: 6px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+.sn-table-group { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
+.sn-table-group + .sn-table-group { border-top: 1px solid var(--border); padding-top: 8px; }
+.sn-table-group .sn-adds { padding-left: 20px; }
+.sn-table-group .sn-adds:has(input:disabled) { opacity: .55; }
 .inline-check { display: flex !important; flex-direction: row !important; gap: 6px; align-items: center; font-weight: 400 !important; }
 .int-advanced { margin: 6px 0; }
 .int-advanced > summary { cursor: pointer; font-size: 12px; font-weight: 600; }
@@ -452,7 +456,6 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .top-by { margin: 0 0 6px; font-size: 13px; }
 .top-by .on { font-weight: 600; background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .aks-subtabs .tab-badge { margin-left: 6px; }
-.open-panel { font-size: 13px; margin-top: 4px; padding: 4px 8px; border-left: 3px solid var(--accent); background: var(--panel); border-radius: 0 6px 6px 0; }
 .panel-from { font-size: 12px; }
 .mon-logs-panel .table-tools { margin: 0 0 6px; }
 .entity-source { white-space: nowrap; margin: 1px 0; }
@@ -694,6 +697,16 @@ tr.cve-hit td { background: color-mix(in srgb, var(--critical) 8%, transparent);
 .gs-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-top: 12px; }
 .gs-cards .card { min-width: 0; overflow-wrap: anywhere; }
 .aks-one { padding: 10px 12px; margin-bottom: 12px; }
+.aks-glance { padding: 10px 12px; margin-bottom: 12px; }
+.aks-glance h4 { margin: 0 0 6px; }
+.glance-row { display: grid; grid-template-columns: 1.6em auto 6.5em 1fr; gap: 4px 10px; align-items: baseline;
+  padding: 6px 0; border-top: 1px solid var(--border); }
+.glance-num { color: var(--muted); font-weight: 650; }
+.glance-n { font-weight: 650; }
+.glance-note { margin: 6px 0 0; font-size: 12px; }
+.mon-status p { margin: 4px 0; }
+.ov-signals > summary { cursor: pointer; margin: 14px 0 6px; }
+.ov-signals > summary h4 { display: inline; margin: 0 6px 0 0; }
 .aks-one h4 { margin: 0 0 4px; }
 .aks-one-problems { margin: 4px 0 8px 18px; padding: 0; }
 .ov-row .pill { flex-shrink: 0; white-space: nowrap; }
@@ -886,11 +899,11 @@ details.aks-part.empty > summary, details.aks-part.empty > summary strong { colo
 .inv-span { font-size: 13px; font-weight: normal; }
 /* Where you are: one crumb per open step, each jumps back to it; the step you're on is bold */
 .inv-trail { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 13px; }
-.inv-trail button { border: 0; background: none; color: var(--accent); padding: 1px 4px; cursor: pointer; font: inherit;
+.trail button { border: 0; background: none; color: var(--accent); padding: 1px 4px; cursor: pointer; font: inherit;
   max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inv-trail button:hover { text-decoration: underline; }
-.inv-trail button[aria-current] { color: var(--text); font-weight: 600; }
-.inv-trail .sep { color: var(--muted); }
+.trail button:hover { text-decoration: underline; }
+.trail button[aria-current] { color: var(--text); font-weight: 600; }
+.trail .sep { color: var(--muted); }
 .inv-step { scroll-margin-top: 96px; }  /* lands below the sticky Look back bar and its trail */
 .inv-step > h3 .inv-what.muted { color: var(--text); }
 /* Step 2 folds to its heading once you go deeper; the row you came from stays marked */
@@ -898,9 +911,14 @@ details.aks-part.empty > summary, details.aks-part.empty > summary strong { colo
 .inv-apps-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 8px; }
 .inv-apps-tools input { min-width: 32ch; }
 #inv-apps.collapsed .inv-apps-tools { display: none; }
-.inv-seen { color: var(--muted); font-size: 12px; margin-right: 6px; white-space: nowrap; }
+.seen-mark { color: var(--muted); font-size: 12px; margin-right: 6px; white-space: nowrap; }
 .inv-picked { font-size: 13px; font-weight: normal; }
-tr.inv-came-from > td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+tr.came-from > td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+/* Workloads: one workload's page in place of the lists; the pinned toolbar then shows only where you are. */
+.tab-tools.on-page :is(.list-tools, .showing, .jump-bar) { display: none; }
+.wl-trail { margin: 2px 0; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
+.wl-page-back { margin: 4px 0; }
+.wl-page-head { margin: 4px 0 10px; font-size: 16px; }
 
 /* a logs panel under the row it belongs to, and the log lines in it */
 .logs-panel-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
@@ -1267,7 +1285,6 @@ table[data-list] tbody tr:hover > td, .data-table tbody tr:hover > td { backgrou
 .go-list button { text-align: left; border: 0; background: none; padding: 4px 8px; border-radius: 4px; color: var(--text); font: inherit; cursor: pointer; }
 .go-list button.on, .go-list button:hover { background: var(--fold-hover); }
 .go-list > .muted { padding: 4px 8px; }
-#aks-go-out:empty { display: none; }
 
 /* Workloads' "What's wrong now": one row per workload, a line per signal, the sources that saw it */
 .verdict { margin: 0 0 2px; line-height: 1.6; }
@@ -1301,7 +1318,6 @@ pre.diff .d-ctx { display: block; }
 pre.diff span { white-space: pre; }
 pre.yaml { max-height: 60vh; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
   padding: 8px 10px; font-size: 12px; line-height: 1.45; white-space: pre; }
-#aks-go-out > .logs-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; margin: 0 0 8px; }
 
 .k-kinds { margin: 6px 0 10px; flex-wrap: wrap; }
 
@@ -1319,7 +1335,8 @@ pre.yaml { max-height: 60vh; overflow: auto; background: var(--panel); border: 1
   body.layout-panes #view-browse .pane-head { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 0; z-index: 20;
     background: var(--surface); margin: 0 -16px; padding: 10px 16px 8px; border-bottom: 1px solid var(--border); }
   body.layout-panes .graph.as-table { max-height: none; height: auto; overflow: visible; resize: none; }
-  body.layout-panes :is(.table-box, .card ul, .alert-list, .star-list, .q-list) { max-height: none; overflow: visible; }
+  body.layout-panes :is(.table-box, .card ul, .star-list, .q-list) { max-height: none; overflow: visible; }
+  /* .alert-list keeps its own scroll: the Alerts bar sits in the pinned top bars, outside every pane */
   body.layout-panes :is(.section-body, .md, #network-body, #inv-apps-out, .table-scroll, #audit-body, #audit-notes, #needs-body) {
     overflow-x: visible; }  /* a scroll box would hold the sticky headers below at --head-h inside itself */
   body.layout-panes .view table thead th { position: sticky; top: var(--head-h, 0px); z-index: 3; background: var(--section-head);
@@ -1382,3 +1399,5 @@ details.inv-part > summary .inv-part-n.worse { color: var(--critical, #cf222e); 
 .wl-memory-chart { position: relative; height: 280px; margin: 8px 0 12px; }
 /* a row's panel (logs, a workload, a pod) opens inside its table: that table's header must not sit over it */
 table:has(> tbody > tr.logs-row) > thead th { position: static !important; }
+.pool-why { border-left: 3px solid var(--border); padding: 4px 0 4px 12px; margin: 10px 0; }
+.pool-why p { margin: 4px 0; }

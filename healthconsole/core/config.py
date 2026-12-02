@@ -53,6 +53,7 @@ DEFAULTS = {
     "personas": {},
     "persona": "",
     "updates": {"check": True},
+    "page": {"remember_views": False},
     # Access audit: actions and data actions that don't count (config.example.yaml says why each).
     "audit": {"keep_days": 7, "ignore_actions": [
         "Microsoft.Support/*", "*/*download*/action", "Microsoft.Insights/alertRules/*", "Microsoft.Resources/deployments/*",
@@ -67,7 +68,7 @@ DEFAULTS = {
 # One ServiceNow connection's settings; `servicenow` is a list of these, each with a unique name.
 SERVICENOW_DEFAULTS = {"name": "ServiceNow", "enabled": False, "instance": "", "auth": "basic", "username": "",
                        "client_id": "", "tables": ["incident", "change_request", "task_ci", "change_task", "em_alert", "em_event"],
-                       "incident_filter": "active=true^state!=6",
+                       "incident_filter": "active=true", "include_resolved": False,
                        "match_fields": ["short_description", "description", "cmdb_ci.name"], "max_records": 500,
                        "change_history_days": 30, "change_ahead_days": 14, "change_max_records": 5000,
                        "incident_max_records": 2000,
@@ -77,6 +78,9 @@ SERVICENOW_DEFAULTS = {"name": "ServiceNow", "enabled": False, "instance": "", "
 SERVICENOW_TABLES = {"incident": "Incidents", "change_request": "Change requests",
                      "task_ci": "Change requests' affected CIs", "change_task": "Change tasks",
                      "em_alert": "Event Management alerts", "em_event": "Event Management events"}
+# How Settings groups them; in each group after the first table, the rest only add to it.
+SERVICENOW_TABLE_GROUPS = [["Incidents", ["incident"]], ["Changes", ["change_request", "change_task", "task_ci"]],
+                           ["Event Management", ["em_alert", "em_event"]]]
 SERVICENOW_AUTH = ("basic", "oauth_browser", "oauth_client")
 MONITOR_TYPES = ("newrelic", "datadog", "grafana")
 # Each monitoring tool's settings (secrets live in the OS keychain, never here).
@@ -237,6 +241,10 @@ SCHEMA = [
     ("summary", "compare_hours", "int",
      "Summary's What changed compares with the summary from at least this many hours ago (24 = since yesterday)."),
     ("summary", "keep_days", "int", "Summary: how many days of summaries are kept on this machine for What changed."),
+    ("page", "remember_views", "bool",
+     "Open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security "
+     "pages, kept in this browser. Off: each opens on its first view (What's wrong now, Overview, problems open), and a "
+     "place is kept only while you stay on that resource. Your theme, layout, sorting and time windows are kept either way."),
     ("updates", "check", "bool",
      "Ask PyPI, once every 6 hours while the page is open, whether a newer version is out, and say so in the account "
      "menu. Nothing about you is sent; off for machines that can't reach PyPI or teams that pin a version."),
@@ -392,7 +400,7 @@ def _check_integrations(integrations, where):
     for index, sn in enumerate(integrations["servicenow"]):
         label = f"integrations.servicenow[{index}]"
         for key, kind in (("name", str), ("enabled", bool), ("instance", str), ("username", str), ("client_id", str),
-                          ("incident_filter", str), ("max_records", int), ("change_history_days", int),
+                          ("incident_filter", str), ("include_resolved", bool), ("max_records", int), ("change_history_days", int),
                           ("change_ahead_days", int), ("change_max_records", int), ("incident_max_records", int)):
             if not isinstance(sn.get(key), kind) or (kind is int and isinstance(sn.get(key), bool)):
                 raise ConfigError(f"{where}: {label}.{key} has the wrong type (got {sn.get(key)!r}).")

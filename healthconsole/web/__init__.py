@@ -33,7 +33,8 @@ from ..core.cache import TtlCache
 from ..core.arm import AccessDenied, ArmClient, ArmError, Throttled, WriteBlocked, rg_clause
 from ..core.credentials import AzureCliTokenProvider, CredentialError
 from ..core.discovery import DiscoveryOptions
-from ..core.explore import (activity, advice, aks, appinsights, dependencies, details, detectors, help_guides, kube, metrics,
+from ..core.explore import (activity, advice, aks, appinsights, dependencies, details, detectors, help_guides, identity_roles, kube,
+                            metrics,
                             kube_yaml, pod_detail, scaling, workload_detail, workload_memory, workload_names, workload_problems,
                             workload_export, workload_yaml, workloads_export)
 from ..core.health import HealthOptions
@@ -261,6 +262,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             graph=settings["graph"],
             triage_refresh_minutes=settings["triage"]["auto_refresh_minutes"],
             summary=settings["summary"],
+            page=settings["page"],
             config_path=str(config_file),
             watchlist_path=str(live["watchlist"].path),
             version=__version__,
@@ -603,8 +605,9 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
     def my_roles():
         """Your PIM roles, with the roles you already hold so they aren't offered as eligible; `refresh=1` rereads."""
         session = client()
-        return pim.roles(session, refresh=request.args.get("refresh") == "1",
-                         standing=user_access.standing(session, getattr(session, "token_provider", None)))
+        refresh = request.args.get("refresh") == "1"
+        return pim.roles(session, refresh=refresh,
+                         standing=user_access.standing(session, getattr(session, "token_provider", None), refresh=refresh))
 
     @blueprint.get("/api/pim/hints")
     def pim_hints():
@@ -1187,6 +1190,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
                 "legacy": ({"servicenow": [c["instance"] or c["name"] for c in legacy["servicenow"]],
                             "monitors": [m["name"] for m in legacy["monitors"]]} if legacy and key is None else None),
                 "servicenow_settings": integ["servicenow"], "servicenow_tables": config.SERVICENOW_TABLES,
+                "servicenow_table_groups": config.SERVICENOW_TABLE_GROUPS,
                 "monitor_settings": [{k: v for k, v in m.items() if k != "tenant"} for m in integ["monitors"]],
                 "monitor_types": [t for t in config.MONITOR_TYPES if t in integrations.SUPPORTED_MONITORS], "monitor_capabilities": monitors.capabilities()}
 
@@ -1340,7 +1344,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             data = sn_data.collect(cfg, resources, refresh)
         except sn.ServiceNowError as error:
             return jsonify(integrations.failed(error))
-        return jsonify(available=True, name=cfg["name"], **data)
+        return jsonify(available=True, name=cfg["name"], tables=cfg["tables"], **data)
 
     @blueprint.get("/api/servicenow/resource")
     def servicenow_resource():
@@ -2160,6 +2164,8 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             if args.get("service"):
                 return jsonify({"problems": help_guides.problems(arm_client, args["service"])})
             return jsonify({"services": help_guides.services(arm_client, resource_id)})
+        if view == "identity-roles":
+            return jsonify(identity_roles.identity_roles(arm_client, resource_id))
         if view == "details":
             return jsonify(details.details(arm_client, resource_id, settings["health"]["expiry_warning_days"],
                                            settings["health"]["expiry_critical_days"]))

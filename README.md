@@ -132,6 +132,16 @@ so a key swapped on GitHub later wouldn't pass. The install line does the same w
 Versions before 1.3.0 don't have `upgrade`: run the install line once. Don't use `pipx upgrade`: it doesn't check
 the files.
 
+**Try a pre-release.** Before a version is released, release candidates (`1.7.0rc1`, `1.7.0rc2`…) are published for
+testing. Nothing installs them unless you name one: the install line, `upgrade` and the account menu's dot only ever
+offer final releases, and Homebrew never gets them. To try one, with its files checked like any release:
+`azure-health-console upgrade --to 1.7.0rc1` (a pipx install; a Homebrew one can't, since the tap holds only the
+newest release, and says so), or set `AHC_VERSION=1.7.0rc1` before the install line (it then uses pipx, even on a Mac
+with Homebrew). To keep your release next to it (the way to go with Homebrew), install the candidate under
+another name, `pipx install --suffix=-rc "azure-health-console==1.7.0rc1"`, and run it on another port,
+`azure-health-console-rc serve --port 8766` (pip checks no signature this way). When the final release is out,
+`upgrade` offers it to a candidate as to any older version.
+
 ### Install by hand
 
 What the line does, step by step: for a machine that won't run a downloaded script, or to see each check yourself.
@@ -146,7 +156,7 @@ brew install rafaelsonego/tools/azure-health-console
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=1.6.0   # the version to install: the newest is at the top of the Releases page
+V=1.7.0   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -160,7 +170,7 @@ pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "1.6.0"   # the version to install: the newest is at the top of the Releases page
+$V = "1.7.0"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }
@@ -480,7 +490,7 @@ refresh costs what pressing Refresh does.
 | Subnets running low | 80% (yellow) or 90% (red) of usable IPs in use; details under Sweeps → Network |
 | Public network access | resources open to all networks, as information (it never turns Triage red); the full list, with what's restricted and who created or changed each, under Security → Exposure & configuration |
 | App Insights: failure spikes | components whose last hour has clearly more failed requests or exceptions than the same hour a week ago; red at 20%+ failed |
-| ServiceNow, New Relic | P1–P3 incidents, changes (recent, in progress and scheduled), and what the tool is alerting on, when connected |
+| ServiceNow, New Relic | open incidents (P1–P2 critical, the rest warning), changes (recent, in progress and scheduled), and what the tool is alerting on, when connected |
 
 A resource a card lists that changed lately (`triage.changes_hours`, people and pipelines, not Azure itself) says so
 under it: **↻ Changed 2× (Update) in the last 1 h, latest by …**. There's no list of every change: those are on
@@ -792,8 +802,10 @@ resource in the group; `graph.max_nodes` limits only what's added from outside i
 by role (Ingress, Compute, Hosting, Data & messaging, Identity & secrets, Observability, Network), each box near what
 it links to. Dashed amber arrows are role assignments: an identity, or the resource that signs in as it, to a
 resource it holds a role on (an AKS kubelet identity's AcrPull on its registry), read in one Resource Graph query;
-roles on a whole group or subscription are listed in the box's hover text and the resource's Overview (**Roles it
-holds**), not drawn. Plumbing is left out unless it joins two other resources (network
+roles on a whole group or subscription are listed in the box's hover text, not drawn. A resource's Details tab lists
+**every identity it signs in as** (system-assigned, each user-assigned one attached to it wherever it lives, an AKS
+cluster's kubelet identity) and the Azure roles each holds, in every subscription you can read; Overview counts them
+in one line. Plumbing is left out unless it joins two other resources (network
 interfaces, private endpoints, Event Grid system topics, API connections, autoscale settings, registry replications;
 links to the Network band don't count): a private endpoint shows as 🔒 on what it serves, and what runs inside a
 resource as +N on it (an AKS cluster's node pools and load balancer). Anything critical or warning is always drawn, a
@@ -849,14 +861,27 @@ jumps away: Triage cards, Secrets, Readiness, Summary, Watchlist and the alert h
 
 Its tabs, in order (a red count means something is open there):
 
-- **Overview:** **Needs attention** lists only what's critical or warning, each saying what it is: for a fired
+- **Overview:** on a cluster it opens with **The cluster now**, where to start, ordered by impact: *1 Nodes* (not
+  ready, under pressure, cordoned, with warning events), *2 Pods* (not ready and on how many nodes, Pending,
+  crash-looping or unable to start), *3 Capacity* (pools over the reserve threshold or at the autoscaler's maximum,
+  workloads using more memory than they reserve, and where HPAs are). Counts only, each opening the tab that explains it with a way back; it shares the Nodes tab's read
+  from the Kubernetes API. Then, on every resource,
+  **Needs attention** lists only what's critical or warning, each saying what it is: for a fired
   alert, its severity, how often it fired and when, what fired in words ("Average CapacityUnits was 92.3, alert when
   > 80 (over 5 min)"), and links to the alert, its rule and (log alerts) the query results in the portal, plus
   **Is this alert right?** (see [below](#is-this-alert-right)). What ServiceNow or a monitoring tool has open on the
-  resource is listed here too, so the page never says "nothing needs attention" while another tool is alerting on it
-  (it then says *Azure's own signals: nothing needs attention*). Under it,
-  **Recent events** from the last 24 hours with their day and time, leaving out the alerts already listed. Then
-  *Your access here*, what's open in ServiceNow and monitoring tools, and every signal. If you can't read it, the
+  resource is listed here too, whatever its priority (P1–P2 critical, the rest warning), so the page never says
+  "nothing needs attention" while another tool has something open; on a cluster, so are The cluster now's critical
+  counts (nodes or pods not ready, Pending, crash-looping), each "N of total" (it then says *Azure's own signals: none
+  past its threshold*). Azure's diagnostics (detectors) aren't in it: they look back 24 hours and mix problems with best
+  practices, so they're one folded line under it, *Azure's diagnostics found N things*. Under it,
+  its **Activity log** (Azure's alerts, changes, operations and Resource Health history; with ServiceNow and a monitoring
+  tool's items when they're connected, as its heading says) from the last 24 hours with their day and time (role
+  assignment and PIM operations fold into one line, each one on the Timeline), leaving out
+  the alerts already listed. A cluster's Kubernetes events are on Workloads → *Pods & events*. Then
+  *Your access here*, what's open in ServiceNow and monitoring tools, and every signal (folded when all are fine,
+  with how many were checked). On a cluster, *Azure's view of the cluster* checks power and provisioning state and,
+  on request, Azure's detectors. If you can't read it, the
   roles you could activate through PIM are listed with a link.
 - **Timeline:** what happened in the last 6 h, 24 h, 3, 7, 14 or 30 days, newest first (changes stop at 14 days,
   which is all Azure keeps, and the page says so): alerts fired and resolved, changes,
@@ -870,10 +895,19 @@ Its tabs, in order (a red count means something is open there):
 - **System namespaces** (Kubernetes' own, and those where every workload carries a label AKS or its add-on manager
   sets) are left out of *All namespaces*. Picking one in the namespace picker shows it, and *All namespaces, including
   system* shows everything; either reads the cluster again with them in.
-- **Nodes** (AKS): every node with its pool (*System pool* marked; Capacity's pool table too), VM size and zone, Ready or NotReady (with the reason), memory, disk or
+- **Nodes** (AKS): every node with its pool (*System pool* marked), VM size and zone, Ready or NotReady (with the reason), memory, disk or
   PID pressure, cordoned and taints, CPU and memory reserved (the pods' requests) and used now against what it holds, what's still free to reserve, pods placed, kubelet version,
-  node image and its age, and the pools in total; click a node for its conditions, OS, kernel and runtime. Worst
-  first, with a filter and "only nodes with something to look at". Without the Kubernetes API (a private cluster off
+  node image and its age, and the pools in total (folded unless one is over the reserve threshold,
+  `aks.pool_requests_percent`, or holds a workload using more memory than it reserves). Under the pools, each flagged
+  pool says why in words ("pods reserve 93% of its CPU, over the 85% rule") with the workloads reserving most of it,
+  what each reserves and uses now; any pool names the workloads using more memory than they reserve (the first evicted
+  or OOM-killed when a node fills). **Top consumers** (folded) lists the workloads using the most CPU or memory now,
+  every namespace, each against what it reserves and its share of the cluster. Click a node for what
+  runs on it: its pods, those not ready listed and the ready ones folded, each opening like on Workloads (events,
+  logs, YAML); the warning events about the node and its pods, newest first; then its conditions, OS, kernel and
+  runtime. A node to look at (its own state, a pod on it not ready, or warning events) comes first, with counts on its
+  row; a filter and "only nodes to look at". A node's name on Workloads (pods, OOM kills, node events) opens it here,
+  with a way back. Without the Kubernetes API (a private cluster off
   VPN, a missing role), it falls back to Container Insights' node inventory (readiness, pool, versions) and says so.
 - **Workloads** (AKS): pods by phase, Container Insights, and checks through the Kubernetes API, with pod logs on
   request. **Happening now** (HPAs at max, replicas not ready, pending pods, OOMKilled, nodes NotReady) and
@@ -882,17 +916,19 @@ Its tabs, in order (a red count means something is open there):
   in this browser; empty ones are one grey line). A toolbar that stays at the top holds one filter over every
   section, a **namespace** picker (namespaces with problems first, with their counts; kept while you stay on the cluster, so
   opening it again starts on *All namespaces*), **Go to
-  workload** (type part of a name; its details open under the toolbar), **Look back** (1 hour to 30 days, for restarts, OOMKilled and warning events; the workspace keeps 30 days
+  workload** (type part of a name; its page opens), **Look back** (1 hour to 30 days, for restarts, OOMKilled and warning events; the workspace keeps 30 days
   by default) and **Expand all / Collapse all**, with a *Showing:* line (and Reset) and a
   jump bar to each section with its count. **logs** opens under the row you clicked, one at a time (✕, Esc), JSON
-  lines as time · level · message, with a filter, errors-and-warnings only, wrap and copy. **OOMKilled** lists each kill with its pod, node and time, and whether the container hit its own memory
+  lines as time · level · message, with a filter, errors-and-warnings only, wrap and copy. **OOMKilled** lists each kill (Container Insights over the look-back; the Kubernetes API's record of each container's
+  last stop, so without either a tool or Container Insights the kills What's wrong now counts are still listed) with its pod, node and time, and whether the container hit its own memory
   limit or the node ran out (the kernel's message on the node, else memory just before), with the killed instance's
-  logs around the kill. With a monitoring tool picked in the Scope bar (New Relic's Kubernetes integration), **OOM
-  kills from** that tool lists the same for clusters without Container Insights, matched by the cluster's name: every
-  kill in the look-back is counted (in the section's header and in What's wrong now), the newest 200 are listed and
-  the newest 25 get memory readings. **Warning events** (BackOff, FailedMount, a node's OOMKilling…) come from
-  Container Insights over the look-back; without it, from the cluster itself (what Kubernetes still keeps, about an
-  hour), and from the monitoring tool over the look-back. A read that reaches a tool's own limit says so. The
+  logs around the kill. With a monitoring tool picked in the Scope bar (New Relic's Kubernetes integration), its
+  kills join **the same list**, matched by the cluster's name, and *Seen by* says which source saw each one (a kill
+  both saw is one row with both): every kill in the look-back is counted (in the section's header and in What's wrong
+  now), the tool's newest 200 are listed and its newest 25 get memory readings. **Warning events** (BackOff,
+  FailedMount, a node's OOMKilling…) come from Container Insights over the look-back; without it, from the cluster
+  itself (what Kubernetes still keeps, about an hour); the monitoring tool's join the same list, with *Seen by*.
+  Pools and Top consumers are on the Nodes tab (Workloads has no Capacity page). A read that reaches a tool's own limit says so. The
   sub-tabs' counts and the kind buttons' counts follow the namespace and the filter.
   **A workload's details** open in tabs (the one last picked opens next time): *Overview* (state, checks, HPA,
   containers), *Pods & events*, *Memory & history* (read when opened), *YAML & changes* and *Dependencies*. *YAML &
@@ -913,8 +949,11 @@ Its tabs, in order (a red count means something is open there):
   **Dependencies of a workload** (namespace and Deployment, StatefulSet or DaemonSet, picked from the cluster's own, or for one namespace from Container Insights or the monitoring tool; also Investigate → pod): the
   Azure resources it uses, from the host names in its env and ConfigMaps (scanned on your machine, values never
   shown, Secrets never read) and from what its workload identity holds roles on, Cosmos DB data roles included.
-  Without the Kubernetes API it shows the identity part alone and says so. **Workload details**: click a workload on any line that names one (HPAs, Happening
-  now, Configuration risks, Pods not running; or pick it and press **Details**) and it opens under that line, read
+  Without the Kubernetes API it shows the identity part alone and says so. **A workload's page**: click a workload on any line that names one (What's wrong now, All workloads, Pods not
+  running…), pick it in **Go to workload**, or press **details ›** on a line of What's wrong now (it opens on *Pods &
+  events*). The page takes the lists' place, full width; the pinned toolbar then shows only where you are
+  (*Workloads › What's wrong now › namespace / Deployment name*), and **← back** returns to the same list at the same
+  place, the row marked **✓ followed** (as in Investigate). Pods and logs still open under their row. It's read
   then: rollout and images; the checks for it; its **HPA** with each metric now against its target and how many pods
   that metric alone asks for (so *held at its maximum by memory* is shown, not guessed), how long it has been at its
   maximum (from Kubernetes' own `ScalingLimited` condition, so no history tool is needed), its conditions and behaviour;
@@ -951,7 +990,9 @@ Its tabs, in order (a red count means something is open there):
 - **ServiceNow** and one tab per **monitoring tool:** the records and entities that name this resource.
 - **Details:** type-specific facts, e.g. Key Vault expiry (names only), SQL usage and replication, Redis patch
   schedule, Service Bus dead letters, private endpoint state.
-- **Scaling:** autoscale and AKS node pools against their maximum. An Application Gateway v2 shows its own range
+- **Scaling:** autoscale settings and App Service plans against their maximum (an AKS cluster has no Scaling tab:
+  its node pools' sizes, autoscaler ranges, stopped pools and user pools with autoscaling off are under Nodes →
+  Pools). An Application Gateway v2 shows its own range
   (`autoscaleConfiguration`; it uses no autoscale setting) or its fixed instance count, and the instances now and at
   most in the last hour, estimated from capacity units (Azure reports no instance count; one instance is about 10).
 - **Diagnostics:** Azure's "Diagnose and solve problems" checks over the last 24 hours, with the same details as
@@ -1257,7 +1298,8 @@ connection pickers and the Triage cards. If two tenants use the same instance, a
   The account sees only what ServiceNow's read rules allow it: when it can't read a table's records, the tab says so;
 - the tables to read (`incident`, `change_request`, `task_ci` (a change's affected CIs), `change_task`, `em_alert`,
   `em_event`; one the instance doesn't have, or you can't read, is reported and skipped), the **incident filter**
-  (default `active=true^state!=6`), the fields where Azure names are looked for, how many **days back and ahead**
+  (default `active=true`; Resolved, Closed and Canceled incidents are left out whatever it says unless **Also list
+  resolved incidents** is ticked, `include_resolved`), the fields where Azure names are looked for, how many **days back and ahead**
   changes are listed (30 and 14), **how many at most** (incidents 2,000, highest priority first; changes 5,000 each for
   open and closed; read a page at a time, and the tab says when a cap is reached or ServiceNow hid some), and a change's extra fields to look in (`justification`, `implementation_plan`,
   `backout_plan`, `test_plan`, `business_service`).
@@ -1425,6 +1467,7 @@ All settings are optional; most are also editable in **Settings**. The annotated
 | `triage.capacity_near_max_percent` | `80` | Triage lists autoscale at this share of its maximum or more (at the maximum is red) |
 | `triage.resolved_hours` | `24` | resolved Service Health issues stay listed this long |
 | `triage.azure_status_feed` | `true` | the service status card reads the public Azure status feed (`azure.status.microsoft`, no token, nothing about you sent) |
+| `page.remember_views` | `false` | open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security pages, kept in this browser. Off: each opens on its first view, and a place is kept only while you stay on that resource (a jump such as Nodes → back to Workloads still works). Theme, layout, sorting and time windows are kept either way |
 | `updates.check` | `true` | an installed copy (pip, pipx, brew) asks PyPI every 6 hours whether a newer version is out: a dot on the account button, a menu line, and About gives the upgrade command for how it was installed. Never from a checkout; nothing about you sent |
 | `graph.auto` | `false` | draw dependencies on every click |
 | `graph.refresh_minutes` | `5` | a graph on screen (a resource's dependencies, a group's Graph) checks again by itself this often, redrawing only the graph; 0, 2, 5, 10, 15 or 30 (0 is off) |
@@ -1496,7 +1539,11 @@ type: microsoft.cache/redis
 metrics:
   - {name: serverLoad, aggregation: Maximum, operator: GreaterThan, warn: 80, crit: 90}
   - {name: cacheLatency, aggregation: Average}   # no thresholds: shown, not judged
+  - {name: usedmemorypercentage, aggregation: Maximum, warn: 85, crit: 95, when_present: true}   # skipped where absent
 ```
+
+A metric only some tiers have (a SQL database's DTU % exists on the DTU model, not vCore) takes `when_present: true`:
+where the resource has no such metric it's left out, instead of listed as "Metric isn't available".
 
 ---
 

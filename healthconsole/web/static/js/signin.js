@@ -364,8 +364,10 @@ function asOfHtml(readAt = null) {
   const now = new Date();
   const at = readAt ? new Date(readAt) : now;
   const minutes = Math.round((now - at) / 60000);
-  const age = minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`;
-  return `<span class="as-of" title="${esc(at.toLocaleString())}">as of ${esc(at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}${
+  const age = minutes >= 2880 ? `${Math.round(minutes / 1440)} days` : minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`;
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = at.toDateString() === now.toDateString() ? "" : `${at.toLocaleDateString([], { month: "short", day: "numeric" })} `;
+  return `<span class="as-of" title="${esc(at.toLocaleString())}">as of ${esc(day + time)}${
     minutes >= 2 ? ` · kept ${esc(age)} to spare Azure's limits (Refresh reads again)` : ""}</span>`;
 }
 

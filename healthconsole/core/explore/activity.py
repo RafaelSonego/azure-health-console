@@ -133,6 +133,13 @@ def _before(text, cutoff):
         return False
 
 
+def is_access(operation_value):
+    """A role assignment or PIM change: Microsoft.Authorization/role* operations, and PIM's own audit events, which
+    carry a plain-text name ("Add member to role completed (PIM activation)") instead of a provider operation."""
+    value = (operation_value or "").lower()
+    return value.startswith("microsoft.authorization/role") or bool(value) and "/" not in value
+
+
 def operations(events, limit=100):
     """One row per operation: Azure logs Started, Accepted and Succeeded as separate events with one correlation ID."""
     by_operation = {}
@@ -145,6 +152,8 @@ def operations(events, limit=100):
             row = by_operation[key] = {"at": at, "operation": (event.get("operationName") or {}).get("localizedValue"),
                                        "status": None, "caller": event.get("caller"), "level": event.get("level"),
                                        "_last": ""}
+            if is_access(key[1]):
+                row["access"] = True
         row["at"] = min(filter(None, [row["at"], at]), default=None)
         if (at or "") >= row["_last"]:
             row["_last"] = at or ""
