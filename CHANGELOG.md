@@ -4,6 +4,297 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-03
+
+### Added
+
+- **Apps and managed identities in the access audit.** Security → Access audit has a **People | Apps & identities**
+  switch: app registrations, managed identities (with the resource each belongs to, an Azure Policy assignment's
+  too) and other tenants' apps with any Azure role, levelled like people. **Broad** flags one that
+  manages access or changes everything on a whole subscription or management group, listed first; ones that only
+  read are listed last as *Only reads*, so every app with a role can be searched. Role, Type and Kind count what
+  each choice would show with the other filters; a managed identity's resource names its subscription. Assignments to
+  deleted apps join the deleted users and groups. **Where it's assigned** starts on roles given in the scope;
+  *inherited from above* shows those from a management group or the root. The export puts the list on screen first.
+- **App registration secrets and certificates on Secrets**, for the apps holding a role in the scope's
+  subscriptions (management group roles included): end dates on the same warning and critical days, each row opening
+  the app's *Certificates & secrets* in the portal, plus **the app registrations you own** wherever they're used
+  (marked *yours*), so one used only with a client secret isn't missed. A **Key Vaults | App registrations** switch
+  keeps the two lists apart; **Show** picks with a role in scope, yours, or all in the tenant. The list has one row
+  per app (its most urgent item, how many it has, sortable) with its secrets and certificates under *Show*; counts say
+  whether they count apps or secrets and certificates. Names and dates only: the first characters of a secret that
+  Microsoft Graph sends along are dropped on arrival and never kept or shown.
+- **All app registrations in the tenant** under Secrets → App registrations → Show: read on demand from Microsoft
+  Graph (names and dates only, with progress, kept 10 minutes), still marked *yours*, with its widest Azure access
+  and where it holds roles anywhere in the tenant; the 500 most urgent are listed, the export has them all.
+- **Every app's roles across the whole tenant, kept on this machine.** Access audit → Apps & identities → Where it's
+  assigned → *whole tenant* lists every app and managed identity with a role in any subscription you can read, with
+  no scope needed. Read once (about a minute for 150 subscriptions, with progress), kept like costs, read again in
+  the background after `app_roles.refresh_hours` (12), with its age and *Read them again now*. Secrets and an app's
+  check read the same list. Its search also finds every app with a role on a resource you name; 500 are listed at a
+  time with *Show 500 more*, and the Type filter is now **Role given on**. **Subscription** and **Resource group**
+  filters (People and Apps & identities) narrow any scope to roles given on one subscription or group, or inside it.
+- **Sending and receiving messages count as changing data.** Service Bus, Event Hubs and Event Grid senders and
+  receivers, Storage queue senders and processors and the like showed as *Sees data*: a data action named as an action
+  (`…/send/action`) now changes data when its verb does. Saved audits and the kept app roles are read again once.
+- **Check someone's access finds apps and managed identities** by name, app ID or object ID: their Azure roles
+  anywhere in the tenant, directly or through a group, each levelled like the access audit, and their groups.
+  **Its roles** on a Secrets app row, and *See its roles across the whole tenant* under an audit row's **Show**, open
+  the whole-tenant audit on that app, with *Back to the full list*.
+- **Who can act on it**, on a resource's Details: every app and managed identity with a role on it or above it,
+  widest first and readers last, searchable by name, client ID or object ID, with a Role filter, next to the
+  identities it signs in as; assignments to deleted apps fold into their own line. A resource group's and a
+  subscription's pages have it too, with the roles given on what's inside them.
+- **Apps from outside the picture on the graph:** a dashed box in a top band with arrows to the resources it holds
+  roles on; more than 6 fold into one *N apps hold roles here* box. A click opens the audit on Apps & identities.
+
+- **A node shows what runs on it and what Kubernetes said about it.** On the Nodes tab, clicking a node lists its
+  pods (those not ready first, the ready ones folded behind one line), each opening like on Workloads with its
+  events, logs and YAML, and the warning events about the node and the pods on it, newest first. Conditions and the
+  node's own facts follow. The Nodes read now also reads the cluster's warning events, alongside the lists it read
+  already.
+- **The cluster now, at the top of a cluster's Overview:** where to start, ordered by impact. 1 Nodes (not ready,
+  under pressure, cordoned, with warning events), 2 Pods (not ready and on how many nodes, Pending, crash-looping or
+  unable to start), 3 Capacity (pools past the reserve rule or at the autoscaler's maximum, and where HPAs are). Each
+  count opens the tab that explains it, with a way back. It reuses the Nodes tab's read, so opening Nodes after it
+  reads nothing again.
+- **A node's name on Workloads opens that node** on the Nodes tab, its detail open, with a way back: in the pod list,
+  the OOM kill tables (Container Insights and the monitoring tool) and node warning events.
+- **Exports hold what the list shows.** Access audit (People and Apps & identities) and Secrets export only the
+  rows and roles the filters keep, in the page's order, and the Export label says how many (*Export all 340 people*,
+  *Export the 12 of 340 people shown*). The whole-tenant apps list exports itself; it exported the scope's audit before.
+  **Every export says it's running:** its button reads *Preparing…*, a long one shows a notice in the corner with
+  the seconds counting (seen from any view), and *✓ Exported <file>* says where it went.
+- **AI agents** have a Kind of their own: agent identities (Microsoft Entra Agent ID) made when someone builds an agent in
+  Copilot Studio, Azure AI Foundry or Security Copilot showed as *Service principal*.
+- **No role doesn't mean unused.** Secrets → App registrations says once, above the list, that an app with no Azure
+  role can still be trusted elsewhere (API Management `validate-jwt`, a SQL server's Entra admin, App Service sign-in,
+  code outside Azure), so it isn't deleted on that alone.
+- **Key Vault lists kept on this machine.** Secrets → Key Vaults opens from each vault's kept list (names, expiry
+  dates and content types; never values) instead of reading every vault each time: 35 s became under a second on a
+  31-vault scope, after a restart too. A vault is read again when Secrets opens once its list is older than
+  `secrets.refresh_hours` (3, Settings → General), busiest first, with the kept list shown and filled in as vaults
+  finish; **Read them again now** reads them all. Statuses and days are worked out from the dates each time.
+- **Azure's own events about each AKS node's VM on Nodes.** A failing physical server, a redeploy, host maintenance
+  and other Resource Health events Azure raises itself (cause *platform*) over `aks.host_events_days` (30, up to 90),
+  with Azure's message. When Azure gives a date to move off a degraded server by, the node turns red, is listed first
+  and says by when: Azure moves the VM itself then and the node restarts with every pod on it. Azure announces this
+  about 30 days ahead and nothing on the node shows it. Its own read after the list shows (one Activity Log read per
+  node, eight at a time, ~5 s for 40 nodes), so the cluster's Overview doesn't wait for it.
+
+### Changed
+
+- **Azure Service Health sits under the scope bar.** The banner of active Azure service issues and planned
+  maintenance was shown inside each resource check, so it looked like part of that resource. It is now one strip
+  under the scope bar on every page, for the subscriptions in scope, says it is Azure's and not about one resource,
+  names each event's regions and links to Service Health in the portal. It is read once per scope change and again
+  every 15 minutes while the page is open. **✕** closes it until Azure posts an event it hasn't shown (events that
+  end don't bring it back). Exports of a check still list the events in its regions.
+- **Browse's fold and sort in one line.** A resource group's *fold all · open all* and *sort: busiest first | by
+  service* links are now one **Fold all** button (it reads **Open all** once everything is folded) and a
+  **Busiest / By service** switch, on one line, shown only for a group with 4 or more types.
+- **Check someone's access finds any word of the name.** Typing `tibco` or `spn` finds apps and people with a word
+  starting with it anywhere in the name (several words narrow the list together), not only names that start with
+  it. A leading dash is ignored. When more match than the 10 of each shown, it says how many (*10 of 222 apps
+  shown: type another word to narrow*). An app ID or object ID still finds exactly that one. It uses Microsoft
+  Graph search, which needs one extra request header, and stays read-only.
+- **Filters look like filters.** Every list's filters (Access audit, Secrets, Exposure, Vulnerabilities, Network,
+  ServiceNow, the monitoring tool, PIM roles, Nodes, Check someone's access, Who can act on it) sit in one box headed
+  *Filter the list*. A filter changed from its default is highlighted, and **Clear filters (N)** puts them all back
+  (Vulnerabilities keeps its own *Show everything*). Sorting and grouping stay outside the count.
+- **Long filter dropdowns can be searched.** A filter with more than 15 choices (Subscription, Resource group, Role,
+  Group, Role given on, Kind, a vulnerability's type…) opens a list with a search box: type any part of a name, ↑ ↓ and
+  Enter to pick, Esc to close; typing on the closed field opens it with what you typed.
+- **The access audit's filter counts follow each other on People too**, as on Apps & identities: each Role, Group
+  and Role given on choice counts the people it would show with the other filters as set, and a choice the others rule
+  out stays in the list at (0), so a combination that shows nobody is seen before it's picked.
+  The same on Vulnerabilities (each type counts the findings it would show with severity, *only running*, *has a fix*,
+  CVSS and the search) and on Who can act on it (each role counts the apps that match the search).
+- **A person's widest access follows the roles shown.** On Access audit → People, with Role or any other filter set,
+  *Widest access* and the counters above the list come from the roles that pass the filters, as on Apps & identities;
+  when the person's other roles reach further, the row says so underneath (*Manages access with all roles*).
+- **Back to where you were after *Its roles*.** Opening an app's roles across the tenant (from Secrets, from Details →
+  Who can act on it, or from the audit itself) adds **← Back to …** for the page or the list you came from; *Back to
+  the full list* is now *Show every app*. Details → Who can act on it has **Its roles** for each app.
+- **A Key Vault lists what needs action, once.** On a vault's Overview (Details now points there instead of listing
+  them again), Secrets, Keys and Certificates list the
+  expired, critical and warning items first, each with *Open in portal*; the ones that are fine, or have no expiry date,
+  fold underneath (or read *✓ Nothing expired or expiring*).
+- **Management groups by name.** Wherever a role's place is shown (access audit, Check someone's access, Who can act on
+  it), a management group reads by its display name, *Management group Landing Zone (mg-landingzone)* or *Management
+  group Tenant Root Group*, read once an hour from the subscriptions' ancestor chains in Resource Graph.
+- **Open in Browse from the access audit.** In a person's or app's Show list, a role given on a resource, resource
+  group or subscription has *Open in Browse* next to its portal link (a role on a storage container opens its storage
+  account; a subscription opens its page with costs, your access and who can act on it). Every Show list has the same
+  columns.
+- **Nodes puts the nodes to look at first**: its own state, then a pod on it not ready, then warning events about
+  it. Each row counts its pods not ready and its warning events (with their window); the line above counts the pods
+  not ready across nodes. "Only nodes to look at" covers all three.
+- **Pools fold on the Nodes tab** unless one is past the reserve rule; the folded line says how many pools there are.
+- **Signals fold on every Overview when all are fine**, with how many were checked; open when one needs attention.
+- **"Pods and detectors" on a cluster's Overview is now "Azure's view of the cluster"**, saying it is Azure's view
+  (state, Azure's pod counts, detectors on request) and that the Kubernetes API's is in The cluster now.
+
+- **OOM kills and warning events are one list each on Workloads → Pods & events**, with *Seen by* naming the
+  sources (Container Insights, the Kubernetes API, the monitoring tool). The monitoring tool's rows join the list
+  instead of an "Also from" table under it; a kill or event both saw is one row with both badges. Its totals, notes
+  and queries sent stay as one line under the list.
+- **Pools are listed in one place, the Nodes tab.** Workloads → Capacity names them in one line (past the reserve
+  rule, at the autoscaler's maximum, stopped) with a link there; its cluster findings are now *Cluster-wide problems
+  now*. The pool table on Nodes also says when a pool is stopped and when a user pool has autoscaling off.
+- **A cluster has no Scaling tab**: everything it showed for a cluster (node pools, sizes, autoscaler ranges) is under
+  Nodes → Pools. Other resource types keep it.
+
+- **Release candidates can be tried before a release.** A run started by hand on a `release/*` branch publishes the
+  next `X.Y.ZrcN` (PyPI and GitHub, marked pre-release; never Homebrew); merging it to main publishes `X.Y.Z` as
+  before. Nothing installs a candidate unless it's named: `azure-health-console upgrade --to 1.7.0rc1`, or
+  `AHC_VERSION=1.7.0rc1` before the install line. README → Upgrade → *Try a pre-release*.
+
+- **A resource's identities and their roles are on Details, and user-assigned identities count.** The list read only
+  the system-assigned identity, a cluster's kubelet one, and user-assigned identities in the same group, so a
+  resource using a user-assigned identity from elsewhere (a usual setup) showed nothing. Details now lists every
+  identity it signs in as (system-assigned, each user-assigned one attached, the kubelet identity) with the Azure roles
+  each holds, searched across every subscription you can read (`GET /api/explore/identity-roles`). It was on Overview
+  next to *Your access here* (your own roles), easy to mix up; Overview keeps one line, "It signs in as N identities
+  (…) holding M Azure roles · see them in Details ›", or the list when your persona has no Details tab.
+
+- **The console opens on each page's first view, unless you ask it to remember.** It reopened where you'd last been
+  (Workloads on Pods & events, a workload on its last tab, sections as you folded them), which was confusing on the
+  next visit. New setting `page.remember_views` (Settings → General → Page, "Open where I left off"), off by default:
+  each opens on its first view, and a place is kept only while you stay on that resource. Your theme, layout, sorting
+  and time windows are kept either way.
+- **Overview's list is the Activity log.** "Recent events" read as Kubernetes events on a cluster; it's Azure's
+  Activity log (alerts, changes, operations, Resource Health), now named so, with ServiceNow and the monitoring tool
+  in its heading when they're connected.
+- **Workloads moves like Investigate: the lists, then one workload's page, then back.** A workload opened in three
+  places (under its row, under the toolbar from Go to workload, and Pods & events, where **details ›** typed its name
+  into Filter and switched page), panels could sit on a sub-page you weren't on, and the filter stayed set. Now every
+  way in (its name on any list, Go to workload, details ›) opens its page in place of the lists, full width, with
+  its tabs; the pinned toolbar shows the trail (*Workloads › What's wrong now › shop / Deployment web*) and **← back**
+  returns to the same list at the same place, the row marked **✓ followed**. details › opens it on Pods & events
+  without changing the tab you open by default, and is shown only where a page exists (Deployments, StatefulSets,
+  DaemonSets; a CronJob's line keeps its pods and logs). The **Open:** bar is gone, and Filter changes only when you
+  type in it. Pods and logs still open under their row.
+- **Signals read in plain words.** Each row shows Azure's name for the metric ("CPU percentage", not `cpu_percent
+  (Average)`), how it was measured ("average over the last 15 min", "highest over the last 15 min") and whose rule
+  judged it ("the console's rule for this type", "your team's alert rule"); units read as `%`, `ms`, `/s`, and the
+  raw name is on hover. Needs attention uses the same name.
+- **ServiceNow's tables are grouped in Settings** (Incidents; Changes with change tasks and affected CIs, which only add
+  to change requests and are greyed out while it's off; Event Management alerts and events). **The ServiceNow page
+  shows only the tables you read:** a table turned off no longer gets a section with a warning (it was never read);
+  one line at the end names what's off. Triage's ServiceNow cards follow the same choice.
+- **Investigate leads an exception with its cause.** It showed the outer message, often a host's wrapper ("Exception
+  while executing function…", Functions' `RpcException`), and the stack as raw `parsedStack` JSON. Now the summary is
+  the innermost exception (type: message), the chain is listed outer to inner, and the stack reads as `at method
+  (file:line)` per exception.
+- **Capacity lives on the Nodes tab, and says why a pool is flagged.** Workloads → Capacity is gone: its pool line
+  pointed to Nodes and its cluster findings repeated What's wrong now. Under the Nodes tab's pools, each pool over the
+  reserve threshold says why in words ("pods reserve 93% of its CPU (162 of 174 cores), over the 85% rule") and lists
+  the workloads reserving most of it, with what each reserves and uses now, so a workload reserving 160 cores and using
+  7 is next to the flag it causes. Any pool names the workloads using more memory than they reserve (the first evicted
+  or OOM-killed when a node fills), also counted in The cluster now. **Top consumers** moved to Nodes (every
+  namespace) and reads in words: "uses 4% of what it reserves", "uses more than it reserves: 118%", and its share of
+  the cluster on the page instead of on hover. "Past the reserve rule" now reads "over 85% reserved". The Nodes read
+  also reads pod usage from metrics-server (one more list).
+- **A SQL database on the DTU model is watched on DTU %** (highest over the window: warn > 80, crit > 90). Profiles
+  take `when_present: true` for a metric only some tiers have: left out where the resource has none, instead of
+  listed as "Metric isn't available".
+- **The diagram's bar is easier to read.** Its controls sit in three groups (filter and Problems, Zoom, Full screen
+  and Minimize) with words on every button. **Problems** says how many boxes it lights, tinted amber, or shows
+  *✓ No problems* in green, and stays filled while it's on. ⤢ is now **Full screen** (*Exit full screen* while in
+  it), and the re-check clock sits apart in smaller text. Pressing Problems again no longer says nothing is critical.
+
+### Removed
+
+- **The diagram's *Open in new tab*.** Its copy was view-only: clicking a box there opened nothing, with no word why.
+  **⤢ Full screen** gives the diagram the whole screen with every box still clickable (Esc comes back), and the
+  printable report and PDF still carry the diagram.
+
+### Fixed
+
+- **Signed in to a tenant with no subscription**, the page asked you to pick subscriptions from an empty list and
+  showed no saved scopes, as if they were gone. It now says the tenant has none you can read and offers the Azure
+  CLI's other tenants that have some, the ones holding your saved scopes first, each one click away (the
+  Subscriptions picker too). The Tenant picker shows the tenant in use even when Azure doesn't list it, and the
+  account menu names it by ID when it has no name.
+- **A PDF of over 999 pages** warned that its page total didn't fit the footer (*'2188' is wider than the reserved
+  alias width*): the footer now keeps room for six digits.
+- **No negative days.** Secrets' Key Vaults list and its export showed *-424* under *Days left*, and a certificate's
+  Details *(-424 days)*: they now say *expired 424 days ago*, *expires today* or *in 12 days* (the column is *When*,
+  still sorted by date).
+- **Cost and Summary no longer go stale in an open tab.** Coming back to Cost → Spend or Summary in the same tab
+  showed the costs first read, however old; once they're past the cost store's 6 hours, the page asks again and
+  the last days are read again, as a new page would.
+- **Browse's filter tells Web Apps from Function Apps.** Azure files Web Apps, Function Apps and Logic Apps
+  (Standard) under one type, so *web app* also listed every Function App. Each is now found only by its own name
+  (*web app*, *function app*, *logic app*); *app service* still finds all three.
+- **Subscriptions fold in Browse.** A subscription in the In scope list couldn't be closed while a filter was typed,
+  or while it held the open resource group. Now its arrow always folds it, and a fold made while filtering lasts
+  until the filter changes.
+- **An open incident or issue is always in Needs attention.** Only critical and warning ones were; a P3 ServiceNow
+  incident went to *Open elsewhere* as "info" while Needs attention said "Nothing needs attention". Now every open
+  item that names the resource is there with its own badge (P3) and priority, state and group, and Overview shows it
+  once (not again in the Activity log or Open elsewhere). An open incident is a problem whatever its priority: P1 and
+  P2 are critical and the rest warning, the same on Overview, the timeline, the ServiceNow tab and Triage, whose card
+  now lists open incidents of every priority (it was P1–P3).
+- **Resolved incidents are left out.** ServiceNow keeps a Resolved incident `active` until it closes, so with the
+  filter `active=true` one still showed as open. Resolved, Closed and Canceled incidents are now left out whatever the
+  filter says, unless **Also list resolved incidents** is ticked (`include_resolved`); the default filter is `active=true`.
+- **Cost no longer shows −100% after days away.** Costs kept from the last time Cost was opened were measured against
+  today's dates, so with 13-day-old figures the last 7 days and this month read 0 and −100%. Kept figures whose last
+  day is older than yesterday now wait for their reread (only the missing days); "as of" shows the date when it isn't
+  today, and long ages read in days.
+- **A cluster's Overview agrees with itself.** The cluster now said Pods critical while Needs attention led with a
+  detector's best-practice note. Now the strip's critical counts (nodes or pods not ready, Pending, crash-looping) are
+  also rows in Needs attention, opening the tab that explains them, and counts read "2 of 412 pods not ready".
+  Azure's diagnostics (detectors, every resource type) left Needs attention for one folded line under it, *Azure's
+  diagnostics found N things* (last 24 h, problems and best practices mixed), with a link to the Diagnostics tab.
+- **Role assignment and PIM operations fold into one line** in Overview's Activity log ("6 role assignment and PIM
+  operations by …"), each still on the Timeline. Marked by Azure's own operation names: `Microsoft.Authorization/role…`
+  and PIM's audit events, which carry a plain-text name (a policy action isn't one).
+- **The Diagnostics and Vulnerabilities tabs were missing on every resource** in the earlier 1.7.0 candidates: a
+  comment added with "no Scaling tab for a cluster" swallowed them from the tab list. They're back (and a test guards it).
+- **Summary's card buttons name the view they open:** "Open Triage →", not "Open Problems now →".
+- **OOM kills lists what What's wrong now counts, with no monitoring tool.** What's wrong now counts OOMKilled pods
+  from the Kubernetes API, but the OOM kills list only had Container Insights and the monitoring tool: with New Relic
+  turned off (and no Container Insights) it said "Container Insights isn't sending" next to a count of OOM-killed pods.
+  It now also lists each container whose last stop Kubernetes recorded as OOMKilled (when, node, limit, probable
+  cause), Seen by Kubernetes API, in the same list as the other sources (a kill two saw is one row), and says the API
+  keeps only each container's last stop.
+- **Access → Refresh reads your groups again.** The roles you have now include those held through your groups, and
+  that list kept its cached copy of your groups, so a role through a group you'd just joined (or a PIM for Groups
+  activation) only showed on the second Refresh. The button now says "Reading again…" while it works, and when the
+  roles were read.
+- **A release candidate sorts below its release.** The version check read `1.7.0rc1` as `1.7.1`, so on a candidate
+  `upgrade` would have said there was nothing newer than the final `1.7.0`, and the account menu would never have
+  shown its dot. Versions now compare as `a < b < rc < release`, and "the newest" is the newest final release on PyPI
+  (never a pre-release or a withdrawn one).
+- **About shows release candidates apart.** *Latest* is the newest final release, the count says "N release(s) and
+  M release candidate(s)", and "you have …" compares a candidate the same way the server does (About had its own
+  comparison, with the same 1.7.0rc1-as-1.7.0 slip).
+- **The install line installs the version you set with `AHC_VERSION` on a Mac with Homebrew too.** It went to
+  Homebrew, whose tap holds only the newest version, and quietly installed that instead.
+- **`upgrade --to` on a Homebrew install says what to do instead of running `brew upgrade`.** A tap holds only its
+  newest release, so `--to 1.7.0rc1` ran `brew upgrade` anyway and Homebrew answered that 1.6.0 was already
+  installed. It now names the pipx line that installs the version next to the Homebrew copy.
+- **The subscription filter matches what you see.** A few characters match subscription names only; the hidden
+  subscription ID matches from 8 characters (a GUID's first block, for a pasted ID), and a row found by its ID shows
+  the ID. Typing `046` no longer lists a subscription whose name doesn't contain it.
+- **The Alerts history scrolls in the Panes layout.** Panes turned off its scroll box like the ones inside a pane, but
+  the Alerts bar sits in the pinned bars above them, so a long history ran off the bottom of the window.
+- **No way back from Access audit.** The graph's *N apps hold roles here* box and Details' *Security → Access
+  audit* link opened the audit with no link back; it now shows *← Back to* the page you came from.
+- **Against last week showed `&amp;`** for a metric value or unit holding `&` or `<`: it was escaped twice.
+
+### Security
+
+- **The page runs only its own script files.** It now sends a Content-Security-Policy (`script-src 'self'`, plus the
+  print tab's one script, by hash) and can't be shown inside another site's frame. A missed
+  escape would show as text, not run as script holding the launch key. The theme script moved to `theme.js` and the
+  *Try again* button's inline handler into the page's script.
+- **A quote can't end a query string.** The Activity Log filter and the Container Insights namespace query escape
+  their values like every other query.
+
 ## [1.6.0] - 2026-11-28
 
 ### Security

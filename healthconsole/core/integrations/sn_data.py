@@ -16,6 +16,8 @@ CI_VIA = ("configuration item", "affected CI", "change task")  # an Azure ID fro
 TASK_CI_FIELDS = ("task", "ci_item", "ci_item.object_id", "ci_item.correlation_id")
 CHANGE_TASK_FIELDS = ("change_request", "number", "short_description", "description", "state", "cmdb_ci",
                       *CI_ID_FIELDS)
+# ServiceNow's own incident states Resolved, Closed and Canceled: active=true still includes Resolved until it closes.
+NOT_RESOLVED = "stateNOT IN6,7,8"
 INCIDENT_FIELDS = ("sys_id", "number", "short_description", "description", "priority", "state", "assignment_group",
                    "assigned_to", "opened_at", "sys_updated_on", "cmdb_ci")
 CHANGE_FIELDS = ("sys_id", "number", "short_description", "description", "state", "type", "risk", "assignment_group",
@@ -159,7 +161,8 @@ def collect(cfg, resources, refresh=False):
         now = datetime.now(timezone.utc)
         out = {"notes": {}, "totals": {}}
         denied = set()
-        query = "^".join(q for q in (cfg["incident_filter"], "ORDERBYpriority", "ORDERBYDESCsys_updated_on") if q)
+        query = "^".join(q for q in (cfg["incident_filter"], "" if cfg["include_resolved"] else NOT_RESOLVED,
+                                     "ORDERBYpriority", "ORDERBYDESCsys_updated_on") if q)
         out["incident"], out["notes"]["incident"] = _fetch_table(
             client, "incident", query, INCIDENT_FIELDS + fields_extra, limit, cap=cfg["incident_max_records"],
             totals=out["totals"], key="incident", denied=denied)
@@ -192,7 +195,7 @@ def collect(cfg, resources, refresh=False):
         out["fetched_at"] = now.isoformat()
         return out
 
-    key = ("servicenow", client.host, cfg["auth"], cfg["username"], cfg["incident_filter"], tuple(cfg["tables"]),
+    key = ("servicenow", client.host, cfg["auth"], cfg["username"], cfg["incident_filter"], cfg["include_resolved"], tuple(cfg["tables"]),
            tuple(match_fields), tuple(change_text), cfg["change_history_days"], cfg["change_ahead_days"],
            cfg["change_max_records"], limit)
     caps = {"incident": cfg["incident_max_records"], "change_request": cfg["change_max_records"],

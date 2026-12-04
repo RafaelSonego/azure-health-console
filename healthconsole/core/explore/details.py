@@ -55,7 +55,7 @@ def _expiry_fact(label, value):
     if days is None:
         return fact(label, value)
     status = CRITICAL if days < CERT_CRIT_DAYS else WARNING if days < CERT_WARN_DAYS else HEALTHY
-    return fact(label, f"{str(value)[:10]} ({days} days)", status)
+    return fact(label, f"{str(value)[:10]} ({keyvault.days_text(days)})", status)
 
 
 # ------------------------------------------------------------------ generic

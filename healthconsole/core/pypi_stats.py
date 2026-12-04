@@ -1,6 +1,7 @@
 """This console's public numbers on PyPI, for About: the latest release and its downloads (pypistats.org, without
 mirrors). Three GETs of public pages, read only when About opens; no token and nothing about the viewer sent."""
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,7 +79,9 @@ def summarise(pypi, recent, overall):
     first = min((f.get("upload_time_iso_8601") or "" for files in releases.values() for f in files), default="")
     days = [d for d in (overall or {}).get("data") or [] if d.get("category") == "without_mirrors"]
     counts = (recent or {}).get("data") or {}
-    return {"latest": info.get("version") or "", "releases": len(releases), "first_release": first[:10],
+    candidates = sum(1 for v in releases if is_prerelease(v))
+    return {"latest": latest_final(pypi) or info.get("version") or "", "releases": len(releases) - candidates,
+            "candidates": candidates, "first_release": first[:10],
             "last_day": counts.get("last_day"), "last_week": counts.get("last_week"), "last_month": counts.get("last_month"),
             "total": sum(d.get("downloads") or 0 for d in days), "counted_from": min((d["date"] for d in days if d.get("date")), default=""),
             "project_page": PROJECT_PAGE, "stats_page": STATS_PAGE}
@@ -99,16 +102,36 @@ def read(refresh=False):
                                     "project_page": PROJECT_PAGE, "stats_page": STATS_PAGE}, FAILURE_SECONDS)
 
 
-def _parts(version):
-    out = []
-    for piece in str(version).split(".")[:3]:
-        digits = "".join(c for c in piece if c.isdigit())
-        out.append(int(digits) if digits else 0)
-    return out + [0] * (3 - len(out))
+_VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?")
+_PRE_RANK = {"a": 0, "b": 1, "rc": 2, None: 3}  # 1.7.0a1 < 1.7.0b1 < 1.7.0rc1 < 1.7.0
+
+
+def _key(version):
+    """A sortable key for X.Y.Z or a pre-release of it (X.Y.ZaN, bN, rcN), None for anything else."""
+    match = _VERSION.fullmatch(str(version or "").strip())
+    if not match:
+        return None
+    major, minor, patch, kind, number = match.groups()
+    return int(major), int(minor), int(patch), _PRE_RANK[kind], int(number or 0)
+
+
+def is_prerelease(version):
+    key = _key(version)
+    return bool(key) and key[3] < _PRE_RANK[None]
 
 
 def newer(latest, current):
-    return bool(latest and current and current != "unknown") and _parts(latest) > _parts(current)
+    a, b = _key(latest), _key(current)
+    return bool(a and b) and a > b
+
+
+def latest_final(pypi):
+    """The newest release on PyPI that isn't a pre-release or withdrawn (yanked); PyPI's own `info.version` when none
+    parses. A pre-release is only ever installed by asking for it, so it's never the one to upgrade to."""
+    releases = ((pypi or {}).get("releases") or {}).items()
+    finals = [v for v, files in releases if files and not all(f.get("yanked") for f in files) and _key(v)
+              and not is_prerelease(v)]
+    return max(finals, key=_key) if finals else (((pypi or {}).get("info") or {}).get("version") or "")
 
 
 def install_method(prefix=None, checkout=None):
@@ -149,7 +172,7 @@ def update(current, enabled=True, refresh=False):
         hit = _cache.get("latest")
     if refresh or hit is None:
         try:
-            hit = _cache.put("latest", {"latest": ((fetch("pypi").get("info") or {}).get("version") or ""), "error": None})
+            hit = _cache.put("latest", {"latest": latest_final(fetch("pypi")), "error": None})
         except ServiceError as failure:
             hit = _cache.put("latest", {"latest": "", "error": str(failure)}, FAILURE_SECONDS)
     latest = hit["latest"]

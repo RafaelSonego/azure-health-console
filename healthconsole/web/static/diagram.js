@@ -1,7 +1,6 @@
 // Focus in a diagram (core/diagram.py): hovering a box lights its connectors and what they reach and fades the
 // rest; a click keeps it, empty space clears it; problems() lights every critical or warning box, filter(text) every
-// box whose name or type names hold all the words typed, each with its neighbours. Loaded by the console page and
-// inlined in the diagram's own tab.
+// box whose name or type names hold all the words typed, each with its neighbours. Loaded by the console page.
 function diagramFocus(box) {
   let pinned = null;  // a node id, "problems", { text }, or null
   const starts = (svg, focus) => {
@@ -52,5 +51,6 @@ function diagramFocus(box) {
     problems: () => { pinned = pinned === "problems" ? null : "problems"; return show(pinned); },  // a second press clears
     filter: (text) => { pinned = (text || "").trim() ? { text } : null; return show(pinned); },
     first: () => box.querySelector(".dg-node.hit"),
+    focus: () => pinned,  // what a click or the bar pinned: a node id, "problems", { text } or null
   };
 }

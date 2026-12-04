@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from healthconsole.core.explore import aks, aks_checks, kube
 
@@ -23,6 +23,39 @@ def node(name, pool="user", ready=True, reason="", pressure=None, cordoned=False
 def pod(node_name, cpu="500m", memory="1Gi", phase="Running"):
     return {"spec": {"nodeName": node_name, "containers": [{"resources": {"requests": {"cpu": cpu, "memory": memory}}}]},
             "status": {"phase": phase}}
+
+
+def named(p, name, ns="shop", owner=("ReplicaSet", "web-7d9f8c6b5"), ready=True, restarts=0, finished=None):
+    p["metadata"] = {"name": name, "namespace": ns, "creationTimestamp": "2026-11-30T10:00:00Z",
+                     "ownerReferences": [{"kind": owner[0], "name": owner[1]}] if owner else []}
+    state = {"terminated": {"reason": "Error", "finishedAt": finished}} if finished else {"running": {}}
+    p["status"]["containerStatuses"] = [{"name": "app", "ready": ready, "restartCount": restarts, "state": state}]
+    return p
+
+
+def warning(reason, kind, name, ns="", last=None):
+    last = last or (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"type": "Warning", "reason": reason, "involvedObject": {"kind": kind, "name": name, "namespace": ns},
+            "lastTimestamp": last, "count": 2, "message": f"{reason} happened"}
+
+
+def test_each_node_lists_its_pods_and_the_events_of_both():
+    now = datetime(2026, 12, 1, 10, 30, tzinfo=timezone.utc)
+    pods = [named(pod("a"), "web-1"), named(pod("a"), "web-2", ready=False, restarts=7),
+            named(pod("a", phase="Failed"), "old", finished="2026-11-20T00:00:00Z"),  # left over: listed last, not counted
+            named(pod("a", phase="Pending"), "new"), named(pod("a", phase="Succeeded"), "done"),  # finished: not on it
+            named(pod("b"), "db-0", ns="data", owner=("StatefulSet", "db")), named(pod(None, phase="Pending"), "unplaced")]
+    at = "2026-12-01T10:00:00Z"
+    events = aks.api_warning_events([warning("BackOff", "Pod", "web-2", "shop", last=at), warning("OOMKilling", "Node", "a", last="2026-12-01T10:20:00Z"),
+                                     warning("FailedMount", "Pod", "db-0", "data", last=at), warning("Ghost", "Pod", "gone", "shop", last=at),
+                                     warning("ScalingLimited", "HorizontalPodAutoscaler", "web", "shop", last=at)], 24, now)
+    rows = [{"name": "a", "pods": {"placed": 3}}, {"name": "b", "pods": {"placed": 1}}, {"name": "c", "pods": {"placed": 0}}]
+    a, b, c = aks.attach_node_pods(rows, pods, events, leftover_hours=24, now=now)
+    assert [p["pod"] for p in a["pod_list"]] == ["web-2", "new", "web-1", "old"]  # Workloads' order; left over last
+    assert a["pods"]["not_ready"] == 2 and a["pod_list"][-1]["leftover"]
+    assert [e["Reason"] for e in a["events"]] == ["OOMKilling", "BackOff"]  # newest first; the HPA's and gone pod's aren't a node's
+    assert b["pod_list"][0]["workload"] == "StatefulSet/db" and [e["Reason"] for e in b["events"]] == ["FailedMount"]
+    assert c["pod_list"] == [] and c["events"] == [] and c["pods"]["not_ready"] == 0
 
 
 def test_node_rows():
@@ -51,14 +84,26 @@ def test_nodes_through_the_api_and_the_fallback(monkeypatch):
         def get(self, path, params=None, raw=False):
             return {"gitVersion": "v1.34.4"}
 
-        def items(self, path):
-            return {"/api/v1/nodes": [node("a")], "/api/v1/pods": [pod("a")],
-                    "/apis/metrics.k8s.io/v1beta1/nodes": []}[path]
+        def items(self, path, params=None):
+            return {"/api/v1/nodes": [node("a")], "/api/v1/pods": [named(pod("a"), "web-1")],
+                    "/apis/metrics.k8s.io/v1beta1/nodes": [],
+                    "/apis/metrics.k8s.io/v1beta1/pods": [{"metadata": {"name": "web-1", "namespace": "shop"},
+                                                           "containers": [{"usage": {"cpu": "50m", "memory": "1536Mi"}}]}],
+                    "/api/v1/events": [warning("BackOff", "Pod", "web-1", "shop"), warning("NodeNotReady", "Node", "a")]}[path]
 
     monkeypatch.setattr(kube, "client_for", lambda *a, **k: Kube())
     out = aks.nodes(object(), "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/shop")
     assert out["source"] == "kubernetes" and [n["name"] for n in out["nodes"]] == ["a"]
     assert out["pools"][0]["pool"] == "user" and out["pools"][0]["nodes"] == 1 and out["unreadable"] == []
+    a = out["nodes"][0]
+    assert [p["pod"] for p in a["pod_list"]] == ["web-1"] and a["pod_list"][0]["workload"] == "Deployment/web"
+    assert sorted(e["Reason"] for e in a["events"]) == ["BackOff", "NodeNotReady"]  # its own and its pod's
+    assert out["events_hours"] == 1 and out["events_error"] is None
+    user = out["pool_workloads"]["user"]  # who reserves the pool, and who uses more memory than it reserves
+    assert user["by_cpu"][0] == {"namespace": "shop", "workload": "Deployment/web", "pods": 1, "cpu_request": 500,
+                                 "memory_request": 1024, "cpu": 50, "memory": 1536}
+    assert [r["workload"] for r in user["over_memory"]] == ["Deployment/web"] and user["measured"]
+    assert out["top"]["by_cpu"][0]["workload"] == "Deployment/web" and out["top"]["by_cpu"][0]["pools"] == ["user"]
 
     def unreachable(*a, **k):
         raise kube.KubeUnavailable("The cluster's API server isn't reachable from this machine.")
@@ -119,3 +164,134 @@ def test_a_refused_cluster_is_asked_again(monkeypatch):
     aks._connect(object(), "/c", None)
     aks._connect(object(), "/c", None)
     assert len(tries) == 2  # a 403 answers fast; only a missing network path is remembered
+
+
+def test_pool_profiles_say_when_a_pool_is_stopped():
+    class Client:
+        def query(self, kql):
+            return [{"properties": {"agentPoolProfiles": [
+                {"name": "user", "enableAutoScaling": True, "minCount": 1, "maxCount": 5, "count": 2, "vmSize": "D4", "mode": "User",
+                 "powerState": {"code": "Stopped"}},
+                {"name": "sys", "enableAutoScaling": False, "count": 3, "vmSize": "D2", "mode": "System", "powerState": {"code": "Running"}}]}}]
+
+    pools = aks.pool_profiles(Client(), "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/shop")
+    assert pools["user"]["stopped"] is True and pools["sys"]["stopped"] is False
+    assert pools["user"]["max"] == 5 and pools["sys"]["autoscale"] is False
+
+
+CLUSTER = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/shop"
+NODE_RG = "/subscriptions/s1/resourceGroups/MC_rg_shop/providers/Microsoft.Compute"
+DEGRADED = ("The Physical Host in which your VM is running is potentially degraded. The Azure platform will attempt to safely "
+            "migrate your VM. You have the option to wait for the completion notification or redeploy your VM before "
+            "11/30/2026 12:14 PM UTC time to avoid unexpected disruptions.")
+
+
+def health(at, title, cause="PlatformInitiated", details="", state="Degraded", category="ResourceHealth"):
+    return {"eventTimestamp": at, "category": {"value": category},
+            "properties": {"title": title, "cause": cause, "details": details, "currentHealthStatus": state}}
+
+
+def test_the_redeploy_date_is_read_from_azures_message():
+    assert aks.redeploy_deadline(DEGRADED) == "2026-11-30T12:14:00Z"
+    assert aks.redeploy_deadline("redeploy your VM before 1/5/2027 9:05:30 am UTC") == "2027-01-05T09:05:30Z"
+    assert aks.redeploy_deadline("We're sorry, your virtual machine isn't available") is None
+    assert aks.redeploy_deadline("before 13/45/2026 12:14 PM UTC") is None and aks.redeploy_deadline(None) is None
+
+
+def test_only_what_azure_itself_did_counts_grouped_by_title_with_a_pending_date_first():
+    now = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+    events = [health("2026-10-31T12:14:54Z", "Degraded performance detected", details=DEGRADED, state="Unavailable"),
+              health("2026-10-31T13:27:10Z", "Unknown: Virtual machines health status has been unknown for 15 minutes", details="Unknown"),
+              health("2026-11-28T13:46:10Z", "Degraded performance detected", details=""),  # a repeat with no message keeps the first's
+              health("2026-11-28T14:19:41Z", "Unknown: Virtual machines health status has been unknown for 15 minutes"),
+              health("2026-11-29T08:00:00Z", "Stopping and deallocating", cause="UserInitiated"),  # someone on the team: not Azure's
+              health("2026-11-29T09:00:00Z", "Unknown", cause="Unknown"),
+              health("2026-11-29T10:00:00Z", "Create or Update Virtual Machine Scale Set", category="Administrative")]
+    rows = aks.platform_host_events(events, now)
+    assert [r["title"] for r in rows] == ["Degraded performance detected",  # its date is still ahead: first, though older
+                                          "Unknown: Virtual machines health status has been unknown for 15 minutes"]
+    degraded, unknown = rows
+    assert (degraded["count"], degraded["first"], degraded["last"]) == (2, "2026-10-31T12:14:54Z", "2026-11-28T13:46:10Z")
+    assert degraded["details"] == DEGRADED and degraded["deadline"] == "2026-11-30T12:14:00Z" and not degraded["deadline_passed"]
+    assert degraded["health"] == "Degraded"  # health after the latest one
+    assert unknown["count"] == 2 and unknown["details"] == "" and unknown["deadline"] is None  # Azure's "Unknown" isn't a message
+    after = aks.platform_host_events(events, datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert after[0]["title"].startswith("Unknown") and after[1]["deadline_passed"]  # past its date: back in time order
+
+
+class HostClient:
+    """The cluster's record, its node resource group's scale sets, instances and VMs, and each VM's Activity Log."""
+
+    def __init__(self, log, node_rg="MC_rg_shop", refuse=()):
+        self.log, self.node_rg, self.refuse, self.filters, self.queries = log, node_rg, refuse, [], []
+
+    def query(self, kql, subscriptions=None, limit=None):
+        self.queries.append(kql)
+        return [{"nodeRG": self.node_rg}] if '"' + CLUSTER.lower() + '"' in kql else []
+
+    def get_paged(self, path, api_version, params=None, timeout=None):
+        vm = lambda vid, name: {"id": vid, "properties": {"osProfile": {"computerName": name}}}  # noqa: E731
+        return {f"{NODE_RG}/virtualMachineScaleSets": [{"id": f"{NODE_RG}/virtualMachineScaleSets/aks-user-1-vmss"}],
+                f"{NODE_RG}/virtualMachineScaleSets/aks-user-1-vmss/virtualMachines": [
+                    vm(f"{NODE_RG}/virtualMachineScaleSets/aks-user-1-vmss/virtualMachines/{i}", f"aks-user-1-vmss00000{i}") for i in (0, 3)],
+                f"{NODE_RG}/virtualMachines": [vm(f"{NODE_RG}/virtualMachines/aks-sys-0", "AKS-SYS-0"), {"id": "no-name"}]}[path]
+
+    def get_pages(self, path, api_version, params=None, max_pages=10, timeout=None):
+        assert path == "/subscriptions/s1/providers/Microsoft.Insights/eventtypes/management/values" and max_pages == aks.HOST_EVENT_PAGES
+        self.filters.append(params["$filter"])
+        vm_id = params["$filter"].split("resourceUri eq '")[1].rstrip("'")
+        if vm_id.endswith(self.refuse):
+            raise aks.ArmError("Azure is throttling these reads (too many requests). Try again in 5 s.\nmore", 429)
+        return self.log.get(vm_id, []), vm_id.endswith("/0")
+
+
+def test_host_events_finds_each_node_vm_and_reads_its_activity_log_alone():
+    now = datetime(2026, 11, 29, 12, 34, 56, tzinfo=timezone.utc)
+    three = f"{NODE_RG}/virtualMachineScaleSets/aks-user-1-vmss/virtualMachines/3"
+    client = HostClient({three: [health("2026-10-31T12:14:54Z", "Degraded performance detected", details=DEGRADED),
+                                 health("2026-11-29T08:00:00Z", "Stopping and deallocating", cause="UserInitiated")],
+                         f"{NODE_RG}/virtualMachines/aks-sys-0": [health("2026-11-20T00:00:00Z", "Host reboot due to planned maintenance")]})
+    out = aks.host_events(client, CLUSTER, days=30, now=now)
+    assert out["available"] and out["days"] == 30 and out["read"] == 3 and out["failed"] == 0 and out["errors"] == []
+    # matched by computer name, lower case like the node's (a Windows VM's is upper case); nodes with nothing aren't listed
+    assert list(out["nodes"]) == ["aks-sys-0", "aks-user-1-vmss000003"]
+    assert out["nodes"]["aks-user-1-vmss000003"]["vm_id"] == three
+    assert [e["title"] for e in out["nodes"]["aks-user-1-vmss000003"]["events"]] == ["Degraded performance detected"]
+    assert out["partial"] == ["aks-user-1-vmss000000"]  # pages left over are said, not hidden
+    assert sorted(f.split("resourceUri eq ")[1] for f in client.filters) == sorted(
+        f"'{NODE_RG}/{p}'" for p in ("virtualMachineScaleSets/aks-user-1-vmss/virtualMachines/0",
+                                     "virtualMachineScaleSets/aks-user-1-vmss/virtualMachines/3", "virtualMachines/aks-sys-0"))
+    assert all(f.startswith("eventTimestamp ge '2026-10-30T12:00:00Z' and ") for f in client.filters)  # on the hour: cacheable
+
+
+def test_host_events_says_which_nodes_couldnt_be_read_and_when_nothing_could():
+    client = HostClient({}, refuse=("/3",))
+    out = aks.host_events(client, CLUSTER, days=7, now=datetime(2026, 11, 29, tzinfo=timezone.utc))
+    assert out["available"] and out["failed"] == 1 and out["nodes"] == {}
+    assert out["errors"] == ["Azure is throttling these reads (too many requests). Try again in 5 s."]  # first line only
+    out = aks.host_events(HostClient({}, node_rg=""), CLUSTER)
+    assert not out["available"] and "node resource group" in out["reason"]
+
+
+def test_host_events_route_reads_the_configured_days(monkeypatch):
+    from flask import Flask
+    from healthconsole.core import config
+    from healthconsole.web import create_blueprint
+    asked = []
+    monkeypatch.setattr(aks, "host_events", lambda client, rid, days: asked.append((rid, days)) or {"available": True, "days": days})
+    settings = config.load("/nonexistent")
+    settings["aks"]["host_events_days"] = 45
+    app = Flask("test")
+    app.register_blueprint(create_blueprint(lambda tenant: object(), settings, authorize=lambda: None))
+    got = app.test_client().get(f"/api/explore/host-events?id={CLUSTER}")
+    assert got.status_code == 200 and got.get_json()["days"] == 45 and asked == [(CLUSTER, 45)]
+
+
+def test_host_events_days_must_be_within_what_azure_keeps():
+    import pytest
+    from healthconsole.core import config
+    assert config.from_data({})["aks"]["host_events_days"] == 30
+    assert config.from_data({"aks": {"host_events_days": 90}})["aks"]["host_events_days"] == 90
+    for bad in (0, 91):
+        with pytest.raises(config.ConfigError, match="host_events_days must be 1 to 90"):
+            config.from_data({"aks": {"host_events_days": bad}})

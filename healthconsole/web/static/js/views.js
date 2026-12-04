@@ -8,6 +8,7 @@ function applyScopePayload(payload) {
   state.openWith = payload.open_with || "none";
   state.reservedScopeNames = payload.reserved_names || [];
   state.legacyScope = payload.legacy_scope || null;
+  state.scopedTenants = payload.scoped_tenants || [];
   if (state.alerts) {  // alert rules pick from the same scopes: a new one is offered now, not at the next alert poll
     state.alerts.saved_scopes = state.savedScopes.map((x) => x.name);
     state.alerts.scope_connections = Object.fromEntries(state.savedScopes.map((x) => [x.name, x.connections || {}]));
@@ -33,13 +34,17 @@ function applyContext(context) {
   $("identity").textContent = context.identity.name;
   $("account-who").textContent = context.identity.name;
   $("account-avatar").textContent = (context.identity.name || "?").trim().charAt(0).toUpperCase();
-  $("account-tenant").textContent = state.tenantName ? `Tenant ${state.tenantName}` : "";
-  $("tenant").innerHTML = context.tenants.map((t) =>
+  $("account-tenant").textContent = `Tenant ${state.tenantName || state.tenant}`;
+  // Azure may not list the tenant in use (no subscription in it): it is still the one the picker shows.
+  const tenants = context.tenants.some((t) => t.id === state.tenant) ? context.tenants
+    : [...context.tenants, { id: state.tenant, name: state.tenant }];
+  $("tenant").innerHTML = tenants.map((t) =>
     `<option value="${esc(t.id)}" ${t.id === state.tenant ? "selected" : ""}>${esc(t.name)}</option>`).join("");
   if (state.signinAvailable) mergeCliTenants();
   $("depth").value = String(Math.min(4, Math.max(1, context.graph.depth || 1)));
   $("inbound").checked = !!context.graph.inbound;
   state.graphAuto = !!context.graph.auto;
+  state.rememberViews = !!(context.page || {}).remember_views;
   state.graphRefreshMinutes = context.graph.refresh_minutes ?? 0;
 }
 
@@ -61,6 +66,7 @@ function showView(view) {
   const isTool = view.startsWith("tool-");
   if ((isTool && !toolKinds().includes(view.slice(5))) || (!isTool && !$(`view-${view}`))) view = "triage";  // e.g. an old ?view=checks link
   state.view = view;
+  $("audit-return").classList.add("hidden");  // only right after a jump into the audit; shown again by that jump
   const section = view.startsWith("tool-") ? "monitors" : view;
   for (const name of ["triage", "investigate", "readiness", "browse", "secrets", "network", "servicenow", "monitors", "watchlist", "access", "settings", "security", "cost", "summary"]) {
     $(`view-${name}`).classList.toggle("hidden", name !== section);
@@ -74,10 +80,14 @@ function showView(view) {
   if (view === "readiness") renderReadiness();
   if (view === "security") showSecSub(state.secSub);
   if (view === "cost") showCostSub(state.costSub);
-  if (view === "summary" && state.summaryLoaded !== JSON.stringify(currentScope())) loadSummary();
+  if (view === "summary" && (state.summaryLoaded !== JSON.stringify(currentScope()) || summaryDue())) loadSummary();
   if (view === "triage") $("triage-auto").value = String(state.triageAuto || 0);
   if (view === "triage" && !state.triageLoaded) loadTriage();
-  if (view === "secrets") { if (state.secretsLoaded !== JSON.stringify(currentScope())) loadSecrets(); else renderSecrets(); }
+  if (view === "secrets") {
+    const due = secretsDue();
+    if (due) state.secretsTenant = null;  // all in the tenant is read again with the vaults
+    if (state.secretsLoaded !== JSON.stringify(currentScope()) || due) loadSecrets(); else renderSecrets();
+  }
   if (view === "network" && !state.networkLoaded) loadNetwork();
   if (view === "servicenow" && !state.snLoaded) loadServiceNow();
   if (view.startsWith("tool-")) {

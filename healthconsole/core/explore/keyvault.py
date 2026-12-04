@@ -17,6 +17,15 @@ KINDS = ("certificates", "secrets", "keys")
 CERTIFICATE_CONTENT_TYPES = ("application/x-pkcs12", "application/x-pem-file")
 
 
+def days_text(days):
+    """"expired 424 days ago", "expires today", "in 12 days": never a negative number of days."""
+    if days is None:
+        return ""
+    if days < 0:
+        return f"expired {-days} day{'' if days == -1 else 's'} ago"
+    return "expires today" if days == 0 else f"in {days} day{'' if days == 1 else 's'}"
+
+
 def _moment(expires):
     """`exp` (seconds since 1970; 0 is a real date) as a UTC datetime; None when it's missing or not a usable number."""
     if expires is None or isinstance(expires, bool) or not isinstance(expires, (int, float)):
@@ -43,7 +52,7 @@ def _item(entry, warn_days, now, critical_days=0):
     elif moment is None:
         item["status"], item["note"] = INFO, "the expiry date Azure returned isn't a date"
     elif item["days_left"] < 0:
-        item["status"], item["note"] = CRITICAL, f"expired {-item['days_left']} day(s) ago"
+        item["status"], item["note"] = CRITICAL, days_text(item["days_left"])
     elif item["days_left"] <= critical_days:
         item["status"], item["note"] = CRITICAL, f"expires in {item['days_left']} day(s)"
     elif item["days_left"] <= warn_days:
@@ -64,10 +73,14 @@ def expiry(client, vault_id, warn_days=30, critical_days=7, max_pages=None, list
     """{"certificates": [...], "secrets": [...], "keys": [...], "errors": [...]}, most urgent first. `max_pages` caps
     each list (a vault with thousands of secrets took minutes to page through); a capped list says so in `errors`.
     `lists`: ("secrets",) when keys aren't wanted (certificates are found through the secrets list)."""
-    now = datetime.now(timezone.utc)
-    out = {"warn_days": warn_days, "critical_days": critical_days, "errors": [],
-           "certificates": [], "secrets": [], "keys": []}
-    listed = {}
+    listed, errors = listings(client, vault_id, max_pages, lists)
+    return judge(listed, errors, warn_days, critical_days)
+
+
+def listings(client, vault_id, max_pages=None, lists=LISTS):
+    """({kind: [entries trimmed to name, enabled, exp and content type]}, errors): what judge() needs and the
+    Secrets store keeps. ARM returns 2 or 3 a page whatever $top asks (measured), so a big vault is many requests."""
+    errors, listed = [], {}
 
     def read(kind):
         if max_pages is None:
@@ -75,22 +88,37 @@ def expiry(client, vault_id, warn_days=30, critical_days=7, max_pages=None, list
         items, more = client.get_pages(f"{vault_id}/{kind}", KEYVAULT_API_VERSION, max_pages=max_pages,
                                        timeout=LIST_TIMEOUT_SECONDS)
         if more:
-            out["errors"].append(f"Only the first {len(items):,} {kind} were checked here (the vault has more); "
-                                 "Secrets & certificates checks them all.")
+            errors.append(f"Only the first {len(items):,} {kind} were checked here (the vault has more); "
+                          "Secrets & certificates checks them all.")
         return items
 
     for kind in lists:
         try:
             try:
-                listed[kind] = read(kind)
+                listed[kind] = [_trim(entry) for entry in read(kind)]
             except ArmTimeout:  # a vault's listing is sometimes slow once and fine the next time
-                listed[kind] = read(kind)
+                listed[kind] = [_trim(entry) for entry in read(kind)]
         except AccessDenied as error:
-            out["errors"].append(str(error))
+            errors.append(str(error))
         except ArmError as error:
             text = FIREWALL if "ForbiddenByFirewall" in str(error) else str(error).splitlines()[0]
-            if text not in out["errors"]:
-                out["errors"].append(text)
+            if text not in errors:
+                errors.append(text)
+    return listed, errors
+
+
+def _trim(entry):
+    props = entry.get("properties") or {}
+    attributes = props.get("attributes") or {}
+    return {"name": entry.get("name"), "properties": {"contentType": props.get("contentType"), "attributes": {
+        "exp": attributes.get("exp"), "enabled": attributes.get("enabled", True)}}}
+
+
+def judge(listed, errors, warn_days=30, critical_days=7, now=None):
+    """expiry()'s result from listings(): statuses and days worked out against `now`, so a kept listing stays right."""
+    now = now or datetime.now(timezone.utc)
+    out = {"warn_days": warn_days, "critical_days": critical_days, "errors": list(errors),
+           "certificates": [], "secrets": [], "keys": []}
     certificates = set()
     for entry in listed.get("secrets") or []:
         content_type = str((entry.get("properties") or {}).get("contentType") or "").lower()

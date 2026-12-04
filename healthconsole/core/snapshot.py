@@ -34,7 +34,7 @@ def _finish(client, graph, nodes, root_id, kind, title, depth, health_options, p
         root_id=root_id, tenant_id=identity.tenant_id, taken_by=identity.name,
         taken_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         depth=depth, nodes=nodes, edges=graph.edges, warnings=list(graph.warnings),
-        kind=kind, title=title, done=False,
+        kind=kind, title=title, done=False, apps=list(graph.apps),
     )
     if publish:
         publish(snap)

@@ -164,9 +164,11 @@ def test_without_the_api_container_insights_names_them_and_a_replicaset_is_its_d
         {"ControllerKind": "ReplicaSet", "ControllerName": "web-7d9f8c6b4"}, {"ControllerKind": "ReplicaSet", "ControllerName": "web-5c4b9d7f2"},
         {"ControllerKind": "DaemonSet", "ControllerName": "agent"}, {"ControllerKind": "Job", "ControllerName": "nightly-1"}])
     out = aks.namespace_workloads(FakeClient(), AKS + "-ci", "shop")
-    assert out["source"] == "Container Insights" and "Namespace == 'shop'" in sent[0]
+    assert out["source"] == "Container Insights" and 'Namespace == "shop"' in sent[0]
     assert out["workloads"] == [{"kind": "Deployment", "name": "web"}, {"kind": "DaemonSet", "name": "agent"}]
     assert "isn't reachable" in out["notes"][0]
+    aks.namespace_workloads(FakeClient(), AKS + "-ci2", "x' or 1==1 //")
+    assert 'Namespace == "x\' or 1==1 //"' in sent[1]  # a quote stays inside the string
 
 
 def test_new_relic_names_a_namespaces_workloads_from_its_container_samples():

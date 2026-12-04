@@ -5,10 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Azure Health Console</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M5 17h6l3-7 4 13 3-6h6' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<script>
-  // Before the stylesheet paints, so a picked theme shows at once instead of flashing the system one first.
-  (function () { try { var t = localStorage.getItem("ahc.theme"); if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t); } catch (e) {} })();
-</script>
+<script src="{{ asset('theme.js') }}"></script>
 <link rel="stylesheet" href="{{ asset('style.css') }}">
 <script src="{{ url_for('healthconsole.static', filename='vendor/chart-4.4.4.umd.min.js') }}"></script>
 </head>
@@ -159,6 +156,7 @@
   </span>
   <span id="scope-summary" class="muted"></span>
 </div>
+<div id="service-health" class="banner service-health-strip hidden" role="status" aria-label="Azure Service Health"></div>
 <section id="persona-first" class="persona-first hidden" aria-label="Pick how you use the console"></section>
 
 <section id="view-triage" class="view hidden">
@@ -223,7 +221,7 @@
   <div class="tab-tools inv-window-bar">
     <label class="inline" title="How far back steps 2 to 4 and Search logs look. Application Insights keeps 30 days by default (some components 90 days or more); changes go back 14 days">Look back <select id="inv-window"></select></label>
     <span class="showing muted" id="inv-showing"></span>
-    <nav id="inv-trail" class="inv-trail hidden" aria-label="Where you are in this investigation"></nav>
+    <nav id="inv-trail" class="inv-trail trail hidden" aria-label="Where you are in this investigation"></nav>
   </div>
   <nav class="subtabs" id="inv-subtabs" aria-label="Investigate views">
     <button type="button" data-inv-sub="flow" class="active">Failing requests</button>
@@ -349,7 +347,7 @@
       Entra ID, allows old TLS or HTTP, or isn't protected from deletion: checked by setting, so every resource type that
       has the setting is covered. Plus NSG rules open to the internet and public IPs on network interfaces.</p></details>
     <div id="sec-counters" class="counters"></div>
-    <div class="table-tools">
+    <div class="table-tools filters">
       <span class="muted">Show</span>
       <label class="inline"><input type="checkbox" data-sec-sev value="warning" checked> warnings</label>
       <label class="inline"><input type="checkbox" data-sec-sev value="info" checked> info</label>
@@ -373,7 +371,7 @@
   <details class="how-it-works"><summary>How this works</summary><p class="muted">Microsoft Defender for Cloud's findings for the scope in use, where they run, and what isn't scanned; plus platform
     checks that need no Defender. Read-only, with your own access.</p></details>
   <div id="vuln-summary" class="ov-cards"></div>
-  <div class="table-tools vuln-filters">
+  <div class="table-tools filters vuln-filters" data-no-clear>
     <input id="vuln-search" type="search" placeholder="CVE-2026-1234, package, resource, image or version" autocomplete="off"
            aria-label="Search findings by CVE, package, resource, container or image, or version" title="Several words: all must match. A full CVE ID matches exactly.">
     <label class="inline" title="VMs and containers running in AKS, not images only stored in a registry"><input type="checkbox" id="vuln-running" checked> only running</label>
@@ -396,14 +394,15 @@
   <div id="vuln-coverage"></div>
   </div>
   <div id="sec-audit" class="hidden">
+    <p id="audit-return" class="hidden"></p>
     <div class="view-head">
       <span id="audit-meta" class="muted"></span>
       <span class="spacer"></span>
-      <span class="head-actions"><span class="muted">Export</span>
+      <span class="head-actions"><span id="audit-export-label" class="muted">Export</span>
       <button id="audit-export-md" type="button">Markdown</button><button id="audit-export-csv" type="button">CSV</button><button id="audit-export-pdf" type="button">PDF</button>
       <button id="audit-refresh" type="button">Refresh</button></span>
     </div>
-    <details class="how-it-works"><summary>How this works</summary><p class="muted">The people (not apps or managed identities)
+    <details class="how-it-works"><summary>How this works</summary><p class="muted"><strong>People</strong>: the people
       who can do more than read <strong>without PIM</strong> in the scope's subscriptions: role assignments that are
       standing, or made through PIM as active with no end, assigned to the person or to a group they're in. A PIM
       activation, which ends by itself, doesn't count. What a role can do is worked out from its permissions, so custom
@@ -411,17 +410,30 @@
       actions, retired classic alert rules). One read of assignments and one of PIM-eligible roles per subscription,
       plus Microsoft Graph for group members. Read-only, with your own access. The last result per scope is kept on this
       machine, readable only by you, for <code>audit.keep_days</code> (7 by default) and opens at once with its age;
-      <strong>Refresh</strong> reads it again. Clear cached data removes it.</p></details>
+      <strong>Refresh</strong> reads it again. Clear cached data removes it.</p>
+      <p class="muted"><strong>Apps &amp; identities</strong>: app registrations, managed identities and other tenants'
+      apps with any Azure role in scope, from the same read (they don't use PIM, so every role counts); ones that only
+      read are listed last as <em>Only reads</em>. One with no Azure role at all isn't here: find it under Access → Check
+      someone's access. A
+      managed identity shows the resource it belongs to. <em>Where it's assigned</em> starts on roles given in the scope;
+      <em>inherited from above</em> shows those given on a management group (or the root) that still reach it. <em>Broad</em> marks one that manages access or changes
+      everything on a whole subscription or management group: worth checking it still needs that.</p></details>
     <div id="audit-saved"></div>
+    <div class="audit-view-row"><span class="seg" id="audit-view"><button type="button" data-audit-view="people">People</button><button type="button" data-audit-view="apps">Apps &amp; identities</button></span></div>
     <div id="audit-counters" class="counters"></div>
-    <div class="table-tools">
-      <input id="audit-filter" type="search" placeholder="Name or sign-in name" aria-label="Filter by the person's name or sign-in name">
+    <div class="table-tools filters">
+      <label class="inline audit-apps-only hidden" title="In scope: assigned on the scope's subscriptions, resource groups or resources. Inherited: assigned above them (a management group, the root, or a subscription when the scope is resource groups) and still reaching everything in scope. Whole tenant: every role an app holds in any subscription you can read, kept on this machine">Where it's assigned <select id="audit-where" aria-label="Where the role is assigned"><option value="scope">in scope</option><option value="inherited">inherited from above</option><option value="">both</option><option value="tenant">whole tenant</option></select></label>
+      <label class="inline" title="Roles given on this subscription or on anything inside it. Roles given above it (a management group) also reach it: Details → Who can act on it shows those">Subscription <select id="audit-sub" aria-label="Only roles given on this subscription or inside it"><option value="">all subscriptions</option></select></label>
+      <label class="inline" title="Roles given on this resource group or on a resource in it. Roles given above it also reach it: Details → Who can act on it shows those">Resource group <select id="audit-rg" aria-label="Only roles given on this resource group or inside it" disabled><option value="">pick a subscription first</option></select></label>
       <label class="inline">Role <select id="audit-role" aria-label="Only this role"><option value="">all roles</option></select></label>
-      <label class="inline">Group <select id="audit-group" aria-label="Only access through this group"><option value="">all groups</option></select></label>
-      <label class="inline" title="What the role is assigned on. A role on a subscription or resource group also covers every resource in it">Type <select id="audit-type" aria-label="Only roles assigned on this type"><option value="">all types</option></select></label>
-      <label class="inline" title="Assigned to the person, not through a group"><input type="checkbox" id="audit-direct"> only assigned directly</label>
-      <label class="inline" title="They hold this role standing and can also activate the same role through PIM, so the standing assignment can be removed"><input type="checkbox" id="audit-eligible"> only roles they could use PIM for instead</label>
-      <label class="inline"><input type="checkbox" id="audit-guests"> only guests</label>
+      <label class="inline audit-people-only">Group <select id="audit-group" aria-label="Only access through this group"><option value="">all groups</option></select></label>
+      <label class="inline" title="The kind of thing the role is given on. A role on a subscription or resource group also covers every resource in it">Role given on <select id="audit-type" aria-label="Only roles given on this kind of resource"><option value="">any kind of resource</option></select></label>
+      <label class="inline audit-apps-only hidden">Kind <select id="audit-kind" aria-label="Only this kind of identity"><option value="">all kinds</option></select></label>
+      <label class="inline audit-apps-only hidden" title="Manages access or changes everything on a whole subscription or management group"><input type="checkbox" id="audit-broad"> only broad</label>
+      <label class="inline audit-people-only" title="Assigned to the person, not through a group"><input type="checkbox" id="audit-direct"> only assigned directly</label>
+      <label class="inline audit-people-only" title="They hold this role standing and can also activate the same role through PIM, so the standing assignment can be removed"><input type="checkbox" id="audit-eligible"> only roles they could use PIM for instead</label>
+      <label class="inline audit-people-only"><input type="checkbox" id="audit-guests"> only guests</label>
+      <input id="audit-filter" type="search" placeholder="Name or sign-in name" aria-label="Filter by name">
     </div>
     <div id="audit-body"></div>
     <div id="audit-notes"></div>
@@ -518,7 +530,6 @@
     </div>
     <div id="message" class="message hidden"></div>
     <div id="summary" class="summary hidden"></div>
-    <div id="service-health" class="banner hidden"></div>
     </div>
     <div class="workspace">
       <div id="graph" class="graph"><p class="empty">Pick a resource, or click "check" next to a resource group, to see its health.
@@ -534,18 +545,25 @@
     <h2>Secrets &amp; certificates</h2>
     <span id="secrets-meta" class="muted"></span>
     <span class="spacer"></span>
+    <span id="secrets-export-label" class="muted"></span>
     <button id="secrets-export-md" type="button" disabled>Export Markdown</button>
     <button id="secrets-export-csv" type="button" disabled>Export CSV</button>
     <button id="secrets-export-pdf" type="button" disabled>Export PDF</button>
     <button id="secrets-refresh" type="button">Refresh</button>
   </div>
-  <p class="muted">Key Vault secrets, keys and certificates, plus App Service certificates, in the scope above.
-    Names and dates only; values are never read.</p>
+  <p class="muted"><strong>Key Vaults</strong>: Key Vault secrets, keys and certificates, plus App Service
+    certificates, in the scope above. <strong>App registrations</strong>: the secrets and certificates of the app
+    registrations whose apps hold an Azure role in the scope, and those you own wherever they're used (Show → all in
+    the tenant reads every one). Its roles opens what an app can do. Names and dates only; values
+    are never read.</p>
+  <div class="audit-view-row"><span class="seg" id="secrets-view"><button type="button" data-secrets-view="vaults">Key Vaults</button><button type="button" data-secrets-view="apps">App registrations</button></span></div>
   <div id="secrets-counters" class="counters"></div>
-  <div class="table-tools">
+  <div class="table-tools filters">
     <input id="secrets-filter" type="search" placeholder="Filter by name, vault, resource group, subscription…">
+    <label class="inline secrets-apps-only hidden" title="With a role in scope: their app holds an Azure role in the scope. You own: registrations you're an owner of, wherever they're used (one only used with a client secret holds no Azure role). All in the tenant: every app registration, read on demand">Show <select id="secrets-which" aria-label="Which app registrations"><option value="role">with a role in scope</option><option value="owned">you own</option><option value="all">all in the tenant</option></select></label>
     <label class="inline"><input id="secrets-long-expired" type="checkbox"> include items expired more than 90 days ago</label>
   </div>
+  <div id="secrets-kept"></div>
   <div id="secrets-body"></div>
 </section>
 
@@ -556,7 +574,7 @@
     <span class="spacer"></span>
     <button id="network-refresh" type="button">Refresh</button>
   </div>
-  <div class="table-tools"><input id="network-filter" type="search" placeholder="Filter VNets…"></div>
+  <div class="table-tools filters"><input id="network-filter" type="search" placeholder="Filter VNets…"></div>
   <div id="network-body"></div>
   <div id="vnet-detail"></div>
 </section>
@@ -568,7 +586,7 @@
     <span class="spacer"></span>
     <button id="sn-refresh" type="button">Refresh</button>
   </div>
-  <div class="table-tools">
+  <div class="table-tools filters">
     <input id="sn-filter-text" type="search" placeholder="Filter by number, text, group, resource…">
     <select id="sn-priority" aria-label="Priority">
       <option value="">All priorities</option><option value="1">P1 only</option><option value="2">P1–P2</option><option value="3">P1–P3</option>
@@ -610,7 +628,7 @@
     <div id="mon-q-out" class="q-out"></div>
   </div>
   <div id="mon-alerts">
-  <div class="table-tools">
+  <div class="table-tools filters">
     <input id="mon-filter-text" type="search" placeholder="Filter by entity, issue, account, resource…">
     <select id="mon-severity" aria-label="Severity">
       <option value="">Critical and warning</option><option value="critical">Critical only</option>
@@ -742,12 +760,12 @@
   </div>
   <div id="access-someone" class="hidden">
   <div class="table-tools">
-    <span class="muted">Another user's roles and groups in the subscriptions in scope, read with your own access. Nothing
-      is changed or saved.</span>
+    <span class="muted">Another user's, app's or managed identity's roles and groups in the subscriptions in scope, read
+      with your own access. Nothing is changed or saved.</span>
   </div>
   <div class="user-search">
-    <input id="user-search" type="search" placeholder="Find a user: name, sign-in name, mail or object ID (2 characters or more)"
-           autocomplete="off" aria-label="Search users" aria-controls="user-results">
+    <input id="user-search" type="search" placeholder="Find a user or app: any word of the name (e.g. tibco), sign-in name, mail, app ID or object ID"
+           autocomplete="off" aria-label="Search users and apps" aria-controls="user-results">
     <div id="user-results" class="search-results hidden" role="listbox"></div>
   </div>
   <div id="user-access"></div>
@@ -757,10 +775,10 @@
     <span class="muted">Your account's roles and groups.</span>
     <span class="spacer"></span>
     <a id="access-activate" data-portal="https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/azurerbac" href="https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/azurerbac" target="_blank" rel="noopener">Activate Azure roles in the portal</a>
-    <button id="access-refresh" type="button">Refresh</button>
+    <button id="access-refresh" type="button">Refresh</button> <span id="access-read" class="muted"></span>
   </div>
   <div id="access-cards" class="ov-cards"></div>
-  <div class="table-tools">
+  <div class="table-tools filters">
     <input id="pim-filter" type="search" placeholder="Filter by role, scope or group, e.g. reader prod">
     <label class="inline"><input id="pim-scope-only" type="checkbox" checked> only roles that cover the scope in use</label>
   </div>

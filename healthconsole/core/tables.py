@@ -74,7 +74,6 @@ def to_csv(doc):
 
 def to_pdf(doc, font_path=None):
     pdf = _Report(font_path)
-    pdf.alias_nb_pages()
     pdf.add_page()
     pdf.font(16, bold=True)
     pdf.cell(0, 8, pdf.clean(doc["title"]), new_x="LMARGIN", new_y="NEXT")

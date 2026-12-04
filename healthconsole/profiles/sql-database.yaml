@@ -5,6 +5,7 @@ states:
     warning: [Paused, Pausing, Resuming, Scaling]
     critical: [Offline, Suspect, EmergencyMode, Inaccessible]
 metrics:
+  - {name: dtu_consumption_percent, aggregation: Maximum, operator: GreaterThan, warn: 80, crit: 90, when_present: true}
   - {name: cpu_percent, aggregation: Average, operator: GreaterThan, warn: 80, crit: 90}
   - {name: workers_percent, aggregation: Average, operator: GreaterThan, warn: 80, crit: 90}
   - {name: sessions_percent, aggregation: Average, operator: GreaterThan, warn: 80, crit: 90}

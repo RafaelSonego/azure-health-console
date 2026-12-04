@@ -1,5 +1,5 @@
 """A resource group's health as one SVG diagram: bands by role, right-angle connectors, a colour per health status.
-Works on a snapshot's dicts (Snapshot.to_dict), so the page and a new tab draw the same picture. fold() decides what's
+Works on a snapshot's dicts (Snapshot.to_dict), so the page and the printable report draw the same picture. fold() decides what's
 drawn; the page's single-resource graph reads its result too."""
 import base64
 import hashlib
@@ -156,6 +156,7 @@ STYLE = """<style>
 .dg-why.st-critical { fill: var(--critical); } .dg-why.st-warning { fill: var(--warning); }
 .dg-edge:hover path { stroke: var(--accent); stroke-width: 2.2; opacity: 1; }
 .dg-edge-role path { stroke: var(--warning); stroke-dasharray: 5 4; opacity: .9; }
+.dg-app .dg-box { stroke-dasharray: 4 3; }
 .dg-arrow { fill: var(--muted); }
 .dg-label { font-size: 10px; fill: var(--muted); text-anchor: middle; }
 .dg-edge-role-label { fill: var(--warning); }
@@ -369,6 +370,7 @@ def render_svg(snapshot, show_all=False, title=""):
         if source in shown and e["target"] in shown and source != e["target"] and key not in seen:
             seen.add(key)
             edges.append({**e, "source": source, "label": label, "caption": caption})
+    nodes, edges = _with_apps(snapshot, nodes, edges, shown)
     links = {}
     for e in edges:
         links.setdefault(e["source"], []).append(e["target"])
@@ -416,6 +418,9 @@ def render_svg(snapshot, show_all=False, title=""):
                          *([f'Also holds: {"; ".join(roles[:6])}' + (f" (+{len(roles) - 6} more)" if len(roles) > 6 else "")] if roles else [])])
         cls = f'dg-node st-{status} tier-{taxonomy.tier(n["type"])}{" root" if n["id"] == root else ""}'
         search = escape(f'{n["name"]} {n["display_type"]} {taxonomy.names_for(n["type"])}'.lower())
+        if n.get("_app"):
+            out.append(_app_box(n, x, y, cls, search))
+            continue
         if p.get("small"):
             out.append(f'<g class="{cls}" data-id="{escape(n["id"])}" data-search="{search}" tabindex="0" role="button"><title>{escape(tip)}</title>'
                        f'<rect class="dg-box" x="{x:.0f}" y="{y:.0f}" width="{NODE_W}" height="{SMALL_H}" rx="8"/>'
@@ -455,6 +460,37 @@ def render_svg(snapshot, show_all=False, title=""):
     return "".join(out)
 
 
+def _with_apps(snapshot, nodes, edges, shown):
+    """The snapshot's apps from outside the picture (discovery._add_app_roles) as boxes with role arrows to the boxes
+    shown; one with nothing shown to point at is left out."""
+    nodes, edges = list(nodes), list(edges)
+    for app in snapshot.get("apps") or []:
+        targets = {t: roles for t, roles in (app.get("targets") or {}).items() if t in shown}
+        if not targets:
+            continue
+        nodes.append({"id": app["id"], "name": app.get("name") or app.get("object_id") or "app", "type": taxonomy.APP_TYPE,
+                      "display_type": app.get("kind_label") or "App", "status": "unknown", "_app": app})
+        for target, roles in targets.items():
+            text = ", ".join(roles)
+            edges.append({"source": app["id"], "target": target, "kind": "role", "label": text, "caption": text})
+    return nodes, edges
+
+
+def _app_box(n, x, y, cls, search):
+    """An app's box: no health of its own, so no dot; a click opens Security → Access audit on Apps & identities."""
+    app = n["_app"]
+    names = app.get("names") or []
+    tip = "\n".join([f'{n["name"]} — {n["display_type"]}',
+                     *([f'Belongs to {app["resource_label"]}'] if app.get("resource_label") else []),
+                     *([", ".join(names[:12]) + (f" (+{len(names) - 12} more)" if len(names) > 12 else "")] if names else []),
+                     "Click: who they are and what else they can do (Security → Access audit)"])
+    return (f'<g class="{cls} dg-app" data-id="{escape(n["id"])}" data-goto-audit="apps" data-search="{search}" tabindex="0" role="button">'
+            f'<title>{escape(tip)}</title><rect class="dg-box" x="{x:.0f}" y="{y:.0f}" width="{NODE_W}" height="{NODE_H}" rx="10"/>'
+            f'<rect class="dg-accent" x="{x:.0f}" y="{y:.0f}" width="5" height="{NODE_H}" rx="2.5"/>'
+            f'<text class="dg-name" x="{x + 18:.0f}" y="{y + 25:.0f}">{escape(short(n["name"], NAME_CHARS + 4))}</text>'
+            f'<text class="dg-type" x="{x + 18:.0f}" y="{y + 43:.0f}">{escape(short(n["display_type"], TYPE_CHARS))}</text></g>')
+
+
 def _legend(folded):
     """One line under the title: what the marks and colours mean, only the ones this picture uses."""
     items = [("role", "a role: who can reach what")]
@@ -479,53 +515,23 @@ def _legend(folded):
 
 
 STATIC = Path(__file__).resolve().parent.parent / "web" / "static"
-FOCUS_JS = STATIC / "diagram.js"
 THEME_END = "/* end of theme"
 
 
-def theme_css(light_only=False):
-    """The console's theme variables, read from style.css (everything above its end-of-theme marker), for a page that
-    doesn't load style.css: the diagram's own tab, or the printable report (light only, for paper)."""
+def theme_css():
+    """The console's light theme variables, read from style.css (the first block above its end-of-theme marker), for
+    the printable report, which doesn't load style.css."""
     css = (STATIC / "style.css").read_text(encoding="utf-8").split(THEME_END, 1)[0]
-    return css[:css.index("}") + 1] if light_only else css
+    return css[:css.index("}") + 1]
 
 
-PAGE = """<!doctype html><html><head><meta charset="utf-8">{csp}<title>{title}</title>
-<meta name="viewport" content="width=device-width, initial-scale=1"><style>
-{theme}
-body {{ margin: 0; background: var(--bg); color: var(--text); font: 13px -apple-system, sans-serif; }}
-.bar {{ position: sticky; top: 0; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: var(--bg);
-  border-bottom: 1px solid var(--border); }} .bar button {{ font: inherit; padding: 3px 10px; }}
-.wrap {{ padding: 16px; overflow: auto; }} .note {{ color: var(--muted); padding: 0 16px; }}
-</style></head><body><div class="bar"><strong>{title}</strong><span style="flex:1"></span>
-<input data-f type="search" placeholder="Filter: name or type" aria-label="Filter the diagram by name or type">
-<span id="fc"></span><button data-p="1" title="Light every critical or warning box and what it connects to">Problems</button>
-<button data-z="-1">−</button><span id="z">100%</span><button data-z="1">+</button><button data-z="0">Fit</button></div>
-<p class="note">{note}</p><div class="wrap" id="w">{svg}</div><script>{script}</script></body></html>"""
-SCRIPT = """
-const svg = document.querySelector("#w svg"), w0 = svg.viewBox.baseVal.width, h0 = svg.viewBox.baseVal.height;
-let z = 1; const set = (v) => {{ z = Math.max(0.2, Math.min(3, v)); svg.setAttribute("width", w0 * z);
-  svg.setAttribute("height", h0 * z); document.getElementById("z").textContent = Math.round(z * 100) + "%"; }};
-document.querySelector(".bar").addEventListener("click", (e) => {{ const d = e.target.dataset.z; if (d === undefined) return;
-  set(d === "0" ? (document.getElementById("w").clientWidth - 32) / w0 : z + Number(d) * 0.1); }});
-{focus}
-const focus = diagramFocus(document.getElementById("w"));
-document.querySelector("[data-p]").addEventListener("click", () => focus.problems());
-document.querySelector("[data-f]").addEventListener("input", (e) => {{ const n = focus.filter(e.target.value);
-  document.getElementById("fc").textContent = e.target.value.trim() ? n + " match" + (n === 1 ? "" : "es") : ""; }});
-"""
+def script_hash(script):
+    """A CSP source allowing exactly this inline script."""
+    return f"'sha256-{base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode()}'"
 
 
 def csp_meta(script=""):
-    """A page opened from a blob: runs as the console's origin; this lets only `script` run, nothing injected."""
-    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
-    allow = f"script-src 'sha256-{digest}'" if script else "script-src 'none'"
+    """The printable report, opened from a blob:, runs as the console's origin; this lets only `script` run."""
+    allow = f"script-src {script_hash(script)}" if script else "script-src 'none'"
     return (f'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; {allow}; '
             "style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'\">")
-
-
-def page(svg, title, note=""):
-    """The diagram as a page of its own (the page's "Open in new tab"), view-only, with zoom."""
-    script = SCRIPT.format(focus=FOCUS_JS.read_text(encoding="utf-8"))
-    return PAGE.format(title=escape(title), note=escape(note), svg=svg, theme=theme_css(), script=script,
-                       csp=csp_meta(script))

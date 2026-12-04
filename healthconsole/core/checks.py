@@ -1,5 +1,7 @@
 """Deeper sweeps that need one request per resource, so they run on demand with progress:
 secret, key and certificate expiry across many vaults, and the AKS fleet."""
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -83,37 +85,83 @@ def urgency(row):
 
 
 def keyvault_scan(client, subscriptions, warn_days, group_keys=None, progress=None, critical_days=7, max_vaults=None,
-                  max_pages=None, lists=keyvault.LISTS):
+                  max_pages=None, lists=keyvault.LISTS, store=None, force=False, publish=None):
     """Every secret, key and certificate expiry in scope: Key Vaults (one listing each) plus App Service
     certificates (one Resource Graph query). `max_vaults`/`max_pages` bound the work: vaults over the limit are named in
-    `skipped`, a list cut short is in `errors`."""
+    `skipped`, a list cut short is in `errors`. With `store` (keyvault_store.VaultStore) a vault read within its
+    refresh time comes from it and the rest (all, with `force`) are read busiest first and kept; `publish` gets the
+    list so far: the kept one at once, then as vaults finish."""
     report = progress or (lambda message: None)
     report("Listing Key Vaults")
     vaults = _resources(client, "microsoft.keyvault/vaults", subscriptions, group_keys)
     found_vaults, skipped = len(vaults), []
     if max_vaults is not None and len(vaults) > max_vaults:
         vaults, skipped = vaults[:max_vaults], vaults[max_vaults:]
+    base = {"vaults": len(vaults), "vaults_found": found_vaults, "skipped": [v["name"] for v in skipped],
+            "warn_days": warn_days, "critical_days": critical_days}
 
-    def scan(vault):
-        result = keyvault.expiry(client, vault["id"], warn_days, critical_days, max_pages=max_pages, lists=lists)
+    def judged(vault, listed, errors):
+        result = keyvault.judge(listed, errors, warn_days, critical_days)
         rows = [{"source": "Key Vault", "vault": vault["name"], "vault_id": vault["id"],
                  "resource_group": vault["resourceGroup"], "subscription_id": vault["subscriptionId"].lower(),
                  "kind": kind.rstrip("s"), **item} for kind in keyvault.KINDS for item in result.get(kind) or []]
         error = result["errors"][0].split("\n")[0] if result["errors"] else None
         return rows, (vault["name"], error) if error else None
 
-    outcomes = _run(vaults, scan, report, "Vault")
-    rows = [row for found, _ in outcomes for row in found]
-    errors = [f"{name}: {error}" for _, failed in outcomes if failed for name, error in [failed]]
+    per, lock, last = {}, threading.Lock(), [0.0]
+    for vault in vaults if store else []:
+        entry = store.get(vault["id"])
+        if entry:
+            per[vault["id"]] = judged(vault, entry["listed"], entry["errors"])
+    todo = [v for v in vaults if store is None or force or store.due(v["id"])]
+    if store:
+        todo.sort(key=lambda v: -store.size(v["id"]))
+    kept_at = [store.get(v["id"])["at"] for v in vaults if store and v not in todo and store.get(v["id"])]
+
+    def assemble():
+        rows = [row for found, _ in per.values() for row in found]
+        errors = [f"{name}: {error}" for _, failed in per.values() if failed for name, error in [failed]]
+        return add_rows({**base, "rows": [], "counts": {}, "errors": errors}, rows)
+
+    def scan(vault):
+        listed, errors = keyvault.listings(client, vault["id"], max_pages, lists)
+        if store and all(kind in listed for kind in lists):  # a list that failed is read again next time
+            store.put(vault["id"], listed, errors)
+        found = judged(vault, listed, errors)
+        with lock:
+            per[vault["id"]] = found
+            if publish and time.monotonic() - last[0] > 1:
+                last[0] = time.monotonic()
+                publish(assemble())
+        return found
+
+    if publish and per:
+        publish(assemble())
     try:
-        rows += _app_service_certificates(client, subscriptions, group_keys, warn_days, critical_days)
+        _run(todo, scan, report, "Vault")
+    finally:
+        if store:
+            store.save()
+    result = assemble()
+    try:
+        result = add_rows(result, _app_service_certificates(client, subscriptions, group_keys, warn_days, critical_days))
     except ArmError as error:
-        errors.append(f"App Service certificates: {str(error).splitlines()[0]}")
-    rows.sort(key=lambda r: (_ORDER.get(r["status"], 5), r["days_left"] if r["days_left"] is not None else 10**6))
-    counts = {status: sum(1 for r in rows if r["status"] == status) for status in (CRITICAL, WARNING, HEALTHY, INFO)}
-    counts["expired"] = sum(1 for r in rows if r["status"] == CRITICAL and r["days_left"] < 0)
-    return {"vaults": len(vaults), "vaults_found": found_vaults, "skipped": [v["name"] for v in skipped], "rows": rows,
-            "counts": counts, "errors": errors, "warn_days": warn_days, "critical_days": critical_days}
+        result["errors"].append(f"App Service certificates: {str(error).splitlines()[0]}")
+    if store:
+        result["kept"] = {"vaults": len(kept_at), "oldest": min(kept_at, default=None), "read": len(todo),
+                          "refresh_hours": store.refresh_hours}
+    return result
+
+
+def add_rows(result, rows, errors=()):
+    """`result` with more expiry rows (App registrations) merged in, sorted and counted again."""
+    result["rows"] = sorted(result["rows"] + list(rows),
+                            key=lambda r: (_ORDER.get(r["status"], 5), r["days_left"] if r["days_left"] is not None else 10**6))
+    result["errors"] = list(result["errors"]) + list(errors)
+    counts = {status: sum(1 for r in result["rows"] if r["status"] == status) for status in (CRITICAL, WARNING, HEALTHY, INFO)}
+    counts["expired"] = sum(1 for r in result["rows"] if r["status"] == CRITICAL and r["days_left"] < 0)
+    result["counts"] = counts
+    return result
 
 
 def aks_fleet(client, subscriptions, group_keys=None, with_detectors=False, progress=None, only_id=None, leftover_hours=24):

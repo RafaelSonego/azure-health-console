@@ -4,7 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from ..arm import AccessDenied, ArmError
+from ..arm import AccessDenied, ArmError, odata_string
 from ..health import RESOURCE_HEALTH_API_VERSION, _parse_severity
 from .. import alert_detail, ids
 
@@ -97,7 +97,7 @@ def _activity_log(client, resource_id, since, now=None):
     def one(i):
         upper = f" and eventTimestamp le '{edges[i + 1]}'" if edges[i + 1] else ""
         return client.get_pages(path, ACTIVITY_LOG_API_VERSION, params={
-            "$filter": f"eventTimestamp ge '{edges[i]}'{upper} and resourceUri eq '{resource_id}'",
+            "$filter": f"eventTimestamp ge '{edges[i]}'{upper} and resourceUri eq {odata_string(resource_id)}",
             "$select": ACTIVITY_LOG_FIELDS}, max_pages=max(1, ACTIVITY_LOG_PAGES // ACTIVITY_LOG_SLICES))
 
     with ThreadPoolExecutor(max_workers=ACTIVITY_LOG_SLICES) as pool:
@@ -133,6 +133,13 @@ def _before(text, cutoff):
         return False
 
 
+def is_access(operation_value):
+    """A role assignment or PIM change: Microsoft.Authorization/role* operations, and PIM's own audit events, which
+    carry a plain-text name ("Add member to role completed (PIM activation)") instead of a provider operation."""
+    value = (operation_value or "").lower()
+    return value.startswith("microsoft.authorization/role") or bool(value) and "/" not in value
+
+
 def operations(events, limit=100):
     """One row per operation: Azure logs Started, Accepted and Succeeded as separate events with one correlation ID."""
     by_operation = {}
@@ -145,6 +152,8 @@ def operations(events, limit=100):
             row = by_operation[key] = {"at": at, "operation": (event.get("operationName") or {}).get("localizedValue"),
                                        "status": None, "caller": event.get("caller"), "level": event.get("level"),
                                        "_last": ""}
+            if is_access(key[1]):
+                row["access"] = True
         row["at"] = min(filter(None, [row["at"], at]), default=None)
         if (at or "") >= row["_last"]:
             row["_last"] = at or ""

@@ -1,8 +1,11 @@
 """The console's own files on disk (settings, the watchlist, the cost store, summaries, the launch key): readable and
 writable only by the user who runs it, whatever their umask, and trusted only when no other account can change them.
 On Windows, per-user folders and their ACLs do this; the ownership checks below are POSIX only."""
+import gzip
+import json
 import os
 import stat
+import tempfile
 from pathlib import Path
 
 MAX_TRUSTED_BYTES = 1024 * 1024  # settings, profiles, the watchlist: a bigger file is refused, not parsed
@@ -126,3 +129,34 @@ def write_private_bytes(path, content, own_folder=False):
     with os.fdopen(handle, "wb") as out:
         out.write(content)
     os.chmod(path, 0o600)  # an existing file keeps its old mode through O_CREAT; make it private too
+
+
+def read_private_json(path, what):
+    """A gzipped JSON file the console wrote (`write_private_json`), or None when it's missing, unreadable, or one
+    another account could have swapped."""
+    try:
+        check_file(path, what)
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def write_private_json(path, data):
+    """`data` as gzipped JSON, 0600 in a `private_dir`, written to a temporary file first so a reader never sees half."""
+    write_private_gzip(path, json.dumps(data, separators=(",", ":")))
+
+
+def write_private_gzip(path, text):
+    """`write_private_json` for text already serialised (a store that serialises under its own lock)."""
+    path = Path(path)
+    private_dir(path.parent)
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
+    try:
+        os.chmod(temp, 0o600)
+        with os.fdopen(handle, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as out:
+            out.write(text.encode("utf-8"))
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise

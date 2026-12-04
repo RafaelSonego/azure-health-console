@@ -109,6 +109,11 @@ def kql_string(text):
     return json.dumps(str(text))
 
 
+def odata_string(text):
+    """An OData string literal: a quote inside it is doubled, so it can't end the string."""
+    return "'" + str(text).replace("'", "''") + "'"
+
+
 def kql_list(values):
     """A KQL dynamic array literal; JSON string escaping is valid KQL."""
     return f"dynamic({json.dumps(sorted(set(values)))})"

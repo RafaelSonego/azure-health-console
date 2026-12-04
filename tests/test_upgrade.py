@@ -177,3 +177,12 @@ def test_the_cli_upgrade_needs_no_settings_and_fails_loudly(tmp_path, monkeypatc
     with pytest.raises(SystemExit) as done:
         cli.main(["upgrade", "--to", "1.2.0", "--dry-run"])
     assert done.value.code == 0
+
+
+def test_a_chosen_version_on_a_brew_install_says_how_instead_of_running_brew():
+    """brew upgrade can't install a chosen version (a tap holds only its newest): it used to run anyway and say
+    'already installed'."""
+    said, runner, session = [], Runner(), GitHub({})
+    assert upgrade.run("1.7.0rc1", method="brew", session=session, runner=runner, out=said.append) == 1
+    assert runner.calls == [] and session.urls == []
+    assert 'pipx install --suffix=-rc "azure-health-console==1.7.0rc1"' in said[0]

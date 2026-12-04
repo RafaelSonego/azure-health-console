@@ -125,8 +125,35 @@ async function mergeCliTenants() {
     if (known.has(t.id)) { const option = [...select.options].find((o) => o.value === t.id); if (option) option.textContent = label; continue; }
     select.insertAdjacentHTML("beforeend", `<option value="${esc(t.id)}">${esc(label)}</option>`);
   }
+  select.value = state.tenant;
+  const cliName = (state.cliTenants.find((t) => t.id === state.tenant) || {}).name;
+  if (!state.tenantName && cliName && cliName !== state.tenant) $("account-tenant").textContent = `Tenant ${cliName}`;
+  for (const el of document.querySelectorAll("[data-other-tenants]")) el.innerHTML = otherTenantsHtml();
   renderSignOutItem();
 }
+
+// The tenant in use has no subscription: the CLI's other tenants that have some, the ones with saved scopes first.
+function otherTenantsHtml() {
+  const scoped = (t) => (state.scopedTenants || []).some((k) => [t.id, t.domain, t.name].some((n) => n && n.toLowerCase() === k));
+  const others = (state.cliTenants || []).filter((t) => t.id !== state.tenant && t.subscriptions > 0)
+    .sort((a, b) => scoped(b) - scoped(a) || b.subscriptions - a.subscriptions);
+  if (!others.length) {
+    return state.signinAvailable
+      ? "<p>Sign in to a tenant that has subscriptions: <strong>Account → Switch account or tenant</strong> (top right).</p>"
+      : "<p>Pick another tenant in <strong>Tenant</strong> (top bar).</p>";
+  }
+  return `<p>Switch to one that has some:</p><div class="start-saved">${others.map((t) => {
+    const count = `${t.subscriptions} subscription${t.subscriptions === 1 ? "" : "s"}`;
+    return `<button type="button" data-switch-tenant="${esc(t.id)}">${esc(t.name)} · ${count}${scoped(t) ? " · your saved scopes" : ""}</button>`;
+  }).join("")}</div>`;
+}
+document.addEventListener("click", (event) => {
+  const button = event.target.closest && event.target.closest("[data-switch-tenant]");
+  if (!button) return;
+  const select = $("tenant");
+  select.value = button.dataset.switchTenant;
+  select.dispatchEvent(new Event("change"));
+});
 
 // The account menu's Sign out names the account the page is using; hidden until the Azure CLI's list says which.
 function signedInAccount(tenant = state.tenant) {
@@ -364,23 +391,30 @@ function asOfHtml(readAt = null) {
   const now = new Date();
   const at = readAt ? new Date(readAt) : now;
   const minutes = Math.round((now - at) / 60000);
-  const age = minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`;
-  return `<span class="as-of" title="${esc(at.toLocaleString())}">as of ${esc(at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}${
+  const age = minutes >= 2880 ? `${Math.round(minutes / 1440)} days` : minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`;
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = at.toDateString() === now.toDateString() ? "" : `${at.toLocaleDateString([], { month: "short", day: "numeric" })} `;
+  return `<span class="as-of" title="${esc(at.toLocaleString())}">as of ${esc(day + time)}${
     minutes >= 2 ? ` · kept ${esc(age)} to spare Azure's limits (Refresh reads again)` : ""}</span>`;
+}
+
+// A notice in the corner, seen from any view: clickable when `onClick` is given, gone after `ms` (0: until removed).
+function toast(html, { onClick = null, ms = 20000 } = {}) {
+  let box = $("toasts");
+  if (!box) { box = document.createElement("div"); box.id = "toasts"; box.setAttribute("role", "status"); document.body.append(box); }
+  const el = document.createElement(onClick ? "button" : "div");
+  if (onClick) { el.type = "button"; el.addEventListener("click", () => { onClick(); el.remove(); }); }
+  el.className = `toast${onClick ? "" : " still"}`;
+  el.innerHTML = html;
+  box.append(el);
+  if (ms) setTimeout(() => el.remove(), ms);
+  return el;
 }
 
 // A job that finished while you were elsewhere: a notice that opens its view, gone after 20 s.
 function doneToast(view, text) {
   if (state.view === view) return;
-  let box = $("toasts");
-  if (!box) { box = document.createElement("div"); box.id = "toasts"; box.setAttribute("role", "status"); document.body.append(box); }
-  const toast = document.createElement("button");
-  toast.type = "button";
-  toast.className = "toast";
-  toast.textContent = `${text} · Open`;
-  toast.addEventListener("click", () => { showView(view); toast.remove(); });
-  box.append(toast);
-  setTimeout(() => toast.remove(), 20000);
+  toast(`${esc(text)} · Open`, { onClick: () => showView(view) });
 }
 
 function debounce(fn, wait = 350) {
