@@ -163,6 +163,23 @@ def test_triage_secrets_respects_the_vault_limit(tmp_path):
     assert again == {"job_id": forced["job_id"], "cached": True}
 
 
+def test_service_health_strip_reads_the_scope(tmp_path):
+    from flask import Flask
+    from healthconsole.core import config
+    from healthconsole.web import create_blueprint
+    from tests.test_report_web_config import WebClient
+    row = {"trackingId": "AAA", "title": "VM allocation failures", "eventType": "ServiceIssue", "lastUpdate": "1",
+           "impact": [{"ImpactedService": "Virtual Machines", "ImpactedRegions": [{"ImpactedRegion": "West Europe"}]}]}
+    client = WebClient(query_handlers=[("ServiceHealthResources", lambda q: [row])])
+    app = Flask("test")
+    app.register_blueprint(create_blueprint(lambda tenant: client, config.load(tmp_path / "none.yaml"),
+                                            config_file=tmp_path / "c.yaml", authorize=lambda: None))
+    test = app.test_client()
+    events = test.get(f"/api/service-health?subscription={SUB}").get_json()["events"]
+    assert [(e["title"], e["regions"]) for e in events] == [("VM allocation failures", ["West Europe"])]
+    assert test.get("/api/service-health").get_json() == {"events": []}  # no scope: nothing read
+
+
 def test_triage_service_health_is_one_row_per_title():
     import json
     rows = [{"title": "VM allocation failures", "eventType": "ServiceIssue", "phase": "active", "subscriptions": 2,
@@ -257,6 +274,23 @@ def test_browse_filter_finds_resources_in_scope_by_name_or_type():
     assert inventory.find_resources(client, "blue", []) == {"resources": [], "truncated": False}  # no scope: no query
     many = FakeClient(query_handlers=[("order by name asc", lambda kql: [aks] * 4)])
     assert inventory.find_resources(many, "blue", [SUB], limit=3)["truncated"] is True
+
+
+def test_browse_filter_tells_web_apps_from_function_apps():
+    from healthconsole.core import inventory
+
+    def site(name, kind):
+        return {"id": rid("rg", "Microsoft.Web/sites", name), "name": name, "type": "microsoft.web/sites", "kind": kind,
+                "resourceGroup": "rg", "subscriptionId": SUB}
+    rows = [site("shop", "app,linux"), site("jobs", "functionapp,linux"), site("flow", "functionapp,workflowapp"),
+            site("webapp-sync-func", "functionapp")]
+    client = FakeClient(query_handlers=[("order by name asc", lambda kql: rows)])
+    names = lambda text: sorted(r["name"] for r in inventory.find_resources(client, text, [SUB])["resources"])  # noqa: E731
+    assert names("web app") == ["shop"]
+    assert names("webapp") == ["webapp-sync-func"]  # still found by its own name
+    assert names("function app") == ["jobs", "webapp-sync-func"]
+    assert names("logic app") == ["flow"]
+    assert names("app service") == ["flow", "jobs", "shop", "webapp-sync-func"]
 
 
 def test_browse_lists_alert_rules_and_similar_apart_not_dropped():

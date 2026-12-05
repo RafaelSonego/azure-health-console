@@ -2,7 +2,8 @@
 import json
 
 from . import exposure, taxonomy
-from .arm import kql_list
+from .arm import ArmError, kql_list
+from .cache import TtlCache
 
 TENANTS_API_VERSION = "2022-12-01"
 SUBSCRIPTIONS_API_VERSION = "2022-12-01"
@@ -27,6 +28,29 @@ def list_subscriptions(client):
         "tenant_id": row.get("tenantId") or "",
     } for row in rows]
     return sorted(subscriptions, key=lambda sub: (sub["name"] or "").lower())
+
+
+_MG_NAMES = ("resourcecontainers | where type =~ 'microsoft.resources/subscriptions'"
+             " | mv-expand g = properties.managementGroupAncestorsChain"
+             " | project name = tolower(tostring(g.name)), displayName = tostring(g.displayName) | distinct name, displayName")
+_mg_names = TtlCache("management group names", 3600)
+
+
+def management_group_names(client):
+    """{management group ID: display name}, from the subscriptions' ancestor chains (Resource Graph doesn't list
+    management groups to a subscription-scoped query); every group above a subscription you can see, the root included."""
+    def load():
+        try:
+            rows = client.query(_MG_NAMES)
+        except ArmError:
+            return {}
+        return {r["name"]: r["displayName"] for r in rows if r.get("name") and r.get("displayName")}
+    return _mg_names.get_or_load(client.identity.tenant_id, load)
+
+
+def scope_names(client):
+    """Names for scopes.label: subscriptions by ID, plus management groups by ID."""
+    return {**management_group_names(client), **{s["id"]: s["name"] for s in list_subscriptions(client)}}
 
 
 def list_resource_groups(client, subscription_ids):
@@ -107,6 +131,8 @@ def find_resources(client, text, subscriptions, groups=None, limit=FIND_LIMIT):
         f" | order by name asc | take {limit + 1}",
         subscriptions=sorted(s.lower() for s in subscriptions),
     )
-    kept = [_resource(row) for row in rows[:limit] if not taxonomy.is_noise(row.get("type"))]
+    lowered = text.lower()
+    kept = [_resource(row) for row in rows[:limit] if not taxonomy.is_noise(row.get("type"))
+            and (lowered in (row.get("name") or "").lower() or lowered in taxonomy.names_for(row.get("type"), row.get("kind") or ""))]
     kept.sort(key=lambda r: (r["display_type"].lower(), (r["name"] or "").lower()))
     return {"resources": kept, "truncated": len(rows) > limit}

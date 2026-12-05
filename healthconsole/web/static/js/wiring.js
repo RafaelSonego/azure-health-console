@@ -130,7 +130,9 @@ $("rgs").addEventListener("click", (event) => {
   if (page) { showSubscriptionSummary(page.dataset.subSummary); return; }
   const sub = event.target.closest("[data-sub-toggle]");
   if (sub) {
-    state.subOpen[sub.dataset.subToggle] = sub.getAttribute("aria-expanded") !== "true";
+    const id = sub.dataset.subToggle, opening = sub.getAttribute("aria-expanded") !== "true";
+    if ($("rg-filter").value.trim()) state.findSubClosed[opening ? "delete" : "add"](id);  // folded for this filter only
+    else state.subOpen[id] = opening;
     renderGroups();
     return;
   }
@@ -211,12 +213,14 @@ const GS_TYPES = 8;  // resource types the group summary shows as tiles before "
 // A group picked on the left: what's in it, and Check this group. A check, or opening a resource, replaces it.
 function showGroupSummary(key) {
   state.groupSummary = key;
+  state.subSummary = null;
   document.querySelector("#view-browse main").classList.add("showing-group");
   renderGroupSummary();
 }
 
 function hideGroupSummary() {
   state.groupSummary = null;
+  state.subSummary = null;
   document.querySelector("#view-browse main").classList.remove("showing-group");
   $("group-summary").classList.add("hidden");
 }
@@ -261,14 +265,17 @@ function renderGroupSummary() {
     <div class="gs-cards">${costSlot(`/subscriptions/${group.subscription_id}/resourceGroups/${group.name}`)}${accessHereSlot(`/subscriptions/${group.subscription_id}/resourceGroups/${group.name}`)}
     <div class="card gs-explain"><h3>What "Check this group" does</h3>
       <p class="muted">Reads every resource's health, then lists them worst first, with what changed against last week above
-        the table. Pick a resource on the left to look at just that one instead.</p></div></div>`;
+        the table. Pick a resource on the left to look at just that one instead.</p></div></div>
+    ${holdersSlot(`/subscriptions/${group.subscription_id}/resourceGroups/${group.name}`)}`;
   fillAccessHere($("group-summary"));
+  fillHolders($("group-summary"));
   fillCost($("group-summary"));
 }
 
 // A subscription, from the crumb above a group: its groups in scope, and your access there.
 function showSubscriptionSummary(subId) {
   state.groupSummary = null;
+  state.subSummary = subId;
   document.querySelector("#view-browse main").classList.add("showing-group");
   const groups = appliedGroups().filter((g) => g.subscription_id === subId);
   $("group-summary").classList.remove("hidden");
@@ -276,8 +283,10 @@ function showSubscriptionSummary(subId) {
     <div class="gs-head"><h2>${esc(subName(subId))}</h2>
       <span class="muted">Subscription · ${esc(subId)} · ${groups.length} resource group(s) in scope</span></div>
     <div class="gs-cards">${costSlot(`/subscriptions/${subId}`)}${accessHereSlot(`/subscriptions/${subId}`)}
-      <div class="card gs-explain"><h3>Its resource groups</h3><p class="muted">Pick one on the left to see what's in it and check it.</p></div></div>`;
+      <div class="card gs-explain"><h3>Its resource groups</h3><p class="muted">Pick one on the left to see what's in it and check it.</p></div></div>
+    ${holdersSlot(`/subscriptions/${subId}`)}`;
   fillAccessHere($("group-summary"));
+  fillHolders($("group-summary"));
   fillCost($("group-summary"));
 }
 

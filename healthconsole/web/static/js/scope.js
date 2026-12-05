@@ -184,6 +184,7 @@ const reloadAfterScope = debounce(() => {
   if (state.view === "servicenow") loadServiceNow();
   state.monLoaded = false;
   if ((state.view || "").startsWith("tool-")) loadMonitors();
+  loadServiceHealth();
   state.secretsLoaded = "";  // one read per vault: only where it's opened, never behind every Apply
   if (state.view === "secrets") loadSecrets();
 }, 500);
@@ -331,10 +332,13 @@ function inUseFirst(rows, inUse, render) {
     <div class="pick-head">Others (${rows.length - first.length})</div>${rows.filter((r) => !inUse(r)).map(render).join("")}`;
 }
 
-// The subscriptions the picker's filter shows; All and Clear act on these alone while a filter is typed.
+// The subscriptions the picker's filter shows; All and Clear act on these alone while a filter is typed. The name is
+// what's seen, so a few characters match names only; the ID (hidden) from 8, a GUID's first block, for a pasted one.
+const SUB_ID_MIN = 8;
+const subIdMatch = (s, filter) => filter.length >= SUB_ID_MIN && s.id.toLowerCase().includes(filter);
 function shownSubscriptions() {
-  const filter = $("sub-filter").value.toLowerCase();
-  return state.subscriptions.filter((s) => !filter || s.name.toLowerCase().includes(filter) || s.id.includes(filter));
+  const filter = $("sub-filter").value.trim().toLowerCase();
+  return state.subscriptions.filter((s) => !filter || s.name.toLowerCase().includes(filter) || subIdMatch(s, filter));
 }
 
 function renderSubscriptions() {
@@ -343,11 +347,14 @@ function renderSubscriptions() {
   $("subs-all").textContent = filtered ? `All shown (${rows.length})` : "All";
   $("subs-none").textContent = filtered ? "Clear shown" : "Clear";
   const applied = state.applied ? state.applied.subs : new Set();
+  const filter = $("sub-filter").value.trim().toLowerCase();
+  const byId = (s) => !s.name.toLowerCase().includes(filter) && subIdMatch(s, filter);  // say why a row with no match in its name is here
   $("subs").innerHTML = inUseFirst(rows, (s) => applied.has(s.id), (s) => `<div class="sub-row">
       <label><input type="checkbox" data-id="${esc(s.id)}" ${state.scope.subs.has(s.id) ? "checked" : ""}>
-        <span>${esc(s.name)}</span>
+        <span>${esc(s.name)}</span>${filter && byId(s) ? ` <span class="sub" title="Matched by its subscription ID">${esc(s.id)}</span>` : ""}
         ${s.state !== "Enabled" ? `<span class="sub">${esc(s.state)}</span>` : ""}</label></div>`)
-    || '<p class="muted">No subscriptions match.</p>';
+    || (state.subscriptions.length ? '<p class="muted">No subscriptions match.</p>'
+      : `<p class="muted">This tenant has no subscription you can read.</p><div data-other-tenants>${otherTenantsHtml()}</div>`);
 }
 
 const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });

@@ -114,6 +114,7 @@ async function loadAccess(refresh = false) {
     state.accessRows = data.rows;
     renderPimRows();
     renderAccessCards();
+    $("access-read").textContent = `read ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   } catch (error) {
     $("pim-body").innerHTML = noticeHtml(error);
   }
@@ -218,7 +219,15 @@ $("groups-body").addEventListener("click", (event) => {
   if (more) { showMore(more); renderGroupsList(); }
 });
 
-$("access-refresh").addEventListener("click", () => loadAccess(true));
+// Refresh reads everything again (your groups too): the button says so until it's done, then when it was read.
+$("access-refresh").addEventListener("click", async () => {
+  const button = $("access-refresh");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "Reading again…";
+  $("current-body").innerHTML = loading("Reading the roles you have now…");
+  try { await loadAccess(true); } finally { button.disabled = false; button.textContent = "Refresh"; }
+});
 document.addEventListener("click", (event) => {
   const go = event.target.closest && event.target.closest(".pim-hints [data-goto]");
   if (go) showView(go.dataset.goto);

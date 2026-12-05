@@ -1,11 +1,11 @@
 """Access audit: the people who can change things, manage access or read data without going through PIM, in the
-scope's subscriptions. Per subscription, one read of Azure's role assignment instances (every assignment at, below
+scope's subscriptions, and the apps and managed identities that can. Per subscription, one read of Azure's role assignment instances (every assignment at, below
 and inherited above it, plain or through PIM) and one of PIM-eligible ones; each role classified by what its
 permissions allow, not by its name; groups opened to their users with Microsoft Graph. Read-only throughout."""
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from . import graph, inventory, pim, scopes, taxonomy
+from . import app_identities, graph, inventory, pim, scopes, taxonomy
 from .arm import AccessDenied, ArmError, Cancelled
 from .user_access import _allows, _pattern, capabilities, role_names, role_permissions
 
@@ -14,19 +14,21 @@ ELIGIBLE_PATH = "/subscriptions/{sub}/providers/Microsoft.Authorization/roleElig
 PARALLEL = 8
 MAX_SUBSCRIPTIONS = 100  # two reads each; above this the page asks first
 # Worst first: what each level lets someone do without PIM.
-LEVELS = ("manage_access", "change_all", "credentials", "data_write", "data_read", "change_some", "unknown")
+LEVELS = ("manage_access", "change_all", "credentials", "data_write", "data_read", "change_some", "unknown", "reads")
 LEVEL_LABELS = {"manage_access": "Manages access", "change_all": "Changes everything",
                 "credentials": "Gets keys or secrets, or signs in", "data_write": "Changes data", "data_read": "Sees data",
-                "change_some": "Changes some things", "unknown": "Role not readable"}
+                "change_some": "Changes some things", "unknown": "Role not readable",
+                "reads": "Only reads"}
 PEOPLE = ("User", "Group")
+APPS = ("ServicePrincipal",)
 # Ignored by default: on a cluster with Entra ID it only hands out the kubeconfig; without Entra ID it's admin access.
 USER_CREDENTIAL = "microsoft.containerservice/managedclusters/listclusterusercredential/action"
 _NO_ENTRA = ("resources | where type =~ 'microsoft.containerservice/managedclusters'"
              " | where isempty(tostring(properties.aadProfile)) | project id = tolower(id), name")
-# Every assignment to a person or group that Resource Graph holds: it covers subscriptions where the instances read is
+# Every assignment to a person, group or app that Resource Graph holds: it covers subscriptions where the instances read is
 # refused (no Reader on the subscription) and the few assignments the instances API leaves out.
 _GRAPH_ASSIGNMENTS = ("authorizationresources | where type =~ 'microsoft.authorization/roleassignments'"
-                      " | extend principalType = tostring(properties.principalType) | where principalType in ('User', 'Group')"
+                      " | extend principalType = tostring(properties.principalType) | where principalType in ('User', 'Group', 'ServicePrincipal')"
                       " | project scope = tostring(properties.scope), principalId = tolower(tostring(properties.principalId)),"
                       " principalType, roleGuid = tolower(extract(@'([0-9a-fA-F-]{36})$', 1, tostring(properties.roleDefinitionId))),"
                       " subscriptionId = tolower(subscriptionId)")
@@ -44,7 +46,10 @@ _CONDITIONS = ("authorizationresources | where type =~ 'microsoft.authorization/
                " | project scope = tolower(tostring(properties.scope)), principal = tolower(tostring(properties.principalId)),"
                " roleGuid = tolower(extract(@'([0-9a-fA-F-]{36})$', 1, tostring(properties.roleDefinitionId))),"
                " condition = tostring(properties.condition)")
-_DATA_WRITE = re.compile(r"(/write|/delete|/\*|^\*)$")
+# Data actions that change data: write/delete/*, or an /action whose verb changes it (sending or taking messages,
+# adding or moving blobs, setting a secret), from the verbs built-in roles use. Using a service (query, chat) only sees.
+_DATA_WRITE = re.compile(r"(/write|/delete|/\*|^\*)$|/(send|receive|process|add|move|upload|publish|import|ingest|setsecret"
+                         r"|[a-z]*(write|delete|update|create|modify|restore|takeownership)[a-z]*)/action$")
 # Handing over access itself: keys, credentials, connection strings, SAS, a machine's sign-in, a secret's value.
 _CREDENTIALS = re.compile(r"/(list\w*(keys|credentials?|secrets|connectionstrings|sas)|readonlykeys|get\w*(credentials?|secrets?)"
                           r"|begingetaccess|generate\w*token|\w*loginasadmin)/action$")
@@ -171,8 +176,8 @@ def _policy_name(row):
 
 
 def _vault_policies(client, token_provider, subscriptions, notes):
-    """(rows like assignments for people and groups, orphaned entries): each vault's access policies, the object
-    behind each entry looked up in Microsoft Graph (deleted ones are orphaned, apps left out)."""
+    """(rows like assignments for people, groups and apps, orphaned entries): each vault's access policies, the
+    object behind each entry looked up in Microsoft Graph (deleted ones are orphaned)."""
     try:
         entries = client.query(_VAULT_POLICIES, subscriptions=subscriptions, limit=GRAPH_LIMIT)
     except ArmError as error:
@@ -199,6 +204,8 @@ def _vault_policies(client, token_provider, subscriptions, notes):
         elif obj and obj["type"] in ("user", "group"):
             rows.append({**row, "principal_type": obj["type"].capitalize(), "principal_name": obj["name"],
                          "principal_mail": obj["upn"]})
+        elif obj and obj["type"] == "servicePrincipal":
+            rows.append({**row, "principal_type": "ServicePrincipal", "principal_name": obj["name"]})
     vaults = len({e["id"] for e in entries})
     if vaults:
         notes.append(f"{vaults} Key Vault(s) still use access policies: their entries that read or change secrets, keys "
@@ -391,11 +398,62 @@ def _upgrade_user_credential(row, permissions, clusters, rank):
                        f"{', '.join(covered[:5])}{'…' if len(covered) > 5 else ''}")
 
 
+def role_levels(client, role_ids, ignore=()):
+    """{role id: level} for these roles ("unknown" when a role's permissions can't be read)."""
+    permissions = role_permissions(client, set(role_ids))
+    return {r: level(permissions[r], ignore) if r in permissions else "unknown" for r in role_ids}
+
+
+def _inherited(scope, groups):
+    """True for a role assigned above the scope: a management group or the root, or a subscription when the scope is
+    narrowed to resource groups."""
+    kind = scopes.kind(scope)
+    return kind in ("management group", "tenant root") or bool(groups and kind == "subscription")
+
+
+def _apps(token_provider, rows, sub_names, notes, groups=None):
+    """(apps, deleted ids): one entry per service principal with its roles, worst first; `broad` when it manages
+    access or changes everything on a whole subscription, management group or the tenant root."""
+    try:
+        found = graph.service_principals(token_provider, {r["principal_id"] for r in rows})
+    except ArmError as error:
+        found = None
+        notes.append(f"Microsoft Graph didn't name the apps and managed identities: {str(error).splitlines()[0][:200]}")
+    deleted = set() if found is None else {r["principal_id"] for r in rows} - set(found)
+    return build_apps(rows, found, app_identities.tenant_of(token_provider), sub_names, groups, deleted), deleted
+
+
+def build_apps(rows, found, tenant, sub_names, groups=None, deleted=()):
+    """The Apps & identities list from role rows ({principal_id, principal_name, role, role_id, level, scope, end,
+    condition}) and `found` (graph.service_principals; None: not named). Shared with app_roles' whole-tenant list."""
+    rank, apps = {key: i for i, key in enumerate(LEVELS)}, {}
+    for row in rows:
+        if row["principal_id"] in deleted:
+            continue
+        sp = (found or {}).get(row["principal_id"])
+        app = apps.setdefault(row["principal_id"], {**app_identities.describe(sp, tenant, row["principal_id"]), "items": []})
+        app["name"] = app["name"] or row["principal_name"]
+        rtype, type_label = resource_type(row["scope"])
+        app["items"].append({"role": row["role"] or row["role_id"], "role_id": row["role_id"], "level": row["level"],
+                             "scope": row["scope"], "scope_label": scopes.label(row["scope"], sub_names),
+                             "scope_type": scopes.kind(row["scope"]), "resource_type": rtype, "type_label": type_label,
+                             "via": "", "until": row.get("end"), "eligible_too": False, "condition": row.get("condition", ""),
+                             "note": row.get("note", ""), "pim_unknown": False,
+                             "inherited": _inherited(row["scope"], groups)})
+    for app in apps.values():
+        app["items"].sort(key=lambda i: (rank[i["level"]], i["scope"].count("/"), i["scope_label"].lower()))
+        app["level"] = app["items"][0]["level"]
+        app["broad"] = sum(1 for i in app["items"] if i["level"] in app_identities.BROAD_LEVELS
+                           and i["scope_type"] in ("subscription", "management group", "tenant root"))
+    return sorted(apps.values(), key=lambda a: (-bool(a["broad"]), rank[a["level"]], -len(a["items"]), (a["name"] or "").lower()))
+
+
 def audit(client, token_provider, subscriptions, groups=None, ignore=(), progress=None):
-    """{"people": [...], "summary", "notes"}: one entry per person with what they can do without PIM, worst first."""
+    """{"people": [...], "apps": [...], "summary", "notes"}: one entry per person with what they can do without PIM,
+    and per app or managed identity with what its roles allow, worst first."""
     notes = ["Group memberships made through PIM for Groups can't be told apart here (Microsoft Graph needs a "
              "permission the Azure CLI sign-in doesn't have), so a person in a group is listed as standing."]
-    sub_names = {s["id"]: s["name"] for s in inventory.list_subscriptions(client)}
+    sub_names = inventory.scope_names(client)
     assigned, eligible, refused = _read_all(client, subscriptions, progress, notes)
     if progress:
         progress("Checking against Resource Graph")
@@ -403,7 +461,7 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
     still = _fill_refused(client, refused, graph_rows, assigned, eligible, notes) if refused else set()
     _merge(graph_rows, assigned, refused, still)
     eligible = list(eligible.values())
-    kept = [r for r in assigned.values() if r["principal_type"] in PEOPLE and r["assignment_type"] != "Activated"
+    kept = [r for r in assigned.values() if r["principal_type"] in PEOPLE + APPS and r["assignment_type"] != "Activated"
             and _in_groups(r["scope"], groups)]
     policy_rows, policy_orphans = _vault_policies(client, token_provider, subscriptions, notes)
     kept += [r for r in policy_rows if _in_groups(r["scope"], groups)]
@@ -423,10 +481,15 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
         row["level"] = level(permissions[row["role_id"]], ignore) if row["role_id"] in permissions else "unknown"
         if clusters:
             _upgrade_user_credential(row, permissions.get(row["role_id"]) or [], clusters, rank)
+    for row in kept:  # an app that only reads is still listed, so every app with a role can be found
+        row["level"] = row["level"] or ("reads" if row["principal_type"] in APPS else "")
     kept = [r for r in kept if r["level"]]
     conditions = _conditions(client, notes)
     for row in kept:
         row["condition"] = conditions.get((row["scope"].lower(), row["role_id"], row["principal_id"]), "")
+    if progress:
+        progress("Naming apps and managed identities")
+    apps, deleted_apps = _apps(token_provider, [r for r in kept if r["principal_type"] in APPS], sub_names, notes, groups)
     if progress:
         progress("Opening groups to their members")
     group_ids = {r["principal_id"] for r in kept if r["principal_type"] == "Group"}
@@ -439,11 +502,12 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
     orphaned = [{"principal_id": r["principal_id"], "principal_type": r["principal_type"], "role": r["role"],
                  "level": r["level"], "scope": r["scope"], "scope_label": scopes.label(r["scope"], sub_names),
                  "type_label": resource_type(r["scope"])[1]}
-                for r in kept if r["principal_id"] in (deleted_users | deleted_groups)]
+                for r in kept if r["principal_id"] in (deleted_users | deleted_groups | deleted_apps)]
     orphaned += [{"principal_id": r["principal_id"], "principal_type": "deleted", "role": r["role"], "level": r["level"],
                   "scope": r["scope"], "scope_label": scopes.label(r["scope"], sub_names), "type_label": "Key Vault"}
                  for r in policy_orphans if _in_groups(r["scope"], groups)]
-    kept = [r for r in kept if r["principal_id"] not in (deleted_users | deleted_groups)]
+    app_rows = [r for r in kept if r["principal_type"] in APPS and r["principal_id"] not in deleted_apps]
+    kept = [r for r in kept if r["principal_type"] in PEOPLE and r["principal_id"] not in (deleted_users | deleted_groups)]
 
     eligible_by_user = {}
     for row in eligible:
@@ -482,6 +546,10 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
                "guests": sum(1 for p in ordered if p.get("guest")),
                "eligible_too": sum(1 for p in ordered if p["eligible_too"]),
                "time_limited": sum(1 for p in ordered for i in p["items"] if i["until"]),
-               "orphaned": len(orphaned), "refused_subscriptions": len(refused)}
+               "orphaned": len(orphaned), "refused_subscriptions": len(refused),
+               "apps": len(apps), "app_assignments": len(app_rows), "broad": sum(1 for a in apps if a["broad"]),
+               "app_levels": {key: sum(1 for a in apps if a["level"] == key) for key in LEVELS},
+               "app_kinds": {key: sum(1 for a in apps if a["kind"] == key) for key in app_identities.KINDS}}
     orphaned.sort(key=lambda o: (rank[o["level"]], o["scope_label"].lower()))
-    return {"people": ordered, "orphaned": orphaned, "summary": summary, "notes": notes, "labels": LEVEL_LABELS}
+    return {"people": ordered, "apps": apps, "orphaned": orphaned, "summary": summary, "notes": notes, "labels": LEVEL_LABELS,
+            "kind_labels": app_identities.KINDS}

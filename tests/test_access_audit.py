@@ -8,6 +8,9 @@ SUB_A, SUB_B = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-
 MG = "/providers/Microsoft.Management/managementGroups/platform"
 ANN, BOB, CID, DEE, EVE, FAY, GUS, HAL = (f"aaaaaaaa-0000-0000-0000-00000000000{i}" for i in range(1, 9))
 OPS, APP = "bbbbbbbb-0000-0000-0000-000000000001", "cccccccc-0000-0000-0000-000000000001"
+VM_ID, APP_GONE = "cccccccc-0000-0000-0000-000000000002", "cccccccc-0000-0000-0000-000000000003"
+APP_READER = "cccccccc-0000-0000-0000-000000000004"
+VM = f"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/vm-rg/providers/Microsoft.Compute/virtualMachines/vm-1"
 OWNER, CONTRIBUTOR, READER, SUPPORT, SECRETS, AKS_USER = (f"dddddddd-0000-0000-0000-00000000000{i}" for i in range(1, 7))
 CUSTOM = "eeeeeeee-0000-0000-0000-000000000001"
 ROLES = {
@@ -39,6 +42,10 @@ ASSIGNED = {
             instance(OPS, "Group", CONTRIBUTOR, f"/subscriptions/{SUB_A}/resourceGroups/app-rg", name="ops"),
             instance(OPS, "Group", CONTRIBUTOR, MG, name="ops"),  # inherited: repeats under every subscription
             instance(APP, "ServicePrincipal", OWNER, f"/subscriptions/{SUB_A}"),
+            instance(VM_ID, "ServicePrincipal", SECRETS, f"/subscriptions/{SUB_A}/resourceGroups/kv-rg"),
+            instance(VM_ID, "ServicePrincipal", READER, f"/subscriptions/{SUB_A}"),
+            instance(APP_GONE, "ServicePrincipal", CONTRIBUTOR, f"/subscriptions/{SUB_A}/resourceGroups/app-rg"),
+            instance(APP_READER, "ServicePrincipal", READER, f"/subscriptions/{SUB_A}"),
             instance(CID, "User", OWNER, f"/subscriptions/{SUB_A}", assignment="Activated"),
             instance(DEE, "User", READER, f"/subscriptions/{SUB_A}"),
             instance(EVE, "User", SUPPORT, f"/subscriptions/{SUB_A}"),
@@ -74,6 +81,18 @@ class AuditClient(FakeClient):
         return None
 
 
+SPS = {APP: {"id": APP, "app_id": "app-1", "name": "deploy-pipeline", "type": "Application", "owner_tenant": "tenant-1",
+             "resource_id": "", "user_assigned": False, "enabled": True},
+       VM_ID: {"id": VM_ID, "app_id": "app-2", "name": "vm-1", "type": "ManagedIdentity", "owner_tenant": "",
+               "resource_id": VM, "user_assigned": False, "enabled": True},
+       APP_READER: {"id": APP_READER, "app_id": "app-4", "name": "esl-apim-audience", "type": "Application",
+                    "owner_tenant": "tenant-1", "resource_id": "", "user_assigned": False, "enabled": True}}
+
+
+def service_principals(provider, object_ids):
+    return {i: SPS[i] for i in object_ids if i in SPS}
+
+
 def user(user_id, guest=False):
     return {"id": user_id, "name": PEOPLE[user_id], "upn": f"{PEOPLE[user_id].lower()}@example.com", "mail": "",
             "enabled": True, "guest": guest}
@@ -85,6 +104,7 @@ def run(monkeypatch):
     monkeypatch.setattr(graph, "group_users", lambda provider, group_id: [user(BOB, guest=True), user(ANN)])
     monkeypatch.setattr(graph, "user", lambda provider, user_id: user(user_id))
     monkeypatch.setattr(graph, "group", lambda provider, group_id: {"id": group_id, "name": "ops"})
+    monkeypatch.setattr(graph, "service_principals", service_principals)
     return lambda **kw: access_audit.audit(AuditClient(), FakeTokens(), [SUB_A, SUB_B],
                                            ignore=config.DEFAULTS["audit"]["ignore_actions"], **kw)
 
@@ -104,6 +124,22 @@ def test_levels_come_from_what_a_role_allows_not_its_name():
     assert access_audit.level(ROLES[AKS_USER][1]) == "credentials"
     assert access_audit.level(ROLES[SUPPORT][1]) == "change_some"  # support requests count unless ignored
     assert access_audit.level(ROLES[SUPPORT][1], ignore=["Microsoft.Support/*"]) == ""
+
+
+@pytest.mark.parametrize("data_action, expected", [
+    ("Microsoft.ServiceBus/*/send/action", "data_write"),  # Service Bus Data Sender
+    ("Microsoft.ServiceBus/*/receive/action", "data_write"),  # receiving takes the message off the queue
+    ("Microsoft.EventHub/*/send/action", "data_write"),
+    ("Microsoft.Storage/storageAccounts/queueServices/queues/messages/process/action", "data_write"),
+    ("Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action", "data_write"),
+    ("Microsoft.FileShares/fileShares/files/modifypermissions/action", "data_write"),
+    ("Microsoft.HealthcareApis/services/fhir/resources/hardDelete/action", "data_write"),
+    ("Microsoft.CognitiveServices/accounts/OpenAI/deployments/chat/completions/action", "data_read"),  # using it
+    ("Microsoft.CognitiveServices/accounts/Language/query-text/action", "data_read"),
+    ("Microsoft.FileShares/fileShares/readFileBackupSemantics/action", "data_read"),
+])
+def test_a_data_action_changes_data_by_its_verb(data_action, expected):
+    assert access_audit.level([{"dataActions": [data_action]}]) == expected
 
 
 @pytest.mark.parametrize("permissions, expected", [
@@ -161,6 +197,32 @@ def test_audit_lists_people_who_can_do_more_than_read_without_pim(run):
     assert result["summary"]["eligible_too"] == 1 and result["summary"]["guests"] == 1
 
 
+def test_apps_and_managed_identities_are_listed_apart_from_people(run):
+    result = run()
+    apps = {a["name"]: a for a in result["apps"]}
+    assert set(apps) == {"deploy-pipeline", "vm-1", "esl-apim-audience"}  # the deleted one is orphaned
+    pipeline, vm = apps["deploy-pipeline"], apps["vm-1"]
+    assert (pipeline["kind"], pipeline["level"], pipeline["broad"]) == ("app", "manage_access", 1)  # Owner on a subscription
+    assert result["apps"][0] is pipeline  # broad access first
+    assert (vm["kind"], vm["resource_label"], vm["broad"]) == ("managed_identity_system", "Virtual Machine vm-1", 0)
+    assert [(i["role"], i["level"]) for i in vm["items"]] == [("Key Vault Secrets User", "credentials"), ("Reader", "reads")]
+    assert not vm["items"][0]["inherited"] and vm["level"] == "credentials"
+    reader = apps["esl-apim-audience"]  # only reads, still listed so it can be found, and last
+    assert (reader["level"], reader["broad"]) == ("reads", 0) and result["apps"][-1] is reader
+    assert APP_GONE in {o["principal_id"] for o in result["orphaned"]}
+    s = result["summary"]
+    assert (s["apps"], s["broad"], s["app_levels"]["manage_access"], s["app_kinds"]["app"]) == (3, 1, 1, 2)
+    assert s["app_levels"]["reads"] == 1 and result["labels"]["reads"] == "Only reads"
+    assert s["people"] == 4 and all(p["id"] not in (APP, VM_ID) for p in result["people"])
+
+
+def test_a_role_above_the_scope_is_inherited():
+    assert access_audit._inherited(MG, None) and access_audit._inherited("/", None)
+    assert not access_audit._inherited(f"/subscriptions/{SUB_A}", None)
+    assert access_audit._inherited(f"/subscriptions/{SUB_A}", [f"{SUB_A}/app-rg"])  # the scope is resource groups
+    assert not access_audit._inherited(f"/subscriptions/{SUB_A}/resourceGroups/app-rg", [f"{SUB_A}/app-rg"])
+
+
 def test_resource_type_of_a_scope():
     child = f"/subscriptions/{SUB_A}/resourceGroups/r/providers/Microsoft.Sql/servers/s/databases/d"
     assert access_audit.resource_type(child)[0] == "microsoft.sql/servers/databases"
@@ -209,6 +271,20 @@ def test_audit_api_runs_as_a_job_and_exports(run, monkeypatch, tmp_path):
     assert http.post("/api/security/access-audit", json={"subscriptions": [SUB_B, SUB_A]}).get_json() == {"job_id": job_id, "cached": True, "saved_at": None}
     csv = http.get(f"/api/security/access-audit/{job_id}/export?format=csv").get_data(as_text=True)
     assert "Manages access" in csv and "Owner" in csv and "via group" not in csv and "ops" in csv
+    assert "deploy-pipeline" not in csv
+    apps = http.get(f"/api/security/access-audit/{job_id}/export?format=csv&view=apps").get_data(as_text=True)
+    assert apps.startswith("\ufeffApp or identity,") and "deploy-pipeline,App registration" in apps
+    # Export follows the page's filters: only the people and roles the page sent, in its order, and nothing else.
+    people = job["result"]["people"]
+    first = people[0]
+    key = f"{first['items'][0]['role_id']}|{first['items'][0]['scope']}|{first['items'][0]['via'] or ''}"
+    kept = http.post(f"/api/security/access-audit/{job_id}/export?format=md", json={"view": "people", "keep": [[first["id"], [key]]]})
+    md = kept.get_data(as_text=True)
+    assert first["name"] in md and "Only what the filters on the page showed" in md
+    assert all(p["name"] not in md for p in people[1:]) and "What each app or managed identity can do" not in md
+    assert md.count(first["items"][0]["role"]) >= 1 and "Assignments to deleted" not in md
+    none = http.post(f"/api/security/access-audit/{job_id}/export?format=csv", json={"view": "apps", "keep": []}).get_data(as_text=True)
+    assert "deploy-pipeline" not in none
 
 
 SUB_C = "33333333-3333-3333-3333-333333333333"
@@ -226,7 +302,7 @@ class GapClient(AuditClient):
 
     def __init__(self):
         super().__init__()
-        self.query_handlers.insert(0, ("principalType in ('User', 'Group')", lambda kql: [
+        self.query_handlers.insert(0, ("principalType in ('User', 'Group', 'ServicePrincipal')", lambda kql: [
             graph_row(ANN, "User", OWNER, f"/subscriptions/{SUB_A}", SUB_A),  # also an instance: not doubled
             graph_row(IVY, "User", CONTRIBUTOR, f"/subscriptions/{SUB_A}/resourceGroups/extra-rg", SUB_A),
             graph_row(GONE, "User", CONTRIBUTOR, f"/subscriptions/{SUB_A}/resourceGroups/old-rg", SUB_A),
@@ -257,6 +333,7 @@ def test_gaps_in_the_instances_read_are_filled_from_resource_graph(monkeypatch):
     monkeypatch.setattr(graph, "group_users", lambda provider, group_id: [one_user(provider, BOB)])
     monkeypatch.setattr(graph, "user", one_user)
     monkeypatch.setattr(graph, "group", lambda provider, group_id: {"id": group_id, "name": "ops"})
+    monkeypatch.setattr(graph, "service_principals", service_principals)
     result = access_audit.audit(GapClient(), FakeTokens(), [SUB_A, SUB_B, SUB_C], ignore=config.DEFAULTS["audit"]["ignore_actions"])
     people = {p["name"]: p for p in result["people"]}
     assert "Ivy" in people  # left out by the instances API, kept from Resource Graph
@@ -266,8 +343,8 @@ def test_gaps_in_the_instances_read_are_filled_from_resource_graph(monkeypatch):
     assert any(i["scope"] == C_RG and i["via"] == "ops" for i in people["Bob"]["items"])
     ann_owner = [i for i in people["Ann"]["items"] if i["role"] == "Owner" and i["scope"] == f"/subscriptions/{SUB_A}"]
     assert len(ann_owner) == 1
-    assert [o["principal_id"] for o in result["orphaned"]] == [GONE] and "Gone" not in people
-    assert result["summary"]["refused_subscriptions"] == 1 and result["summary"]["orphaned"] == 1
+    assert sorted(o["principal_id"] for o in result["orphaned"]) == [APP_GONE, GONE] and "Gone" not in people
+    assert result["summary"]["refused_subscriptions"] == 1 and result["summary"]["orphaned"] == 2
     assert any("resource group by resource group (1 of 2" in n for n in result["notes"])
 
 
@@ -315,6 +392,7 @@ def test_vault_access_policies_join_the_audit(run, monkeypatch):
     assert all(not i["role"].startswith("Key Vault access policy") for i in people["Fay"]["items"])
     assert any(o["principal_id"] == POLICY_GONE for o in result["orphaned"])
     assert POLICY_APP not in {p["id"] for p in result["people"]}
+    assert POLICY_APP in {o["principal_id"] for o in result["orphaned"]}  # Graph doesn't know this app any more
     assert any("still use access policies" in n for n in result["notes"])
 
 

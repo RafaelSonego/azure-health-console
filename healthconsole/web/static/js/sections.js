@@ -170,7 +170,7 @@ function podsTable(k, hours) {
   return table(["Namespace", "Pod", "Status", "Ready", "Restarts", "Since", "Node", "Workload"], rows.map((p) => [
     p.namespace, markup(podButton(p.namespace, p.pod)), markup(podStatusHtml(p, hours)),
     markup(`<span data-v="${p.containers ? p.ready / p.containers : 1}">${fmt(p.ready)}/${fmt(p.containers)}</span>`), markup(fmt(p.restarts)), markup(seen(p.since)),
-    markup(esc(p.node) || '<span class="muted">not placed</span>'),
+    markup(nodeLinkHtml(p.node) || '<span class="muted">not placed</span>'),
     markup(p.workload ? workloadButton(p.namespace, p.workload) : esc(p.owner) || '<span class="muted">none</span>')]), "k-pods");
 }
 
@@ -241,10 +241,12 @@ function poolsTable(pools, usage, warn) {
   const nodes = (p) => {
     const pr = p.profile, link = toNodes(p, `${fmt(p.nodes)} node${p.nodes === 1 ? "" : "s"}`);
     if (!pr) return link;
-    if (!pr.autoscale) return `${link}<div class="muted">fixed size</div>`;
+    const stopped = pr.stopped ? `<div class="txt-warning" title="Its nodes are stopped: it runs no pods">pool stopped</div>` : "";
+    if (!pr.autoscale) return `${link}${stopped}${p.mode === "System" ? '<div class="muted">fixed size</div>'
+      : '<div class="txt-warning" title="Autoscaling is off: a user pool of fixed size can\'t absorb a peak">fixed size, autoscaler off</div>'}`;
     const atMax = pr.max != null && p.nodes >= pr.max;
     return `${link}${atMax ? ` ${pillHtml(full(p) ? "warning" : "info", "at max", { rank: null, title: "The autoscaler can't add more nodes to this pool" })}` : ""}
-      <div class="muted" title="The cluster autoscaler adds or removes nodes in this range">autoscale ${fmt(pr.min ?? 0)}–${fmt(pr.max ?? 0)}</div>`;
+      <div class="muted" title="The cluster autoscaler adds or removes nodes in this range">autoscale ${fmt(pr.min ?? 0)}–${fmt(pr.max ?? 0)}</div>${stopped}`;
   };
   const nodesText = (n) => `${fmt(n)} node${n === 1 ? "" : "s"}`;
   const growth = (p) => (p.can_grow === true ? `can grow to ${nodesText(p.max_nodes)}`
@@ -273,13 +275,15 @@ function topConsumersHtml(top, pools, by = "cpu") {
     const text = key === "cpu" ? coresText : gibText, used = r[key], req = r[`${key}_request`];
     const share = pctOf(used, total[key]), ofReq = req ? pctOf(used, req) : null;
     const over = ofReq != null && ofReq > 100;  // using more than it reserved: allowed up to its limit, nothing holds it
-    return `<span data-v="${used}" title="${share != null ? esc(`${share}% of what the whole cluster's nodes give pods (${text(total[key])})`) : ""}">
-      ${req ? `<strong>reserves ${esc(text(req))}</strong> · uses ${esc(text(used))} <span class="${over ? "near" : "muted"}">(${ofReq}%)</span>
-        ${usageBar(100, "", Math.min(ofReq, 100), over ? "warning" : "", `uses ${ofReq}% of what it reserves`)}` : `<strong>uses ${esc(text(used))}</strong> <span class="muted">· reserves none</span>`}</span>`;
+    return `<span data-v="${used}">
+      ${req ? `<strong>reserves ${esc(text(req))}</strong> · uses ${esc(text(used))}
+        <div class="${over ? "near" : "muted"}">${over ? `uses more than it reserves: ${ofReq}%` : `uses ${ofReq}% of what it reserves`}</div>
+        ${usageBar(100, "", Math.min(ofReq, 100), over ? "warning" : "", `uses ${ofReq}% of what it reserves`)}` : `<strong>uses ${esc(text(used))}</strong> <span class="muted">· reserves none</span>`}
+      ${share != null ? `<div class="muted">${share}% of the cluster's ${key === "cpu" ? "CPU" : "memory"} for pods</div>` : ""}</span>`;
   };
   const rows = top[by === "cpu" ? "by_cpu" : "by_memory"];
-  return `<p class="muted">Every pod of each workload, wherever it runs, added up, right now: what its pods reserve against what they use.
-      Hover a figure for its share of the whole cluster.</p>
+  return `<p class="muted">Every pod of each workload, wherever it runs and in every namespace, added up, right now: what its pods
+      reserve against what they use, and its share of what the cluster's nodes give pods.</p>
     <div class="top-by">Busiest by <button type="button" class="link${by === "cpu" ? " on" : ""}" data-top-by="cpu">CPU</button>
       <button type="button" class="link${by === "memory" ? " on" : ""}" data-top-by="memory">memory</button></div>
     ${table(["Namespace", "Workload", "Pods", "CPU, now", "Memory, now", "Its busiest pods"], rows.map((r) => [
@@ -340,24 +344,26 @@ function memoryScalingHtml(k, week) {
     ${unknown.length ? `<p class="muted">Also in the week, not running now: ${unknown.map((r) => `${esc(r.namespace)}/${esc(r.workload)} (${fmt(r.restarts)} restarts, ${fmt(r.oom_pods)} OOM-killed pods)`).join(", ")}.</p>` : ""}
     <details class="mon-query"><summary>Queries sent</summary>${queryBlock({ queries: week.queries || [] })}</details>`;
 }
-function subBadge(body, key, n, bad) {
+// `tone`: the worst severity behind the count ("critical" red, "warning" amber), or none for a plain count.
+function subBadge(body, key, n, tone) {
   const badge = body.querySelector(`[data-sub-n="${key}"]`);
   if (!badge) return;
   badge.hidden = !n;
   badge.textContent = n ? fmt(n) : "";
-  badge.classList.toggle("critical", !!bad);
+  for (const t of ["critical", "warning"]) badge.classList.toggle(t, tone === t);
 }
+const worstTone = (rows) => (rows.some((r) => r.severity === "HIGH") ? "critical" : rows.length ? "warning" : null);
 
 // The sub-tabs' and kind buttons' counts for what the Namespace pick and Filter leave (their rows, as each table shows).
-function recountAksSubs(body, problemsBad) {
+function recountAksSubs(body, problemsTone) {
   const matching = (key, keep = () => true) => {
     const t = body.querySelector(`table[data-list="${key}"]`);
     return t ? listGroups(t).filter((rows) => rowMatches(t, rows[0], { kind: false }) && keep(t, rows[0])).length : 0;
   };
   const named = (t, row) => { const col = namespaceColumn(t); return col < 0 || !!(row.cells[col] && row.cells[col].textContent.trim()); };
-  subBadge(body, "problems", matching("aks-problems", named), problemsBad);
-  subBadge(body, "workloads", matching("k-workloads"), false);
-  subBadge(body, "setup", matching("k-config"), false);
+  subBadge(body, "problems", matching("aks-problems", named), problemsTone);
+  subBadge(body, "workloads", matching("k-workloads"), null);
+  subBadge(body, "setup", matching("k-config"), null);
   const list = body.querySelector('table[data-list="k-workloads"]'), kindCol = list ? headedColumn(list, "Kind") : -1;
   for (const b of body.querySelectorAll("[data-k-kind]")) {
     const kind = b.dataset.kKind, [, , view] = K_KINDS.find(([v]) => v === kind) || K_KINDS[0];
@@ -375,13 +381,14 @@ function wireAksSubs(body, counts) {
     if (key === "memory" && body.loadMemoryScaling) body.loadMemoryScaling();
     renderTabTools(body);
   };
-  for (const [key, [n, bad]] of Object.entries(counts)) subBadge(body, key, n, bad);
+  for (const [key, [n, tone]] of Object.entries(counts)) subBadge(body, key, n, tone);
   body.querySelector(".aks-subtabs").addEventListener("click", (event) => { const b = event.target.closest("[data-aks-sub]"); if (b) show(b.dataset.aksSub); });
   body.showAksSub = show;
   show(stored.choice("ahc.aksSub", AKS_SUBS.map(([key]) => key), "problems"));
 }
 
 async function tabWorkloads(node, body, includeSystem = state.aksSystem || false) {
+  body.wlPage = body.wlBack = null;  // each drawing starts on the lists (the body outlives drawings)
   body.innerHTML = loading("Reading pods from platform metrics, Container Insights and the Kubernetes API…");
   const data = await exploreGet("workloads", node, { ...(includeSystem ? { system: "1" } : {}), ...(state.aksCiHours ? { ci_hours: state.aksCiHours } : {}) });
   const phases = Array.isArray(data.pod_phases) ? data.pod_phases : [];
@@ -411,8 +418,9 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
       <span class="tool-field"><span class="tool-label">Sections</span><span class="tool-links"><button type="button" class="link" data-aks-parts="open">Expand all</button> · <button type="button" class="link" data-aks-parts="close">Collapse all</button></span></span>
       <span class="tool-field" title="Every workload in the cluster, one row each: All workloads and Memory & scaling, read again now, with the queries sent. One workload's details: open it by its name"><span class="tool-label">Export all workloads</span><span class="tool-links">${["md", "pdf", "csv"].map((f) =>
         `<button type="button" class="link" data-all-export="${f}">${{ md: "Markdown", pdf: "PDF", csv: "CSV" }[f]}</button>`).join(" · ")}</span></span></div>
-    <div class="showing muted"></div><nav class="jump-bar" aria-label="Sections"></nav></div><div id="aks-go-out"></div>
-    <nav class="subtabs aks-subtabs" aria-label="Workloads">${AKS_SUBS.map(([key, label]) => `<button type="button" data-aks-sub="${key}">${label}<span class="tab-badge" data-sub-n="${key}" hidden></span></button>`).join("")}</nav>
+    <div class="showing muted"></div><nav class="jump-bar" aria-label="Sections"></nav>
+    <nav class="trail wl-trail hidden" aria-label="Where you are in Workloads"></nav></div>
+    <div class="aks-lists"><div class="aks-subnav"><span class="aks-subnav-label">Workloads ›</span><nav class="aks-subtabs" aria-label="Workloads">${AKS_SUBS.map(([key, label]) => `<button type="button" data-aks-sub="${key}">${label}<span class="tab-badge" data-sub-n="${key}" hidden></span></button>`).join("")}</nav></div>
     <div class="aks-sub" data-sub="problems"><section class="layer" id="aks-problems"><h4>What's wrong now</h4><div class="aks-verdict"></div>${ciCutHtml}
       <div class="aks-problem-list"></div><p class="muted">One row per workload, from every source this cluster has; each pod and event behind a line is under <em>Pods &amp; events</em> (<em>details ›</em>).</p></section></div>`;
 
@@ -446,6 +454,7 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
     ${k.available ? `${reservedExplainHtml()}${k.usage_available ? "" : '<p class="muted">No live usage: metrics-server isn\'t answering, so only reserved is shown.</p>'}
       ${poolRuleHtml(k.pool_requests_warn)}
       ${poolsTable(k.pools, k.usage_available, k.pool_requests_warn)}
+      <div class="nodes-capacity">${poolWhyHtml(k.pools || [], k.pool_workloads, k.pool_requests_warn)}</div>
       ${clusterRows.length ? `<h5>The cluster now</h5>${findingsTable(clusterRows, "k-cluster")}` : '<p class="ok">✓ No Pending pods, NotReady nodes or full pools that can\'t grow.</p>'}` : needsApi("Node pools")}</section>
     <section class="layer" data-jump="Top consumers"><h4>Top consumers <span class="muted">· now</span></h4>
       ${k.available ? `<div class="top-consumers">${topConsumersHtml(k.top, k.pools || [])}</div>` : needsApi("Live use per workload")}</section></div>`;
@@ -472,6 +481,14 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
     markup(r.since ? `<span title="${esc(r.started ? `started ${new Date(r.started).toLocaleString()}` : "")}">${seen(r.since)}</span>` : "–"),
     markup(sourceBadges(r.sources)), markup(podLogsButton(r.namespace, r.pod))]), key);
   const apiRestarts = visible.filter((f) => f.signal === "restarts");
+  // OOM kills: Container Insights over the look-back, and every container whose last stop Kubernetes recorded as
+  // OOMKilled (what What's wrong now counts from the API), one list; a kill both saw (same container, 3 min) is one row.
+  const sameKill = (a, b) => a.pod === b.pod && a.container === b.container && a.namespace === b.namespace
+    && Math.abs(new Date(a.killed_at) - new Date(b.killed_at)) < 180000;
+  const ciOom = withSources(ciRows("oomkilled"), "Container Insights");
+  const apiOom = (k.available ? k.oom_rows || [] : []).filter((r) => !ciOom.some((c) => sameKill(c, r)));
+  const oomBase = [...ciOom.map((c) => ((k.oom_rows || []).some((r) => sameKill(c, r)) ? { ...c, sources: [...c.sources, "Kubernetes API"] } : c)),
+    ...withSources(apiOom, "Kubernetes API")].sort((a, b) => new Date(b.killed_at) - new Date(a.killed_at));
   const nothing = !k.available && !ci.available;
   const restartsHtml = ci.available
     ? table(["Namespace", "Pod", "Container", "Restarts", ""], ciRows("restarts").map((r) => [
@@ -482,12 +499,14 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
   // Warning events: Container Insights over the look-back, else the cluster's own (Kubernetes keeps about an hour).
   const apiEvents = !ci.available && k.available ? (k.events || []) : [];
   const eventRows = ci.available ? ciRows("events") : apiEvents;
-  const eventsHtml = ci.available ? warningEventsTable(ciRows("events"), "ev-events")
+  const evBase = ci.available ? "Container Insights" : "Kubernetes API", evKey = ci.available ? "ev-events" : "ev-events-api";
+  const evList = (rows) => `<div id="events-list">${rows.length ? warningEventsTable(withSources(rows, evBase), evKey) : '<p class="muted">None.</p>'}</div>`;
+  const eventsHtml = ci.available ? evList(ciRows("events"))
     : k.available ? `<p class="muted">From the Kubernetes API: what the cluster still keeps, usually its last hour (Container Insights isn't sending).</p>
       ${k.events_error ? noticeHtml(`The Kubernetes API's warning events couldn't be read: ${k.events_error}`) : ""}
-      ${apiEvents.length ? warningEventsTable(apiEvents, "ev-events-api") : k.events_error ? "" : '<p class="muted">None.</p>'}
+      ${evList(apiEvents)}
       ${(k.events_total || 0) > apiEvents.length ? `<p class="muted">The ${fmt(apiEvents.length)} seen most often of ${fmt(k.events_total)}.</p>` : ""}`
-    : `<p class="muted">Needs Container Insights, the Kubernetes API (${esc(k.reason || "not read")}) or a monitoring tool; a workload's own events are in its Details.</p>`;
+    : `<div id="events-list"><p class="muted">Needs Container Insights, the Kubernetes API (${esc(k.reason || "not read")}) or a monitoring tool; a workload's own events are in its Details.</p></div>`;
   html += `<div class="aks-sub" data-sub="evidence"><section class="layer"><h4>Pods &amp; events</h4>
     <p class="muted">Each pod and event behind <em>What's wrong now</em>, from every source that saw it. <em>details ›</em> on a line there opens this page filtered to it.</p>
     ${nothing ? noticeHtml(`Neither the Kubernetes API (${k.reason || "not read"}) nor Container Insights (${ci.reason || "not sending"}) can be read, so pods can only be counted.`) : ""}
@@ -497,17 +516,20 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
       Kubernetes gives. Failed pods stay until someone deletes them, so those over ${hoursText(data.leftover_hours || 24)} old are folded apart
       (${settingLink("aks.leftover_hours", "change")}): their workload has usually replaced them.</p>
       ${notRunningHtml(notRunning, problems.leftover, notRunningTable, data.leftover_hours || 24)}` : '<p class="ok">✓ Every pod is running or completed.</p>', "Pods not running")}
-    ${aksPart("ev-oom", `OOM kills, ${span("oomkilled", 24)}`, ciRows("oomkilled").length, true, `${ci.available ? oomTable(ciRows("oomkilled"), podLogsButton, "ci-oom", podButton)
-      : '<p class="muted">Container Insights isn\'t sending for this cluster.</p>'}${oomTool ? `<h5>Also from ${esc(state.selected[oomTool])}</h5><div id="oom-monitor">${loading(`Reading the cluster's OOM kills from ${state.selected[oomTool]}…`)}</div>` : ""}`, "OOM kills")}
+    ${aksPart("ev-oom", `OOM kills, ${span("oomkilled", 24)}`, oomBase.length, true, `<div id="oom-list">${oomBase.length
+      ? oomTable(oomBase, podLogsButton, "ci-oom", podButton, nodeLinkHtml)
+      : `<p class="muted">${ci.available || apiOom.length ? "None." : k.available ? "None that Kubernetes still records." : "Container Insights isn't sending for this cluster, and the Kubernetes API couldn't be read."}</p>`}</div>
+      ${apiOom.length ? '<p class="muted">From the Kubernetes API: each container\'s last stop only, so earlier kills, and those of pods since replaced, aren\'t here; Container Insights or a monitoring tool keeps the history.</p>' : ""}
+      ${oomTool ? `<div id="oom-monitor" class="mon-status">${loading(`Adding ${state.selected[oomTool]}'s OOM kills to this list…`)}</div>` : ""}`, "OOM kills")}
     ${aksPart("ev-restarts", ci.available ? `Restarts, ${span("restarts", 1)}` : "Restarts", ci.available ? ciRows("restarts").length : apiRestarts.length, true, restartsHtml, "Restarts")}
     ${aksPart("ev-hot", "Containers near their limits, last 15 min", ciRows("hot_containers").length, true, ci.available
       ? table(["Namespace", "Pod", "Container", "CPU % of limit", "Memory % of limit", ""], ciRows("hot_containers").map((r) => [
         r.Namespace, markup(podButton(r.Namespace, r.Pod)), r.Container, markup(fmt(r.CpuPctOfLimit)), markup(fmt(r.MemPctOfLimit)), markup(podLogsButton(r.Namespace, r.Pod, r.Container))]), "ev-hot")
       : '<p class="muted">Needs Container Insights; the Kubernetes API\'s live readings are in <em>What\'s wrong now</em>.</p>', "Near limits")}
     ${aksPart("ev-events", ci.available ? `Warning events, ${span("events", 1)}` : "Warning events", eventRows.length, true,
-      `${eventsHtml}${oomTool ? `<h5>Also from ${esc(state.selected[oomTool])}</h5><div id="events-monitor">${loading(`Reading the cluster's warning events from ${state.selected[oomTool]}…`)}</div>` : ""}`, "Warning events")}
+      `${eventsHtml}${oomTool ? `<div id="events-monitor" class="mon-status">${loading(`Adding ${state.selected[oomTool]}'s warning events to this list…`)}</div>` : ""}`, "Warning events")}
     </section></div>`;
-  body.innerHTML = html;
+  body.innerHTML = `${html}</div><div class="wl-page hidden"></div>`;  // the lists, then one workload's page in their place
   renderProblems(body, problems, data.timings);
   body.loadMemoryScaling = () => {  // read once per drawing, when Memory & scaling is first opened
     const out = body.querySelector(".k-memory-out");
@@ -519,12 +541,12 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
       .then((week) => { if (!out.isConnected) return; out.innerHTML = memoryScalingHtml(k, week); if (body.reapplyFilter) body.reapplyFilter(); });
   };
   wireAksSubs(body, {
-    problems: [problems.groups.filter((g) => g.namespace || g.workload).length, problems.groups.length > 0],
-    workloads: [(k.workload_rows || []).length, false],
-    capacity: [clusterRows.length, clusterRows.length > 0],
-    setup: [configRows.length, false],
+    problems: [problems.groups.filter((g) => g.namespace || g.workload).length, worstTone(problems.groups)],
+    workloads: [(k.workload_rows || []).length, null],
+    capacity: [clusterRows.length, worstTone(clusterRows)],
+    setup: [configRows.length, null],
   });
-  body.recountAksSubs = () => recountAksSubs(body, problems.groups.length > 0);
+  body.recountAksSubs = () => recountAksSubs(body, worstTone(problems.groups));
   wireAksParts(body);
   wireKindPick(body);
   renderTabTools(body, () => { state.aksCiHours = ""; state.aksSystem = false; state.aksNsPick = null; tabWorkloads(node, body, false); });
@@ -533,20 +555,26 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
   const systemNs = new Set(k.available ? (k.system_namespaces || []).map((s) => s.namespace) : ["kube-system", "kube-public", "kube-node-lease"]);
   const shownNs = (r) => includeSystem || !systemNs.has(r.namespace ?? r.Namespace);
   const nsChoice = { system: [...systemNs], includeSystem, reload: (system) => { state.aksSystem = system; tabWorkloads(node, body, system); } };
-  if (oomTool) loadEventsMonitor(node, oomTool, eventRows).then((extra) => {
+  const offerHidden = (names) => {  // a tool's system namespaces join the picker, so "including system" can show them
+    const missing = names.filter((n) => !namespaces.includes(n));
+    if (missing.length) { namespaces.push(...missing); wireNamespacePick(body, node, namespaces, nsChoice); }
+  };
+  if (oomTool) loadEventsMonitor(node, oomTool, eventRows, shownNs, evBase, evKey).then((extra) => {
     if (!extra || !body.isConnected) return;
-    extra.rows = extra.rows.filter(shownNs);
     setPartCount(body, "ev-events", eventRows.length + extra.extra);
+    offerHidden(extra.hiddenNamespaces);
+    body.reapplyFilter();  // the merged list was drawn again
     if (!extra.rows.length || !$("aks-problems")) return;
     mergeMonitorEvents(problems, extra.rows, extra.label, extra.hours);
     renderProblems(body, problems, data.timings);
     body.reapplyFilter();
   });
-  if (oomTool) loadOomMonitor(node, oomTool, Array.isArray(ci.oomkilled) ? ci.oomkilled : []).then((extra) => {
+  if (oomTool) loadOomMonitor(node, oomTool, oomBase, shownNs).then((extra) => {
     if (!extra || !body.isConnected) return;
-    extra.rows = extra.rows.filter(shownNs);
     if (extra.byWorkload) extra.byWorkload = extra.byWorkload.filter(shownNs);
-    setPartCount(body, "ev-oom", ciRows("oomkilled").length + extra.extra);
+    setPartCount(body, "ev-oom", oomBase.length + extra.extra);
+    offerHidden(extra.hiddenNamespaces);
+    body.reapplyFilter();  // the merged list was drawn again
     if (!extra.rows.length || !$("aks-problems")) return;
     mergeMonitorOom(problems, extra.rows, extra.label, extra.byWorkload);
     renderProblems(body, problems, data.timings);
@@ -575,8 +603,9 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
     }
     const button = event.target.closest("[data-logs]");
     if (button) podLogsRow(button, node.id, JSON.parse(button.dataset.logs));
+    if (event.target.closest("[data-wl-back]")) { closeWorkloadPage(body); return; }
     const workload = event.target.closest("[data-workload]");
-    if (workload) workloadDetailRow(workload, node.id, JSON.parse(workload.dataset.workload));
+    if (workload) { openWorkloadPage(body, node, JSON.parse(workload.dataset.workload), { row: workload.closest("tr") }); return; }
     const pod = event.target.closest("[data-pod]");
     if (pod) podDetailRow(pod, node.id, JSON.parse(pod.dataset.pod));
     const goNodes = event.target.closest("[data-goto-nodes]");
@@ -588,13 +617,7 @@ async function tabWorkloads(node, body, includeSystem = state.aksSystem || false
     const by = event.target.closest("[data-top-by]");
     if (by) body.querySelector(".top-consumers").innerHTML = topConsumersHtml(k.top, k.pools || [], by.dataset.topBy);
     const more = event.target.closest("[data-evidence]");
-    if (more) {  // a line's details: Pods & events, filtered to that workload
-      const filter = $("aks-filter");
-      filter.value = more.dataset.evidence;
-      filter.dispatchEvent(new Event("input"));
-      body.showAksSub("evidence");
-      body.querySelector(".tab-tools").scrollIntoView({ block: "start" });
-    }
+    if (more) openWorkloadPage(body, node, JSON.parse(more.dataset.evidence), { view: "pods", row: more.closest("tr") });
   };
 }
 
@@ -607,18 +630,38 @@ async function exportSnapshot(fmt) {
 }
 
 // Saves a server-made file (Markdown, CSV, PDF) under the name the server chose.
-async function download(path, params, fallback) {
-  const response = await api(path, { params, raw: true });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.error || `Export failed (${response.status}).`);
+// The button last clicked: the export it started says on it that the file is being made (no caller has to pass it).
+let lastClicked = null;
+document.addEventListener("click", (event) => { lastClicked = event.target.closest && event.target.closest("button"); }, true);
+
+async function download(path, params, fallback, body) {  // body: a POST, e.g. the rows a page's filters keep
+  // A button already busy (a workload export says "Reading it again…") keeps its own words.
+  const button = lastClicked && lastClicked.isConnected && !lastClicked.disabled ? lastClicked : null, label = button && button.textContent;
+  lastClicked = null;
+  let busy = null;  // said only when it isn't instant, from any view, with the seconds counting
+  const slow = setTimeout(() => {
+    busy = toast(`<span class="spinner" aria-hidden="true"></span> Making the export file… a long list can take a while; it
+      downloads when ready. <span class="elapsed" data-start="${Date.now()}"></span>`, { ms: 0 });
+  }, 400);
+  if (button) { button.disabled = true; button.textContent = "Preparing…"; }
+  try {
+    const response = await api(path, { params, raw: true, ...(body ? { method: "POST", body } : {}) });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error || `Export failed (${response.status}).`);
+    }
+    const blob = await response.blob();
+    const name = (response.headers.get("Content-Disposition") || "").match(/filename="?([^";]+)"?/);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name ? name[1] : fallback;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    toast(`✓ Exported <strong>${esc(link.download)}</strong>: it's in your browser's downloads.`, { ms: 6000 });
+  } finally {
+    clearTimeout(slow);
+    if (busy) busy.remove();
+    if (button) { button.disabled = false; button.textContent = label; }
   }
-  const blob = await response.blob();
-  const name = (response.headers.get("Content-Disposition") || "").match(/filename="?([^";]+)"?/);
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = name ? name[1] : fallback;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 

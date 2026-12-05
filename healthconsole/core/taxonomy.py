@@ -18,6 +18,7 @@ NOISE_TYPES = {
 }
 
 DISPLAY_NAMES = {
+    "microsoft.security/pricings": "Defender plan",  # Defender's managed identities belong to one per subscription
     "microsoft.web/sites": "Web App",
     "microsoft.web/serverfarms": "App Service Plan",
     "microsoft.web/certificates": "Web Certificate",
@@ -130,9 +131,12 @@ ALSO_CALLED = {
 }
 
 
-def names_for(resource_type):
-    """Every name a type goes by, lower case: its type ID, its label and what people also call it ("k8s")."""
+def names_for(resource_type, kind=None):
+    """Every name a type goes by, lower case: its type ID, its label and what people also call it ("k8s"). With
+    `kind`, a microsoft.web/sites resource goes only by its own product's name, so "web app" skips Function Apps."""
     lowered = (resource_type or "").lower()
+    if kind is not None and lowered == "microsoft.web/sites":
+        return f"{lowered} {display_name(lowered, kind)} app service".lower()
     return f"{lowered} {DISPLAY_NAMES.get(lowered, '')} {ALSO_CALLED.get(lowered, '')}".lower()
 
 
@@ -172,6 +176,7 @@ GRAPH_PLUMBING = {"microsoft.network/networkinterfaces", "microsoft.network/priv
 
 # A group's graph is drawn in bands by role, top to bottom in this order (core/diagram.py).
 TIERS = [
+    ("outside", "Apps outside the picture with a role here"),
     ("ingress", "Ingress"),
     ("compute", "Compute"),
     ("platform", "Hosting"),
@@ -182,7 +187,9 @@ TIERS = [
     ("other", "Other"),
 ]
 TIER_RANK = {key: index for index, (key, _label) in enumerate(TIERS)}
+APP_TYPE = "entra/serviceprincipals"  # not an Azure type: the diagram's boxes for discovery._add_app_roles
 _TIER_BY_TYPE = {
+    APP_TYPE: "outside",
     "microsoft.cdn/profiles": "ingress",
     "microsoft.network/frontdoors": "ingress",
     "microsoft.network/applicationgateways": "ingress",

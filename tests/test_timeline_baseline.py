@@ -18,11 +18,11 @@ def _iso(minutes_ago):
 
 def test_operations_collapse_by_correlation_and_keep_the_last_status():
     events = [
-        {"correlationId": "c1", "operationName": {"value": "write", "localizedValue": "Update site"},
+        {"correlationId": "c1", "operationName": {"value": "Microsoft.Web/sites/write", "localizedValue": "Update site"},
          "status": {"localizedValue": "Started"}, "eventTimestamp": "2026-11-05T10:00:00Z", "caller": "a@x"},
-        {"correlationId": "c1", "operationName": {"value": "write", "localizedValue": "Update site"},
+        {"correlationId": "c1", "operationName": {"value": "Microsoft.Web/sites/write", "localizedValue": "Update site"},
          "status": {"localizedValue": "Failed"}, "eventTimestamp": "2026-11-05T10:01:00Z", "caller": "a@x", "level": "Error"},
-        {"correlationId": "c2", "operationName": {"value": "restart", "localizedValue": "Restart site"},
+        {"correlationId": "c2", "operationName": {"value": "Microsoft.Web/sites/restart/action", "localizedValue": "Restart site"},
          "status": {"localizedValue": "Succeeded"}, "eventTimestamp": "2026-11-05T11:00:00Z", "caller": "b@x"},
     ]
     rows = activity.operations(events)
@@ -32,10 +32,10 @@ def test_operations_collapse_by_correlation_and_keep_the_last_status():
 
 
 def test_repeated_operations_and_alerts_fold_into_one_row():
-    keys = [{"correlationId": f"k{i}", "operationName": {"value": "listSecrets", "localizedValue": "Get subscription keys"},
+    keys = [{"correlationId": f"k{i}", "operationName": {"value": "Microsoft.ApiManagement/service/subscriptions/listSecrets/action", "localizedValue": "Get subscription keys"},
              "status": {"localizedValue": "Succeeded"}, "eventTimestamp": f"2026-11-05T1{i}:00:00Z", "caller": "gw"}
             for i in range(5)]
-    update = {"correlationId": "u", "operationName": {"value": "write", "localizedValue": "Update service"},
+    update = {"correlationId": "u", "operationName": {"value": "Microsoft.ApiManagement/service/write", "localizedValue": "Update service"},
               "status": {"localizedValue": "Succeeded"}, "eventTimestamp": "2026-11-05T12:30:00Z", "caller": "me"}
     rows = activity.operations(keys + [update])
     assert [(r["operation"], r.get("count")) for r in rows] == [("Get subscription keys", 5), ("Update service", None)]
@@ -140,3 +140,16 @@ def test_a_mover_carries_azures_display_name():
                      label="Overall Vault Saturation")
     movers = baseline.compare([node("kv", shoebox), node("x", sig("Requests (Total)", 9, 0))], 15)["movers"]
     assert {m["name"]: m["label"] for m in movers} == {"kv": "Overall Vault Saturation", "x": "Requests"}
+
+
+def test_role_and_pim_operations_are_marked_as_access_changes():
+    def op(value, name, i):
+        return {"correlationId": f"c{i}", "operationName": {"value": value, "localizedValue": name},
+                "status": {"localizedValue": "Succeeded"}, "eventTimestamp": f"2026-11-05T1{i}:00:00Z", "caller": "me@x"}
+    rows = activity.operations([op("Microsoft.Authorization/roleAssignments/write", "Create role assignment", 1),
+                                op("Add member to role completed (PIM activation)", "Add member to role completed (PIM activation)", 2),
+                                op("Microsoft.Authorization/policies/modify/action", "Policy modify", 3),
+                                op("Microsoft.Web/sites/restart/action", "Restart site", 4)])
+    access = {r["operation"]: r.get("access", False) for r in rows}
+    assert access == {"Create role assignment": True, "Add member to role completed (PIM activation)": True,
+                      "Policy modify": False, "Restart site": False}  # a policy action isn't an access change

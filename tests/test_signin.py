@@ -67,12 +67,14 @@ class Ran:
 
 def test_accounts_list_every_signed_in_tenant_once_with_its_account():
     sent = []
-    rows = [{"tenantId": "t-work", "tenantDisplayName": "Work", "user": {"name": "me@work.example"}},
-            {"tenantId": "t-work", "tenantDisplayName": "Work", "user": {"name": "me@work.example"}},
-            {"tenantId": "t-home", "tenantDefaultDomain": "home.onmicrosoft.com", "user": {"name": "me@home.example"}}]
+    rows = [{"id": "s-1", "tenantId": "t-work", "tenantDisplayName": "Work", "user": {"name": "me@work.example"}},
+            {"id": "s-2", "tenantId": "t-work", "tenantDisplayName": "Work", "user": {"name": "me@work.example"}},
+            {"id": "t-home", "tenantId": "t-home", "tenantDefaultDomain": "home.onmicrosoft.com",
+             "user": {"name": "me@home.example"}}]  # a tenant-level sign-in: its row's ID is the tenant's
     found = signin.accounts(az="az", run=lambda argv, **kw: sent.append(argv) or Ran(json.dumps(rows)))
     assert sent == [["az", "account", "list", "--all", "--output", "json"]]
-    assert [(t["name"], t["account"]) for t in found] == [("home.onmicrosoft.com", "me@home.example"), ("Work", "me@work.example")]
+    assert [(t["name"], t["account"], t["subscriptions"]) for t in found] == [
+        ("home.onmicrosoft.com", "me@home.example", 0), ("Work", "me@work.example", 2)]
 
 
 def test_logout_checks_the_user_name_and_reports_the_cli_error():

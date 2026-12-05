@@ -412,3 +412,18 @@ def test_a_config_written_for_path_still_loads_and_its_settings_are_ignored():
     assert "path" not in loaded and loaded["tenants"]["t1"]["workload_links"]  # kept as written, read by nothing
     with pytest.raises(config.ConfigError):
         config.from_data({"paths": {}})  # a mistyped section is still refused
+
+
+def test_a_pdf_footer_has_room_for_a_page_total_of_six_digits():
+    # fpdf keeps the placeholder's width for the total: "{nb}" is too narrow past 999 pages (a 2,188-page export warned).
+    from healthconsole.core.pdf import MUTED, PAGES_ALIAS, _Report
+    pdf = _Report()
+    pdf.font(7, colour=MUTED)
+    assert pdf.str_alias_nb_pages == PAGES_ALIAS
+    assert pdf.get_string_width(PAGES_ALIAS) >= pdf.get_string_width("999999")
+
+
+def test_days_are_never_shown_as_a_negative_number():
+    from healthconsole.core.explore.keyvault import days_text
+    assert [days_text(d) for d in (-424, -1, 0, 1, 12, None)] == [
+        "expired 424 days ago", "expired 1 day ago", "expires today", "in 1 day", "in 12 days", ""]
