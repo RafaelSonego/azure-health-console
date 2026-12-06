@@ -15,7 +15,7 @@ import requests
 
 from . import __version__, release
 from .core.guarded import GuardedClient, ServiceError, WriteBlocked
-from .core.pypi_stats import INSTALL_PS1, INSTALL_SH, PACKAGE, install_method, newer, why_unreachable
+from .core.pypi_stats import INSTALL_PS1, INSTALL_SH, PACKAGE, install_method, newer, pipx_suffix, why_unreachable
 
 REPO = "RafaelSonego/azure-health-console"
 RELEASES = f"https://github.com/{REPO}/releases"
@@ -65,8 +65,9 @@ def released_version(folder):
     return match.group(1)
 
 
-def commands(method, version, windows=None):
-    """What installs `version` for this install method: (argv lists run in the download folder, or None, and a note)."""
+def commands(method, version, windows=None, suffix=""):
+    """What installs `version` for this install method: (argv lists run in the download folder, or None, and a note).
+    `suffix` keeps a copy installed with pipx --suffix (`azure-health-console-rc`) under its own name."""
     windows = os.name == "nt" if windows is None else windows
     spec = f"{PACKAGE}=={version}"
     if method == "brew":
@@ -81,7 +82,7 @@ def commands(method, version, windows=None):
             return None, f"pipx isn't on your PATH. Run this instead: {INSTALL_SH}"
         python = getattr(sys, "_base_executable", "") or sys.executable  # not this venv's: pipx replaces it
         return [[pipx, "upgrade-shared"],
-                [pipx, "install", "--force", "--python", python, spec,
+                [pipx, "install", "--force", *([f"--suffix={suffix}"] if suffix else []), "--python", python, spec,
                  "--pip-args=--require-hashes -c constraints.txt"]], ""
     return [[sys.executable, "-m", "pip", "install", "--require-hashes", "-c", "constraints.txt", spec]], ""
 
@@ -89,6 +90,12 @@ def commands(method, version, windows=None):
 def run(version=None, dry_run=False, out=print, method=None, session=None, runner=subprocess.run):
     """Check and install a release; returns the exit code. Brew checks its own files, so it skips the download."""
     method = method or install_method()
+    if method == "brew" and version:  # a tap holds only its newest release: brew would quietly keep what's installed
+        get_pipx = "" if shutil.which("pipx") else "    brew install pipx\n"
+        out(f"Installed with Homebrew, which only ever has the newest release, so {version} can't come from it.\n"
+            f"To try it next to this copy, with pipx:\n\n{get_pipx}    pipx install --suffix=-rc \"{PACKAGE}=={version}\"\n"
+            f"    {PACKAGE}-rc serve --port 8766\n\nRemove it later with: pipx uninstall {PACKAGE}-rc")
+        return 1
     if method == "brew":
         argv, _ = commands(method, version or "")
         out(f"Installed with Homebrew: {shlex.join(argv[0])}")
@@ -106,7 +113,7 @@ def run(version=None, dry_run=False, out=print, method=None, session=None, runne
         if version is None and not newer(found, __version__):
             out(f"{__version__} is the newest release: nothing to install.")
             return 0
-        for step in commands(method, found)[0]:
+        for step in commands(method, found, suffix=pipx_suffix() if method == "pipx" else "")[0]:
             out(f"  {shlex.join(step)}")
             if not dry_run and runner(step, cwd=folder).returncode:
                 out("That step failed: nothing else ran. Its output above says why.")

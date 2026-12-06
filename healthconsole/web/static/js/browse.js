@@ -10,6 +10,7 @@ const SUBS_OPEN = 3;
 const findInTree = debounce(async () => {
   const text = $("rg-filter").value.trim();
   const seq = (state.treeFindSeq = (state.treeFindSeq || 0) + 1);
+  state.findSubClosed = new Set();
   const scope = currentScope();
   if (text.length < 2 || !scope.subscriptions.length) { state.treeFind = null; renderGroups(); return; }
   state.treeFind = { text, loading: true, byGroup: new Map() };
@@ -32,6 +33,7 @@ const findInTree = debounce(async () => {
 }, 300);
 
 state.findClosed = new Set();  // groups collapsed in the filter's results; a new filter opens them all again
+state.findSubClosed = new Set();  // the same for subscriptions
 
 function treeFindNote(found) {
   if (!found) return "";
@@ -83,7 +85,7 @@ function renderGroups() {
     state.subOpen = state.subOpen || {};
     html = subs.map((id) => {
       const list = bySub.get(id);
-      const open = !!filter || openAt(list) >= 0 || (state.subOpen[id] ?? subs.length <= SUBS_OPEN);
+      const open = filter ? !state.findSubClosed.has(id) : state.subOpen[id] ?? (openAt(list) >= 0 || subs.length <= SUBS_OPEN);
       return `<div class="item sub-head" data-sub-toggle="${esc(id)}" role="treeitem" aria-expanded="${open}">
         <button type="button" class="chev" aria-label="${open ? "Close" : "Open"} ${esc(subName(id))}">${open ? "▾" : "▸"}</button>
         <span class="grp-name">${esc(subName(id))}</span><span class="count">${list.length}</span>
@@ -141,7 +143,8 @@ const TYPE_FOLD_AT = 20;
 const SETTINGS_LIKE = "Alert rules and similar";
 state.typeFold = {};
 state.settingsLike = [];
-const TYPE_SORTS = { busiest: "busiest first", service: "by service" };
+const TYPE_SORTS = { busiest: "Busiest", service: "By service" };
+const TYPE_TOOLS_AT = 4;  // fold and sort show for a group with this many types or more
 state.typeSort = stored.choice("browse.typeSort", Object.keys(TYPE_SORTS), "busiest");
 
 // "service" orders by ARM type, so a namespace's types sit together and a parent precedes its children.
@@ -173,10 +176,11 @@ function treeResources(all, key, busy = state.resourcesLoading, settingsLike = [
     closed: new Set([...(all.length > TYPE_FOLD_AT ? types.map(([t]) => t) : []), SETTINGS_LIKE].filter((t) => t !== selectedType)),
     touched: new Set() });
   if (selectedType && fold.closed.has(selectedType) && !fold.touched.has(selectedType)) fold.closed.delete(selectedType);
-  const tools = types.length > 1 ? `<div class="type-tools muted"><button type="button" class="link" data-type-all="close" data-fold-key="${esc(key)}">fold all</button> ·
-    <button type="button" class="link" data-type-all="open" data-fold-key="${esc(key)}">open all</button>
-    <span class="type-sort">sort: ${Object.entries(TYPE_SORTS).map(([value, label]) => `<button type="button" class="link ${state.typeSort === value ? "active" : ""}"
-      data-type-sort="${value}" aria-pressed="${state.typeSort === value}">${label}</button>`).join(" | ")}</span></div>` : "";
+  const allClosed = types.every(([t]) => fold.closed.has(t));
+  const tools = types.length >= TYPE_TOOLS_AT ? `<div class="type-tools">
+    <button type="button" class="type-fold" data-type-all="${allClosed ? "open" : "close"}" data-fold-key="${esc(key)}">${allClosed ? "Open all" : "Fold all"}</button>
+    <span class="type-sort"><span class="muted">Sort</span> <span class="seg" role="group" aria-label="Sort the types">${Object.entries(TYPE_SORTS).map(([value, label]) =>
+      `<button type="button" class="${state.typeSort === value ? "active" : ""}" data-type-sort="${value}" aria-pressed="${state.typeSort === value}">${label}</button>`).join("")}</span></span></div>` : "";
   return tools + types.map(([type, rows]) => {
     const closed = fold.closed.has(type);
     const at = rows.findIndex((r) => sameId(r.id, state.selectedResource));
@@ -299,10 +303,41 @@ window.addEventListener("pagehide", () => {
     body: JSON.stringify({ tenant: state.tenant }) }).catch(() => { /* best effort */ });
 });
 
+// Where a check was opened from another resource's page, for "← Back to …" in its header: newest last, up to
+// WAY_BACK_MAX. Opened from anywhere else (Triage, a list), the trail starts again.
+const WAY_BACK_MAX = 10;
+const sameTarget = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === "group" ? sameId(a.group, b.group) : sameId(a.id, b.id));
+
+function rememberWayBack(target, back) {
+  const trail = state.wayBack || [];
+  if (back) {  // the link or the browser's Back: drop the step it returns to
+    state.wayBack = sameTarget(trail.at(-1)?.target, target) ? trail.slice(0, -1) : trail;
+    return;
+  }
+  const from = state.view === "browse" && state.detailNode && state.snapshot
+    ? state.snapshot.nodes.find((n) => n.id === state.detailNode) : null;
+  if (!from) { state.wayBack = []; return; }
+  if (sameTarget(state.target, target)) return;  // checked again
+  state.wayBack = [...trail, { target: state.target, node: from.id, tab: state.detailTab || "overview", name: from.name }].slice(-WAY_BACK_MAX);
+}
+
+const wayBackHtml = () => {
+  const last = (state.wayBack || []).at(-1);
+  return last ? `<button type="button" class="link" data-way-back title="Opens it again on the tab you were on (checks it again)">← Back to ${esc(last.name)}</button> · ` : "";
+};
+
+document.addEventListener("click", (event) => {
+  const last = event.target.closest("[data-way-back]") && (state.wayBack || []).at(-1);
+  if (!last) return;
+  state.pendingDetail = { node: last.node, tab: last.tab };
+  startSnapshot(last.target, { back: true });
+});
+
 // A resource opens on its own health (fast); its dependencies are drawn when asked, or always with graph.auto.
 async function startSnapshot(value, options = {}) {
   if (state.busy) { lockHint(); return; }
   const target = { ...targetOf(value) };
+  rememberWayBack(target, options.back || navRestoring);
   if (target.kind === "resource") {
     const auto = state.graphAuto ? Number($("depth").value) : 0;
     target.depth = options.depth ?? target.depth ?? auto;
@@ -327,7 +362,7 @@ async function startSnapshot(value, options = {}) {
   $("detail").classList.add("hidden");
   $("graph").classList.remove("as-table");
   document.querySelector(".workspace").classList.remove("solo");
-  for (const id of ["summary", "service-health", "notes"]) $(id).classList.add("hidden");
+  for (const id of ["summary", "notes"]) $(id).classList.add("hidden");
   showMessage("");
   state.diagramSeq = (state.diagramSeq || 0) + 1;  // a diagram still on its way doesn't replace the new check
   const what = target.kind === "group" ? `every resource in <strong>${esc(target.name)}</strong>`
@@ -428,9 +463,6 @@ function renderSnapshot() {
     taken ${escTimes(s.taken_at)} by ${esc(s.taken_by)} · ${s.arm_calls} Azure calls</span>
     ${s.kind === "group" && state.target && state.target.group ? `<button type="button" class="primary" data-group-page="${esc(state.target.group)}" title="Back to the group's page: what's in it, its cost and your access. This check stays one click away (Show last check)">‹ Group page (cost, access)</button>` : ""}`);
 
-  const events = s.service_health || [];
-  $("service-health").classList.toggle("hidden", !events.length);
-  $("service-health").innerHTML = events.length ? serviceHealthHtml(events) : "";
 
   $("notes").classList.toggle("hidden", !s.warnings.length);
   $("notes").innerHTML = s.warnings.length ? `<strong>Notes</strong><ul>${s.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : "";
@@ -490,7 +522,8 @@ function renderGroupTable(s) {
 // Azure's metric units, short: "0.4%" rather than "0.4 Percent".
 const METRIC_UNITS = { Percent: "%", MilliSeconds: " ms", Seconds: " s", Bytes: " B", BytesPerSecond: " B/s",
   CountPerSecond: "/s", Count: "" };
-const metricValue = (value, unit) => `${fmt(value)}${unit in METRIC_UNITS ? METRIC_UNITS[unit] : unit ? ` ${unit}` : ""}`;
+// Plain text (callers escape it): fmt() escapes a non-number itself, which would show "&amp;" here.
+const metricValue = (value, unit) => `${typeof value === "string" && value ? value : fmt(value)}${unit in METRIC_UNITS ? METRIC_UNITS[unit] : unit ? ` ${unit}` : ""}`;
 const moveValues = (m) => `${metricValue(m.value, m.unit)} now, ${metricValue(m.baseline, m.unit)} last week`;
 // "doubled or halved" at the default 200%; the setting's own factor otherwise.
 const moveRule = (b) => (!b.factor || b.factor === 2 ? "doubled or halved" : `moved ${fmt(b.factor)}× either way`);
@@ -569,6 +602,7 @@ function updateStatuses(s) {
         el.classList.add(`st-${node.status}`);
       }
     }
+    renderProblemsButton();
   }
 }
 
@@ -596,7 +630,7 @@ function graphNoteHtml(fold, tools = "") {
 }
 
 // Every graph (a group, or a resource and its dependencies) is drawn by the server (core/diagram.py) from the snapshot
-// this page holds, at 100% and scrolled; the bar lights the problems, zooms, fits, goes full screen or opens a tab.
+// this page holds, at 100% and scrolled; the bar lights the problems, zooms, fits or goes full screen.
 function drawGraph(s) {
   drawDiagram(s);
 }
@@ -610,21 +644,38 @@ const minButton = (view) => {
     : `<button type="button" data-dz="min" data-min-view="${view}" title="Fold the ${what} to this bar, for room below">Minimize</button>`;
 };
 
-const diagramTools = () => `<span class="dg-tools"><input type="search" class="dg-filter" placeholder="Filter: name or type"
-  aria-label="Filter the diagram by name or type" value="${esc(state.diagramFilter || "")}"><span class="dg-count"></span>
-  <button type="button" data-dz="problems" title="Light every critical or warning box and what it connects to">Problems</button>
-  <button type="button" data-dz="-1" title="Zoom out">−</button><span class="dg-zoom">100%</span>
-  <button type="button" data-dz="1" title="Zoom in">+</button><button type="button" data-dz="fit" title="Fit the width">Fit</button>
-  <button type="button" data-dz="full" title="Full screen">⤢</button><button type="button" data-dz="tab">Open in new tab</button>
-  ${minButton("graph")}<span class="dg-refresh muted"></span></span>`;
+// Three groups (find, zoom, view), every button in words; the clock sits apart, quieter, on the right.
+const diagramTools = () => `<span class="dg-tools"><span class="dg-group"><input type="search" class="dg-filter"
+  placeholder="🔍 Filter: name or type" aria-label="Filter the diagram by name or type" value="${esc(state.diagramFilter || "")}">
+  <span class="dg-count"></span><button type="button" class="dg-problems" data-dz="problems" aria-pressed="false"
+  title="Light every critical or warning box and what it connects to; press again to clear">⚠ Problems</button></span>
+  <span class="dg-group" role="group" aria-label="Zoom"><span class="dg-label">Zoom</span><span class="dg-seg">
+  <button type="button" data-dz="-1" title="Zoom out" aria-label="Zoom out">−</button><span class="dg-zoom">100%</span>
+  <button type="button" data-dz="1" title="Zoom in" aria-label="Zoom in">+</button><button type="button" data-dz="fit" title="Fit the width">Fit</button></span></span>
+  <span class="dg-group dg-view"><button type="button" class="dg-full" data-dz="full" title="Give the diagram the whole screen; Esc comes back">⤢ Full screen</button>
+  ${minButton("graph")}</span><span class="dg-refresh muted"></span></span>`;
+
+// Problems says how many boxes it would light, tinted by whether there are any, and looks pressed while it's on.
+function renderProblemsButton() {
+  const button = $("graph").querySelector(".dg-problems"), svg = $("graph").querySelector(".diagram svg");
+  if (!button || !svg) return;
+  const n = svg.querySelectorAll(".dg-node.st-critical, .dg-node.st-warning").length;
+  button.textContent = n ? `⚠ Problems (${n})` : "✓ No problems";
+  button.classList.toggle("has-problems", !!n);
+  button.classList.toggle("no-problems", !n);
+  button.setAttribute("aria-pressed", String(diagramFocusing.focus() === "problems"));
+}
+document.addEventListener("fullscreenchange", () => {
+  const full = $("graph").querySelector(".dg-full");
+  if (full) full.textContent = document.fullscreenElement ? "⤡ Exit full screen" : "⤢ Full screen";
+});
 
 const diagramTitle = (s) => s.title
   || `${(s.nodes.find((n) => n.id === s.root_id) || {}).name || "Resource"} and what it connects to`;
 
-async function fetchDiagram(s, page = false) {
+async function fetchDiagram(s) {
   const response = await api("api/diagram", { method: "POST", raw: true, body: {
-    snapshot: s, show_all: !!state.graphAll, title: diagramTitle(s), page,
-    note: page ? $("graph").querySelector(".graph-note span")?.textContent.replace(/\s+/g, " ").trim() || "" : "" } });
+    snapshot: s, show_all: !!state.graphAll, title: diagramTitle(s) } });
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${response.status} ${response.statusText}`);
   return response.text();
 }
@@ -651,6 +702,7 @@ async function drawDiagram(s) {
   if (state.diagramFilter) filterDiagram(state.diagramFilter, false);
   else diagramFocusing.refresh();
   [graph.querySelector(".diagram").scrollLeft, graph.querySelector(".diagram").scrollTop] = scroll;
+  renderProblemsButton();
   renderGraphClock();
 }
 
@@ -737,17 +789,6 @@ function zoomDiagram(z) {
   if (label) label.textContent = `${Math.round(state.diagramZoom * 100)}%`;
 }
 
-async function openDiagramTab() {
-  const tab = window.open("", "_blank");  // opened now, while it's still the click, or the browser blocks it
-  try {
-    const html = await fetchDiagram(state.snapshot, true);
-    tab.location = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-  } catch (error) {
-    tab.close();
-    showMessage(error.message, true);
-  }
-}
-
 $("graph").addEventListener("click", (event) => {
   const tool = event.target.closest("[data-dz]");
   if (tool) {
@@ -755,7 +796,6 @@ $("graph").addEventListener("click", (event) => {
     const svg = box && box.querySelector("svg");
     if (tool.dataset.dz === "fit" && svg) zoomDiagram((box.clientWidth - 24) / svg.viewBox.baseVal.width);
     else if (tool.dataset.dz === "full") (document.fullscreenElement ? document.exitFullscreen() : $("graph").requestFullscreen()).catch(() => {});
-    else if (tool.dataset.dz === "tab") openDiagramTab();
     else if (tool.dataset.dz === "min") {
       const view = tool.dataset.minView;
       const key = MIN_VIEWS[view][0];
@@ -763,16 +803,23 @@ $("graph").addEventListener("click", (event) => {
       const graph = $("graph");  // a height dragged with the corner is inline: set aside while folded
       if (state[key]) { state.panelHeight = graph.style.height; graph.style.height = ""; } else graph.style.height = state.panelHeight || "";
       graph.classList.toggle("graph-min", state[key]);
-      const slot = tool.closest(".min-slot, .dg-tools");
+      const slot = tool.closest(".min-slot, .dg-view");
       slot.querySelectorAll(".min-note, [data-dz='min']").forEach((el) => el.remove());
       slot.insertAdjacentHTML("beforeend", minButton(view));
     }
-    else if (tool.dataset.dz === "problems") { if (!diagramFocusing.problems()) showMessage("Nothing in this picture is critical or warning."); }
+    else if (tool.dataset.dz === "problems") {
+      if (!diagramFocusing.problems() && diagramFocusing.focus() === "problems") {  // turned on, but nothing to light
+        diagramFocusing.clear();
+        showMessage("Nothing in this picture is critical or warning.");
+      }
+      renderProblemsButton();
+    }
     else zoomDiagram((state.diagramZoom || 1) + Number(tool.dataset.dz) * 0.1);
     return;
   }
   const hit = event.target.closest(".dg-node[data-id]");
-  if (!hit) return;
+  if (!hit || hit.dataset.gotoAudit) return;  // an app's box: audit.js opens Security → Access audit
+  renderProblemsButton();  // a box clicked takes the focus: Problems is no longer on
   for (const g of $("graph").querySelectorAll(".dg-node.selected")) g.classList.remove("selected");
   hit.classList.add("selected");
   showDetail(hit.dataset.id, "overview", { push: true });
@@ -795,6 +842,11 @@ $("graph").addEventListener("input", (event) => {
 $("graph").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.target.closest(".dg-node[data-id]")) event.target.closest(".dg-node[data-id]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
 });
+
+// "expired 424 days ago", "expires today", "in 12 days": never a negative number of days (keyvault.days_text).
+const daysText = (d) => (d < 0 ? `expired ${fmt(-d)} day${d === -1 ? "" : "s"} ago` : d === 0 ? "expires today" : `in ${fmt(d)} day${d === 1 ? "" : "s"}`);
+// The same in a table cell that still sorts by the number.
+const daysCell = (d) => (d == null ? "–" : `<span data-v="${d}">${esc(daysText(d))}</span>`);
 
 function fmt(value) {
   if (value == null || value === "") return "–";

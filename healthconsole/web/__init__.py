@@ -12,13 +12,13 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Blueprint, Flask, abort, g, jsonify, redirect, render_template, request, send_file, url_for
+from flask import Blueprint, Flask, abort, g, jsonify, make_response, redirect, render_template, request, send_file, url_for
 from werkzeug.exceptions import HTTPException
 
 from ..core import (acr, alerts, cache, checks, config, cost, graph, personas, inventory, jobs, network, pim, profiles, readiness, report,
                     search, security, settings_file, snapshot, tables, triage, user_access, vulnerabilities)
-from ..core import (access_audit, audit_store, requirements, alert_check, azure_alerts, cost_store, diagram, integrations, investigate,
-                    pypi_stats, summary_history)
+from ..core import (access_audit, app_identities, app_roles, audit_store, keyvault_store, requirements, alert_check, azure_alerts, cost_store, diagram,
+                    integrations, investigate, pypi_stats, summary_history)
 from ..core import eventlog
 from ..core.guarded import ServiceError
 from ..core.integrations.provider import ALERT_HISTORY, OOM_KILLS, REQUESTS, WARNING_EVENTS, WORKLOADS
@@ -33,10 +33,11 @@ from ..core.cache import TtlCache
 from ..core.arm import AccessDenied, ArmClient, ArmError, Throttled, WriteBlocked, rg_clause
 from ..core.credentials import AzureCliTokenProvider, CredentialError
 from ..core.discovery import DiscoveryOptions
-from ..core.explore import (activity, advice, aks, appinsights, dependencies, details, detectors, help_guides, kube, metrics,
+from ..core.explore import (activity, advice, aks, appinsights, dependencies, details, detectors, help_guides, identity_roles, kube,
+                            keyvault, metrics,
                             kube_yaml, pod_detail, scaling, workload_detail, workload_memory, workload_names, workload_problems,
-                            workload_export, workload_yaml, workloads_export)
-from ..core.health import HealthOptions
+                            runs_on, vmss, workload_export, workload_yaml, workloads_export)
+from ..core.health import HealthOptions, service_health_events
 from ..core.localfiles import private_dir, read_private_text, write_private_text
 from ..signin import AzLogin, SignInError, accounts as signin_accounts_read, logout as signin_logout
 from .. import __version__
@@ -46,8 +47,8 @@ logger = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
 # The page's script, in load order: one global scope, so a file may only use at load what an earlier one declares.
 SCRIPTS = [f"js/{name}.js" for name in (
-    "core", "signin", "scope", "browse", "explore", "lists", "resource-tabs", "access", "timeline-appinsights",
-    "investigate", "metrics", "aks-workloads", "aks-nodes", "sections", "wiring", "views", "triage", "vulnerabilities",
+    "core", "signin", "scope", "browse", "explore", "lists", "filters", "resource-tabs", "access", "timeline-appinsights",
+    "investigate", "metrics", "aks-workloads", "aks-nodes", "vmss", "runs-on", "sections", "wiring", "views", "triage", "vulnerabilities",
     "secrets", "readiness", "summary", "cost", "audit", "watchlist", "settings", "logs", "servicenow", "monitoring", "scopes",
     "integrations", "nav", "user-access", "alerts", "boot")]
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -64,7 +65,7 @@ AUDIT_CHANGES = {"settings_save", "settings_reload", "integrations_servicenow", 
                  "watchlist_remove", "alerts_save", "alerts_acknowledge", "alerts_snooze", "alerts_dismiss",
                  "saved_scopes_save", "open_with_save", "saved_scopes_move_legacy", "cache_clear", "path_link_save",
                  "signin_start", "signin_cancel", "signout"}
-AUDIT_SENSITIVE = {"access_user", "secrets_scan", "access_audit_start"}
+AUDIT_SENSITIVE = {"access_user", "access_app", "secrets_scan", "secrets_tenant_apps", "access_audit_start"}
 AUDIT_SKIP = {"client_errors"}
 CLIENT_ERRORS_PER_MINUTE = 30  # same fold as the Secrets tab: long past expiry is almost always unused
 
@@ -222,9 +223,15 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         # The file's change time in its URL, so a browser never keeps an old copy after an update.
         return url_for("healthconsole.static", filename=name, v=int((HERE / "static" / name).stat().st_mtime))
 
+    # The print tab is a blob: page, which inherits this policy: its one script is allowed too.
+    page_csp = (f"script-src 'self' {diagram.script_hash(report.PRINT_JS)}; "
+                "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
     @blueprint.get("/")
     def index():
-        return render_template("index.html", asset=asset, scripts=SCRIPTS)
+        response = make_response(render_template("index.html", asset=asset, scripts=SCRIPTS))
+        response.headers["Content-Security-Policy"] = page_csp
+        return response
 
     def tenant_of(arm_client):
         tenant_id = arm_client.identity.tenant_id
@@ -261,6 +268,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             graph=settings["graph"],
             triage_refresh_minutes=settings["triage"]["auto_refresh_minutes"],
             summary=settings["summary"],
+            page=settings["page"],
             config_path=str(config_file),
             watchlist_path=str(live["watchlist"].path),
             version=__version__,
@@ -287,7 +295,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         of the old settings for the Move notice."""
         legacy = config.legacy_scope(settings, tenant)
         return {"saved_scopes": config.saved_scopes(settings, tenant), "open_with": config.open_with(settings, tenant),
-                "reserved_names": list(config.OPEN_WITH),
+                "reserved_names": list(config.OPEN_WITH), "scoped_tenants": config.tenants_with_scopes(settings),
                 "legacy_scope": {"keys": legacy["keys"], "open_with": legacy["open_with"],
                                  "scopes": [s["name"] for s in legacy["scopes"]]} if legacy else None}
 
@@ -319,9 +327,60 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         job = job_id and runner.get(job_id, owner(arm_client))
         return job_id if job and job["status"] in (jobs.RUNNING, jobs.DONE) else None
 
+    def vaults_path(arm_client):
+        identity = arm_client.identity
+        return keyvault_store.path_for(settings["cache_dir"], identity.tenant_id, identity.object_id)
+
+    def app_roles_path(arm_client):
+        identity = arm_client.identity
+        return app_roles.path_for(settings["cache_dir"], identity.tenant_id, identity.object_id)
+
+    def stored_app_roles(arm_client, provider, progress=None, force=False):
+        """Apps' roles across the tenant: the kept snapshot while fresh, else read now (one read at a time)."""
+        ignore = list(settings["audit"]["ignore_actions"])
+        return app_roles.ensure(
+            app_roles_path(arm_client),
+            lambda: app_roles.read(arm_client, provider, lambda c, ids: access_audit.role_levels(c, ids, ignore), ignore, progress),
+            settings["app_roles"]["refresh_hours"], ignore, force)
+
+    def app_roles_job(arm_client, provider, force=False):
+        """The read as a job, reused while it runs, so pages show its progress and can wait for it."""
+        key = ("app roles", owner(arm_client))
+        running = reused_jobs.get(key)
+        job = running and runner.get(running, owner(arm_client))
+        if job and job["status"] == jobs.RUNNING:
+            return running
+
+        def work(bound, progress, publish):
+            snapshot = stored_app_roles(bound, provider, progress, force)
+            return {"at": snapshot["at"]}
+        job_id = start_job(arm_client, work, kind="app-roles")
+        reused_jobs.put(key, job_id)
+        return job_id
+
+    @blueprint.post("/api/app-roles/apps")
+    def app_roles_apps():
+        """Access audit → Apps & identities → whole tenant. The kept list straight away (a stale one too, while a
+        newer one is read: `job_id`); none kept yet: just `job_id`, and the page asks again when it finishes."""
+        body = request.get_json(silent=True) or {}
+        arm_client = client()
+        provider = getattr(arm_client, "token_provider", None)
+        if provider is None:
+            abort(400, "This session has no Azure CLI sign-in to read Microsoft Graph with.")
+        snapshot, ignore = app_roles.load(app_roles_path(arm_client)), list(settings["audit"]["ignore_actions"])
+        stale = body.get("refresh") or app_roles.is_stale(snapshot, settings["app_roles"]["refresh_hours"], ignore)
+        out = {"job_id": app_roles_job(arm_client, provider, force=bool(body.get("refresh"))) if stale else None,
+               "refresh_hours": settings["app_roles"]["refresh_hours"]}
+        if snapshot:
+            out.update(at=snapshot["at"], subscriptions=snapshot["subscriptions"], refused=len(snapshot["refused"]),
+                       deleted=snapshot["deleted"], labels=access_audit.LEVEL_LABELS,
+                       apps=app_roles.apps(snapshot, app_identities.tenant_of(provider), inventory.scope_names(arm_client)))
+        return jsonify(out)
+
     @blueprint.post("/api/secrets")
     def secrets_scan():
-        """The Secrets tab: one vault scan per identity and scope, reused for 10 minutes."""
+        """The Secrets tab: one vault scan per identity and scope, reused for 10 minutes. Vault lists come from the
+        kept ones (keyvault_store) while fresh; `rescan` reads every vault again."""
         body = request.get_json(silent=True) or {}
         subscriptions, groups = scope_args(body)
         if not subscriptions:
@@ -337,47 +396,105 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             return jsonify(too_many=vaults, limit=limit)
         health = settings["health"]
 
+        provider = getattr(arm_client, "token_provider", None)
+
+        store = keyvault_store.VaultStore(vaults_path(arm_client), settings["secrets"]["refresh_hours"])
+        force = bool(body.get("rescan"))
+
         def work(bound, progress, publish):
             result = checks.keyvault_scan(bound, subscriptions, health["expiry_warning_days"], groups, progress,
-                                          health["expiry_critical_days"])
+                                          health["expiry_critical_days"], store=store, force=force, publish=publish)
             result["errors"] = checks.summarise_errors(result["errors"])
+            if provider is not None:
+                rows, errors = app_identities.app_registration_expiry(
+                    bound, provider, subscriptions, health["expiry_warning_days"], health["expiry_critical_days"], groups, progress)
+                checks.add_rows(result, rows, errors)
+                result["app_registrations"] = len({r["app_id"] for r in rows})
             return result
 
         job_id = start_job(arm_client, work, kind="secrets", replace=True)  # a new scope replaces the old scan
         reused_jobs.put(("secrets",) + key, job_id)
         return jsonify(job_id=job_id, vaults=vaults)
 
+    @blueprint.post("/api/secrets/tenant-apps")
+    def secrets_tenant_apps():
+        """Secrets → App registrations → all in the tenant: one Graph read (kept 10 minutes), each app tagged with
+        its roles anywhere in the tenant (the kept app roles). Shaped like the scan, so its export works the same."""
+        body = request.get_json(silent=True) or {}
+        subscriptions, groups = scope_args(body)
+        arm_client = client()
+        provider = getattr(arm_client, "token_provider", None)
+        if provider is None:
+            abort(400, "This session has no Azure CLI sign-in to read Microsoft Graph with.")
+        key = (owner(arm_client), tuple(sorted(subscriptions)), tuple(sorted(groups)) if groups is not None else None)
+        reused = None if body.get("rescan") else reusable_job(("tenant apps",) + key, arm_client)
+        if reused:
+            return jsonify(job_id=reused, cached=True)
+        health = settings["health"]
+
+        def work(bound, progress, publish):
+            roles = stored_app_roles(bound, provider, progress)
+            rows, errors = app_identities.tenant_app_expiry(provider, health["expiry_warning_days"], health["expiry_critical_days"],
+                                                            app_roles.held_by_app(roles), progress)
+            result = {"vaults": 0, "rows": [], "counts": {}, "errors": [], "warn_days": health["expiry_warning_days"],
+                      "critical_days": health["expiry_critical_days"], "tenant": True, "roles_at": roles["at"], "labels": access_audit.LEVEL_LABELS,
+                      "app_registrations": len({r["app_id"] for r in rows})}
+            return checks.add_rows(result, rows, errors)
+
+        job_id = start_job(arm_client, work, kind="tenant-apps", replace=True)
+        reused_jobs.put(("tenant apps",) + key, job_id)
+        return jsonify(job_id=job_id)
+
     def sub_names(arm_client):
         return {sub["id"]: sub["name"] for sub in inventory.list_subscriptions(arm_client)}
 
-    @blueprint.get("/api/secrets/<job_id>/export")
+    @blueprint.route("/api/secrets/<job_id>/export", methods=["GET", "POST"])
     def secrets_export(job_id):
+        """The scan as a file; a POST's `keep` (places in the result's rows) is exactly what the page lists, in its order."""
         job = _job(job_id)
         if job["status"] != jobs.DONE:
             abort(409, "The scan isn't finished yet.")
-        result, names = job["result"], sub_names(client())
-        wanted = set(request.args.getlist("status")) or {"critical", "warning"}
-        include_old = request.args.get("include_old") == "1"
-        rows = [r for r in result["rows"] if r["status"] in wanted
-                and (include_old or r["days_left"] is None or r["days_left"] >= -LONG_EXPIRED_DAYS)]
-        rows.sort(key=checks.urgency)
+        result, names, body = job["result"], sub_names(client()), request.get_json(silent=True) or {}
+        keep = body.get("keep")
+        apps = (body.get("view") or request.args.get("view")) == "apps"  # the page's Key Vaults | App registrations switch
+        if keep is not None:
+            every = result["rows"]
+            rows = [every[i] for i in keep if isinstance(i, int) and 0 <= i < len(every)
+                    and (every[i]["source"] == "App registration") == apps]
+            heading = f"{len(rows)} item(s) the page listed"
+        else:
+            wanted = set(request.args.getlist("status")) or {"critical", "warning"}
+            include_old = request.args.get("include_old") == "1"
+            which = request.args.get("which") if apps else ""  # App registrations' Show pick: role, owned or all (tenant job)
+            which = which if which in ("role", "owned") else ""
+            rows = [r for r in result["rows"] if r["status"] in wanted and (r["source"] == "App registration") == apps
+                    and (not which or r.get("owned" if which == "owned" else "role_in_scope", True))
+                    and (include_old or r["days_left"] is None or r["days_left"] >= -LONG_EXPIRED_DAYS)]
+            rows.sort(key=checks.urgency)
+            heading = f"{len(rows)} item(s): {', '.join(sorted(wanted))}"
         sections = [{
-            "heading": f"{len(rows)} item(s): {', '.join(sorted(wanted))}",
-            "columns": ["Status", "Subscription", "Resource group", "Vault", "Type", "Name", "Expires",
-                        "Days left", "Note"],
-            "widths": [7, 14, 14, 13, 8, 16, 8, 6, 14], "status_column": 0,
+            "heading": heading,
+            "columns": ["Status", "Subscription", "Resource group", "App registration" if apps else "Vault", "Type", "Name",
+                        "Expires", "When", "Note"] + (["Yours"] if apps else []),
+            "widths": [7, 13, 10, 14, 8, 16, 8, 6, 12, 6] if apps else [7, 14, 14, 13, 8, 16, 8, 6, 14], "status_column": 0,
             # Same words and colours as the tab: expired red, critical (not yet expired) orange.
             "tones": {"expired": "critical", "critical": "soon"},
             "icons": {"expired": "🔴", "critical": "🟠", "warning": "🟡", "no expiry": "⚪"},
             "rows": [[secret_label(r), names.get(r["subscription_id"], r["subscription_id"]), r["resource_group"],
-                      r["vault"], r["kind"], r["name"], r["expires"], r["days_left"], r["note"]] for r in rows]}]
+                      r["vault"],
+                      r["kind"], r["name"], r["expires"], keyvault.days_text(r["days_left"]), r["note"]] + (["yes" if r.get("owned") else ""] if apps else [])
+                     for r in rows]}]
         if result["errors"]:
             sections.append({"heading": "Not readable", "columns": ["Reason"], "rows": [[e] for e in result["errors"]]})
         return export_table({
-            "title": "Secrets and certificates expiry",
-            "subtitle": f"{result['vaults']} Key Vault(s) and App Service certificates in scope. Red: expired; orange: "
-                        f"within {result['critical_days']} days; yellow: within {result['warn_days']} days. "
-                        "Names and dates only; values are never read.",
+            "title": "App registration secrets and certificates expiry" if apps else "Secrets and certificates expiry",
+            "subtitle": ((f"Every app registration in the tenant: {result.get('app_registrations', 0)} with a secret or "
+                          "certificate." if result.get("tenant") else
+                          f"{result.get('app_registrations', 0)} app registration(s): their app holds a role in scope, "
+                          "or you own them."
+                          if apps else f"{result['vaults']} Key Vault(s) and App Service certificates in scope.")
+                         + f" Red: expired; orange: within {result['critical_days']} days; yellow: within "
+                         f"{result['warn_days']} days. Names and dates only; values are never read."),
             "sections": sections,
         })
 
@@ -448,8 +565,11 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         everything = [s["id"] for s in inventory.list_subscriptions(arm_client)
                       if (s.get("state") or "").lower() in cost_store.ACTIVE_STATES]
         spike = settings["cost"]["spike_percent"] / 100
-        work = lambda bound, progress, publish: cost.overview(bound, subscriptions, store, everything,  # noqa: E731
-                                                              progress, publish, refresh=refresh, spike_factor=spike)
+
+        def work(bound, progress, publish):
+            result = cost.overview(bound, subscriptions, store, everything, progress, publish, refresh=refresh,
+                                   spike_factor=spike)
+            return {**result, "fresh_hours": cost_store.FRESH_SECONDS // 3600}  # the page asks again after this
         return jsonify(job_id=start_job(arm_client, work, kind="cost", replace=True)), 202
 
     budgets_cache = TtlCache("budgets", cost.SCOPE_SECONDS)
@@ -500,7 +620,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         kind = cost_type_arg()
         found = cost.totals(arm_client, subscriptions, cost_store_of(arm_client, kind), cost_type=kind,
                             spike_factor=settings["cost"]["spike_percent"] / 100)
-        return jsonify(found or {"available": False})
+        return jsonify({**found, "fresh_hours": cost_store.FRESH_SECONDS // 3600} if found else {"available": False})
 
     @blueprint.get("/api/cost/<job_id>/export")
     def cost_export(job_id):
@@ -603,8 +723,9 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
     def my_roles():
         """Your PIM roles, with the roles you already hold so they aren't offered as eligible; `refresh=1` rereads."""
         session = client()
-        return pim.roles(session, refresh=request.args.get("refresh") == "1",
-                         standing=user_access.standing(session, getattr(session, "token_provider", None)))
+        refresh = request.args.get("refresh") == "1"
+        return pim.roles(session, refresh=refresh,
+                         standing=user_access.standing(session, getattr(session, "token_provider", None), refresh=refresh))
 
     @blueprint.get("/api/pim/hints")
     def pim_hints():
@@ -637,14 +758,22 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
 
     @blueprint.get("/api/access/users")
     def access_users():
-        """Users whose name, sign-in name or mail starts with `q` (at least 2 characters), up to 10."""
+        """Users, apps and managed identities with a word starting with each word of `q` (2+ characters): 10 of each,
+        and how many match in all."""
         provider = getattr(client(), "token_provider", None)
         if provider is None:
             return jsonify(users=[], error="This session has no Azure CLI sign-in to read Microsoft Graph with.")
+        text, tenant, out = request.args.get("q", ""), app_identities.tenant_of(provider), {}
         try:
-            return jsonify(users=graph.search_users(provider, request.args.get("q", "")))
+            out["users"], out["users_total"] = graph.search_users(provider, text, with_total=True)
         except ArmError as error:
-            return jsonify(users=[], error=str(error).splitlines()[0])
+            out.update(users=[], error=str(error).splitlines()[0])
+        try:  # apps and managed identities too: their roles are checked the same way
+            sps, out["apps_total"] = graph.search_service_principals(provider, text, with_total=True)
+            out["apps"] = [app_identities.describe(sp, tenant) for sp in sps]
+        except ArmError as error:
+            out.update(apps=[], apps_error=str(error).splitlines()[0])
+        return jsonify(out)
 
     @blueprint.get("/api/access/here")
     def access_here():
@@ -684,6 +813,37 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
 
         job_id = start_job(arm_client, work, kind="user-access", replace=True)
         reused_jobs.put(("user access",) + key, job_id)
+        return jsonify(job_id=job_id)
+
+    @blueprint.post("/api/access/app")
+    def access_app():
+        """An app's or managed identity's groups and every Azure role it holds in the tenant (the kept app roles)."""
+        body = request.get_json(silent=True) or {}
+        app = body.get("app") if isinstance(body.get("app"), dict) else {}
+        object_id, app_id = str(app.get("id") or ""), str(app.get("app_id") or "")  # Secrets' rows know only the app ID
+        if not graph.GUID.match(object_id) and not graph.GUID.match(app_id):
+            abort(400, "Pick an app from the search first.")
+        arm_client = client()
+        provider = getattr(arm_client, "token_provider", None)
+        if provider is None:
+            abort(400, "This session has no Azure CLI sign-in to read Microsoft Graph with.")
+        if graph.GUID.match(object_id):
+            sp = graph.service_principals(provider, {object_id}).get(object_id.lower())
+        else:
+            sp = next((x for x in graph.search_service_principals(provider, app_id) if x["app_id"] == app_id.lower()), None)
+        if not sp:
+            abort(404, "Microsoft Graph doesn't have that app (deleted, or hidden from your sign-in).")
+        g.audit_detail = {"looked_up": sp["name"], "looked_up_id": sp["id"]}
+        key = (owner(arm_client), sp["id"])
+        reused = None if body.get("again") else reusable_job(("app access",) + key, arm_client)
+        if reused:
+            return jsonify(job_id=reused, cached=True)
+
+        def work(bound, progress, publish):
+            return app_identities.app_access(bound, provider, sp, stored_app_roles(bound, provider, progress, bool(body.get("again"))))
+
+        job_id = start_job(arm_client, work, kind="user-access", replace=True)
+        reused_jobs.put(("app access",) + key, job_id)
         return jsonify(job_id=job_id)
 
     @blueprint.get("/api/access/needs")
@@ -740,28 +900,84 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
         reused_jobs.put(key, job_id)
         return jsonify(job_id=job_id)
 
-    @blueprint.get("/api/security/access-audit/<job_id>/export")
-    def access_audit_export(job_id):
-        job = _job(job_id)
-        if job["status"] != jobs.DONE:
-            abort(409, "The audit isn't finished yet.")
-        result, labels = job["result"], access_audit.LEVEL_LABELS
+    def audit_item_key(item):
+        return f"{item.get('role_id', '')}|{item['scope']}|{item.get('via') or ''}"
+
+    def audit_kept(entries, keep):
+        """The entries and roles the page shows, in its order: keep = [[entry id, [audit_item_key]], ...]; None: all."""
+        if keep is None:
+            return entries
+        by_id, out = {e["id"]: e for e in entries}, []
+        for entry_id, keys in keep:
+            entry, wanted = by_id.get(entry_id), set(keys or [])
+            items = [i for i in (entry or {}).get("items", []) if audit_item_key(i) in wanted]
+            if items:
+                broad = sum(1 for i in items if i["level"] in app_identities.BROAD_LEVELS
+                            and i.get("scope_type") in ("subscription", "management group", "tenant root"))
+                out.append({**entry, "items": items, "broad": broad})
+        return out
+
+    def audit_doc(people, apps, orphaned, notes, subtitle, view, filtered):
+        labels = access_audit.LEVEL_LABELS
         rows = [[p["name"], p.get("upn") or "", "guest" if p.get("guest") else "", labels[i["level"]], i["role"], i["scope_label"],
                  i["type_label"], i["via"] or "direct", i["until"] or "standing", "yes" if i["eligible_too"] else "",
                  i.get("condition") or "", i.get("note") or ("PIM status unknown: resource group not readable" if i.get("pim_unknown") else "")]
-                for p in result["people"] for i in p["items"]]
-        s = result["summary"]
-        return export_table({
-            "title": "Access audit",
-            "subtitle": f"{s['people']} people can do more than read without PIM ({s['assignments']} role assignments, "
-                        f"{s['subscriptions']} subscription(s)). Read-only, with your own access.",
-            "sections": [{"heading": "What each person can do without PIM",
+                for p in people for i in p["items"]]
+        app_rows = [[a["name"] or a["id"], a["kind_label"], a.get("resource_label") or "", labels[i["level"]], i["role"],
+                     i["scope_label"], i["type_label"], "inherited from above" if i.get("inherited") else "in scope",
+                     "yes" if a["broad"] else "", i.get("condition") or ""]
+                    for a in apps for i in a["items"]]
+        people_section = {"heading": "What each person can do without PIM",
                           "columns": ["Person", "Sign-in name", "Guest", "Can", "Role", "Where", "Type", "How",
-                                      "Until", "Could use PIM instead", "Condition", "Note"], "rows": rows},
-                         {"heading": "Assignments to deleted users or groups", "columns": ["Object ID", "Type", "Role", "Can", "Where"],
-                          "rows": [[o["principal_id"], o["principal_type"], o["role"], labels[o["level"]], o["scope_label"]]
-                                   for o in result.get("orphaned") or []]},
-                         {"heading": "Notes", "columns": ["Note"], "rows": [[n] for n in result["notes"]]}]})
+                                      "Until", "Could use PIM instead", "Condition", "Note"], "rows": rows}
+        apps_section = {"heading": "What each app or managed identity can do",
+                        "columns": ["App or identity", "Kind", "Belongs to", "Can", "Role", "Where", "Type", "Assigned",
+                                    "Broad (manages access or changes everything on a subscription or above)", "Condition"],
+                        "rows": app_rows}
+        orphaned_section = {"heading": "Assignments to deleted users, groups or apps", "columns": ["Object ID", "Type", "Role", "Can", "Where"],
+                            "rows": [[o["principal_id"], o["principal_type"], o["role"], labels[o["level"]], o["scope_label"]]
+                                     for o in orphaned]}
+        # A CSV holds one section: the list on screen first. Filtered, only that list goes out.
+        listed, other = (apps_section, people_section) if view == "apps" else (people_section, apps_section)
+        sections = [listed] if filtered else [listed, other, orphaned_section]
+        if filtered:
+            subtitle += " Only what the filters on the page showed."
+        return {"title": "Access audit", "subtitle": subtitle,
+                "sections": sections + [{"heading": "Notes", "columns": ["Note"], "rows": [[n] for n in notes]}]}
+
+    @blueprint.route("/api/security/access-audit/<job_id>/export", methods=["GET", "POST"])
+    def access_audit_export(job_id):
+        """The audit as a file; a POST's `keep` (audit_kept) limits it to what the page's filters show."""
+        job = _job(job_id)
+        if job["status"] != jobs.DONE:
+            abort(409, "The audit isn't finished yet.")
+        body = request.get_json(silent=True) or {}
+        result, keep, view = job["result"], body.get("keep"), body.get("view") or request.args.get("view")
+        s = result["summary"]
+        subtitle = (f"{s['people']} people can do more than read without PIM ({s['assignments']} role assignments, "
+                    f"{s['subscriptions']} subscription(s)); {s.get('apps', 0)} apps and managed identities can too. "
+                    "Read-only, with your own access.")
+        people = audit_kept(result["people"], keep if view != "apps" else None)
+        apps = audit_kept(result.get("apps") or [], keep if view == "apps" else None)
+        return export_table(audit_doc(people, apps, result.get("orphaned") or [], result["notes"], subtitle, view,
+                                      keep is not None))
+
+    @blueprint.post("/api/app-roles/export")
+    def app_roles_export():
+        """Access audit → Apps & identities → whole tenant, as a file: the kept list, limited by `keep` like the audit's."""
+        body = request.get_json(silent=True) or {}
+        arm_client = client()
+        provider = getattr(arm_client, "token_provider", None)
+        snapshot = app_roles.load(app_roles_path(arm_client))
+        if provider is None or not snapshot:
+            abort(409, "The whole-tenant list isn't read yet.")
+        apps = app_roles.apps(snapshot, app_identities.tenant_of(provider), inventory.scope_names(arm_client))
+        apps = audit_kept(apps, body.get("keep"))
+        notes = [f"{snapshot['deleted']} app(s) or identities with a role no longer exist in Microsoft Graph (deleted); left out."] \
+            if snapshot.get("deleted") else []
+        subtitle = (f"Apps and managed identities with an Azure role across the whole tenant ({snapshot['subscriptions']} "
+                    f"subscription(s)), read {snapshot['at'][:16].replace('T', ' ')} UTC. Read-only, with your own access.")
+        return export_table(audit_doc([], apps, [], notes, subtitle, "apps", body.get("keep") is not None))
 
     @blueprint.get("/api/watchlist")
     def watchlist_items():
@@ -1021,6 +1237,15 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
                 groups.append((subscription_id, name))
         return jsonify(inventory.list_resources(client(), groups))
 
+    @blueprint.get("/api/service-health")
+    def service_health():
+        """The strip under the scope bar: active Azure service issues and maintenance in the scope's subscriptions."""
+        subscriptions, _ = scope_args(request.args)
+        try:
+            return jsonify(events=service_health_events(client(), subscriptions))
+        except ArmError as error:
+            return jsonify(events=[], error=str(error).splitlines()[0])
+
     @blueprint.get("/api/resources/find")
     def resources_find():
         """Browse's filter: resources in scope by name or type, across every group in it."""
@@ -1085,8 +1310,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
 
     @blueprint.post("/api/diagram")
     def diagram_svg():
-        """The diagram of the snapshot the page holds (a kept check can outlive its job); `page` makes it a page of its
-        own for a new tab. Rendering only: no Azure call."""
+        """The diagram of the snapshot the page holds (a kept check can outlive its job). Rendering only: no Azure call."""
         body = request.get_json(silent=True) or {}
         snap = body.get("snapshot")
         if not isinstance(snap, dict) or not isinstance(snap.get("nodes"), list) or not isinstance(snap.get("edges"), list):
@@ -1096,8 +1320,6 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             svg = diagram.render_svg(snap, bool(body.get("show_all")), title)
         except (KeyError, TypeError, AttributeError):
             abort(400, "The snapshot isn't one this console made.")
-        if body.get("page"):
-            return diagram.page(svg, title, str(body.get("note") or "")[:600]), 200, {"Content-Type": "text/html; charset=utf-8"}
         return svg, 200, {"Content-Type": "image/svg+xml; charset=utf-8"}
 
     @blueprint.get("/api/snapshots/<job_id>/print")
@@ -1187,6 +1409,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
                 "legacy": ({"servicenow": [c["instance"] or c["name"] for c in legacy["servicenow"]],
                             "monitors": [m["name"] for m in legacy["monitors"]]} if legacy and key is None else None),
                 "servicenow_settings": integ["servicenow"], "servicenow_tables": config.SERVICENOW_TABLES,
+                "servicenow_table_groups": config.SERVICENOW_TABLE_GROUPS,
                 "monitor_settings": [{k: v for k, v in m.items() if k != "tenant"} for m in integ["monitors"]],
                 "monitor_types": [t for t in config.MONITOR_TYPES if t in integrations.SUPPORTED_MONITORS], "monitor_capabilities": monitors.capabilities()}
 
@@ -1340,7 +1563,7 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             data = sn_data.collect(cfg, resources, refresh)
         except sn.ServiceNowError as error:
             return jsonify(integrations.failed(error))
-        return jsonify(available=True, name=cfg["name"], **data)
+        return jsonify(available=True, name=cfg["name"], tables=cfg["tables"], **data)
 
     @blueprint.get("/api/servicenow/resource")
     def servicenow_resource():
@@ -1571,8 +1794,11 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             cost_store_of(arm_client, kind).clear()
         summary_history.clear(summary_path(arm_client))
         audit_store.clear(audit_path(arm_client))
+        app_roles_path(arm_client).unlink(missing_ok=True)
+        vaults_path(arm_client).unlink(missing_ok=True)
         cleared = cache.forget_access_bound()
-        return jsonify(ok=True, cleared=["stored costs", "Summary's history", "saved access audits", *cleared])
+        return jsonify(ok=True, cleared=["stored costs", "Summary's history", "saved access audits", "apps' roles",
+                                         "Key Vault lists", *cleared])
 
     @blueprint.post("/api/refresh")
     def refresh():
@@ -2160,6 +2386,13 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
             if args.get("service"):
                 return jsonify({"problems": help_guides.problems(arm_client, args["service"])})
             return jsonify({"services": help_guides.services(arm_client, resource_id)})
+        if view == "role-holders":  # apps and managed identities with a role on it or above, and what each allows
+            ignore = list(settings["audit"]["ignore_actions"])
+            held = app_identities.holders(arm_client, getattr(arm_client, "token_provider", None), resource_id,
+                                          levels=lambda c, roles: access_audit.role_levels(c, roles, ignore))
+            return jsonify({**held, "labels": access_audit.LEVEL_LABELS})
+        if view == "identity-roles":
+            return jsonify(identity_roles.identity_roles(arm_client, resource_id))
         if view == "details":
             return jsonify(details.details(arm_client, resource_id, settings["health"]["expiry_warning_days"],
                                            settings["health"]["expiry_critical_days"]))
@@ -2171,6 +2404,17 @@ def create_blueprint(client_for, settings, url_prefix="", config_file=None, star
                                          kube_settings=settings["aks"], ci_hours=int(ci_hours) if ci_hours else None))
         if view == "nodes":
             return jsonify(aks.nodes(arm_client, resource_id, kube_settings=settings["aks"]))
+        if view == "host-events":  # its own read, asked by the Nodes tab after it shows: never part of Overview's
+            return jsonify(aks.host_events(arm_client, resource_id, settings["aks"]["host_events_days"]))
+        if view == "runs-on":  # what it runs on (managed groups, named hosting) with Resource Health now: Overview
+            return jsonify(runs_on.runs_on(arm_client, resource_id))
+        if view == "runs-on-events":  # Azure's own events about the VMs and scale sets under it, asked after Overview shows
+            return jsonify(runs_on.events(arm_client, resource_id, settings["aks"]["host_events_days"]))
+        if view == "scale-set":  # instances and day-by-day health, read when its tab or a Nodes pool asks
+            if not re.fullmatch(r"/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.compute/virtualmachinescalesets/[^/]+",
+                                resource_id.lower()):
+                abort(400, "Only a virtual machine scale set has instances to list.")
+            return jsonify(vmss.health(arm_client, resource_id, settings["aks"]["host_events_days"]))
         if view == "logs":
             return jsonify(aks.logs(arm_client, resource_id, args.get("namespace", ""), args.get("pod") or None,
                                     args.get("container") or None, args.get("lines", 200),

@@ -2,18 +2,15 @@
 and viewer in `cache_dir`, readable only by them. Access changes at any moment and Azure has no cheap "what changed
 since", so this is a snapshot shown with its age, never patched; Refresh reads everything again and replaces it.
 Kept for `audit.keep_days` (0 keeps nothing)."""
-import gzip
 import hashlib
 import json
-import os
-import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .localfiles import check_file, private_dir
+from .localfiles import read_private_json, write_private_json
 
-FORMAT = 1
+FORMAT = 2
 _lock = threading.Lock()
 
 
@@ -29,28 +26,8 @@ def path_for(directory, tenant_id, object_id):
 
 
 def _load(path):
-    try:
-        check_file(path, "Access audit cache")  # one another account could swap isn't read
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            data = json.load(handle)
-        if data.get("format") == FORMAT:
-            return data
-    except (OSError, ValueError, EOFError):
-        pass
-    return {"format": FORMAT, "scopes": {}}
-
-
-def _save(path, data):
-    private_dir(path.parent)
-    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".audit-", suffix=".tmp")
-    try:
-        os.chmod(temp, 0o600)
-        with os.fdopen(handle, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as out:
-            out.write(json.dumps(data, separators=(",", ":")).encode())
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
+    data = read_private_json(path, "Access audit cache")
+    return data if data and data.get("format") == FORMAT else {"format": FORMAT, "scopes": {}}
 
 
 def _fresh(scopes, keep_days, now):
@@ -74,7 +51,7 @@ def put(path, key, result, keep_days, now=None):
     with _lock:
         data = _load(path)
         data["scopes"] = {**_fresh(data["scopes"], keep_days, now), key: {"at": now.isoformat(), "result": result}}
-        _save(path, data)
+        write_private_json(path, data)
     return now.isoformat()
 
 

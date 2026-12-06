@@ -37,42 +37,48 @@ def forget():
 def _base(filters=None):
     """One row per open finding (a vulnerable package on a resource), with its parent resource worked out: a finding on
     a running container or a registry image sits below its cluster or registry."""
-    filters = filters or {}
-    kql = (
-        "securityresources | where type =~ 'microsoft.security/assessments'"
-        " | where tostring(properties.status.code) =~ 'Unhealthy'"
-        " | extend add = properties.additionalData"
-        " | where isnotempty(tostring(add.CvesDetails)) or isnotempty(tostring(add.MaxCvssScore))"
-        " | extend rid = tostring(properties.resourceDetails.Id) | extend parts = split(rid, '/')"
-        " | extend parent = tolower(strcat_array(array_slice(parts, 0, 8), '/')),"
-        " rtype = tolower(strcat(tostring(parts[6]), '/', tostring(parts[7]))), resourceGroup = tostring(parts[4])"
-        " | extend child = iff(array_length(parts) > 9, tostring(properties.resourceDetails.ResourceName), ''),"
-        " childKind = tostring(properties.resourceDetails.ResourceType)"
-        " | extend scanners = parse_json(tostring(add.ScannersDetails))"
-        " | extend software = coalesce(tostring(add.SoftwareName), tostring(properties.displayName)),"
-        " severity = tostring(properties.metadata.severity),"
-        " cvss = todouble(add.MaxCvssScore),"
-        " fixed = coalesce(tostring(add.FixedVersion), tostring(scanners.mdvm.FixedVersion)),"
-        " detected = coalesce(tostring(add.DetectedSoftwareVersions), tostring(scanners.mdvm.DetectedSoftwareVersions))"
-        " | extend hasFix = isnotempty(fixed) or tostring(add.CvesDetails) contains 'FixAvailable'"
-        " | extend live = childKind =~ 'K8s-container' or rtype in ('microsoft.compute/virtualmachines',"
-        " 'microsoft.compute/virtualmachinescalesets', 'microsoft.hybridcompute/machines')")
+    return _SOURCE + "".join(f" | where {c}" for c in _conditions(filters))
+
+
+_SOURCE = (
+    "securityresources | where type =~ 'microsoft.security/assessments'"
+    " | where tostring(properties.status.code) =~ 'Unhealthy'"
+    " | extend add = properties.additionalData"
+    " | where isnotempty(tostring(add.CvesDetails)) or isnotempty(tostring(add.MaxCvssScore))"
+    " | extend rid = tostring(properties.resourceDetails.Id) | extend parts = split(rid, '/')"
+    " | extend parent = tolower(strcat_array(array_slice(parts, 0, 8), '/')),"
+    " rtype = tolower(strcat(tostring(parts[6]), '/', tostring(parts[7]))), resourceGroup = tostring(parts[4])"
+    " | extend child = iff(array_length(parts) > 9, tostring(properties.resourceDetails.ResourceName), ''),"
+    " childKind = tostring(properties.resourceDetails.ResourceType)"
+    " | extend scanners = parse_json(tostring(add.ScannersDetails))"
+    " | extend software = coalesce(tostring(add.SoftwareName), tostring(properties.displayName)),"
+    " severity = tostring(properties.metadata.severity),"
+    " cvss = todouble(add.MaxCvssScore),"
+    " fixed = coalesce(tostring(add.FixedVersion), tostring(scanners.mdvm.FixedVersion)),"
+    " detected = coalesce(tostring(add.DetectedSoftwareVersions), tostring(scanners.mdvm.DetectedSoftwareVersions))"
+    " | extend hasFix = isnotempty(fixed) or tostring(add.CvesDetails) contains 'FixAvailable'"
+    " | extend live = childKind =~ 'K8s-container' or rtype in ('microsoft.compute/virtualmachines',"
+    " 'microsoft.compute/virtualmachinescalesets', 'microsoft.hybridcompute/machines')")
+
+
+def _conditions(filters=None):
+    """The filters as KQL conditions, each one `where` (ANDed); `findings` also counts types with all but the type."""
+    filters, found = filters or {}, []
     severities = [s for s in filters.get("severity") or [] if s in SEVERITIES]
     if severities:
-        kql += f" | where severity in~ ({kql_list(severities)})"
+        found.append(f"severity in~ ({kql_list(severities)})")
     if filters.get("fixable"):
-        kql += " | where hasFix"
+        found.append("hasFix")
     if filters.get("cvss_min"):
-        kql += f" | where cvss >= {float(filters['cvss_min'])}"
+        found.append(f"cvss >= {float(filters['cvss_min'])}")
     if filters.get("type"):
-        kql += f" | where rtype == {json.dumps(filters['type'].lower())}"
+        found.append(f"rtype == {json.dumps(filters['type'].lower())}")
     if filters.get("software"):
-        kql += f" | where software == {json.dumps(filters['software'])}"
+        found.append(f"software == {json.dumps(filters['software'])}")
     if filters.get("running"):
-        kql += " | where live"
-    for term in search_terms(filters.get("q")):
-        kql += f" | where {_term_clause(term)}"
-    return kql
+        found.append("live")
+    found += [_term_clause(term) for term in search_terms(filters.get("q"))]
+    return found
 
 
 def search_terms(text):
@@ -140,8 +146,10 @@ def findings(client, subscriptions, groups=None, filters=None):
     summary = (client.query(f"{base} | summarize findings=count(), resources=dcount(parent), {_COUNTS},"
                             " running=countif(childKind =~ 'K8s-container'), images=countif(childKind =~ '.containerimage')",
                             subscriptions=scope) or [{}])[0]
-    types = client.query(f"{_base()}{rg_clause(groups)} | summarize findings=count() by rtype | order by findings desc",
-                         subscriptions=scope)
+    # Every type in scope, each counting what it would show with the other filters, so one the others rule out reads 0.
+    others = " and ".join(f"({c})" for c in _conditions({**(filters or {}), "type": None})) or "true"
+    types = client.query(f"{_SOURCE}{rg_clause(groups)} | summarize findings=countif({others}) by rtype"
+                         " | order by findings desc", subscriptions=scope)
     resources = client.query(
         f"{base} | summarize findings=count(), {_COUNTS}, live=countif(live), running=countif(childKind =~ 'K8s-container'),"
         " images=countif(childKind =~ '.containerimage'), children=dcount(child)"

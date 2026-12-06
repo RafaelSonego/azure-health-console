@@ -25,9 +25,14 @@ def _rgb(hex_colour):
     return tuple(int(hex_colour[i:i + 2], 16) for i in (0, 2, 4))
 
 
+# The page total's placeholder: fpdf reserves its width, and "{nb}" is narrower than a total past 999 pages.
+PAGES_ALIAS = "{pages_total_}"
+
+
 class _Report(FPDF):
     def __init__(self, font_path=None):
         super().__init__(orientation="L", unit="mm", format="A4")
+        self.alias_nb_pages(PAGES_ALIAS)
         self.set_margins(MARGIN, MARGIN, MARGIN)
         self.set_auto_page_break(True, MARGIN)
         self.unicode = bool(font_path)
@@ -53,7 +58,7 @@ class _Report(FPDF):
     def footer(self):
         self.set_y(-9)
         self.font(7, colour=MUTED)
-        self.cell(0, 4, f"{self.page_no()} / {{nb}}", align="R")
+        self.cell(0, 4, f"{self.page_no()} / {PAGES_ALIAS}", align="R")
 
     def pill(self, status, x=None, y=None):
         fill, ink = (_rgb(c) for c in STATUS_COLOURS.get(status, STATUS_COLOURS[UNKNOWN]))
@@ -120,7 +125,6 @@ def _graph(pdf, snapshot):
 
 def render(snapshot, font_path=None):
     pdf = _Report(font_path)
-    pdf.alias_nb_pages()
     pdf.add_page()
     counts = snapshot.counts()
 

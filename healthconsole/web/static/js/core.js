@@ -54,6 +54,8 @@ const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&
 function esc(text) {
   return (text == null ? "" : String(text)).replace(/[&<>"']/g, (ch) => ESCAPES[ch]);
 }
+// One argument in a shown shell command: plain names as they are, anything else single-quoted (a group named "a (b)").
+const shellArg = (text) => (/^[A-Za-z0-9._\/:=@-]+$/.test(String(text ?? "")) ? String(text) : `'${String(text ?? "").replace(/'/g, "'\\''")}'`);
 // Markup already escaped by its builder; table() escapes everything that isn't wrapped in this.
 class Html { constructor(text) { this.text = String(text ?? ""); } toString() { return this.text; } }
 const markup = (text) => new Html(text);
@@ -78,11 +80,19 @@ const localTimes = (text) => String(text ?? "").replace(UTC_TIME, (whole, day, t
 
 // Browser storage, for per-viewer conveniences only (a window, a sort, a theme). It can be missing or throw (a private
 // window, blocked site data), so every read has a fallback and a failed write is dropped.
+// Where you were (VIEW_KEYS) is kept in the browser only with page.remember_views; otherwise in this page's memory,
+// forgotten when another resource opens (`forgetViews`), so a jump within one resource still comes back.
+const VIEW_KEYS = new Set(["ahc.aksSub", "ahc.aksKind", "ahc.wlView", "ahc.aksParts", "ahc.costSub", "ahc.secSub", "ahc.invParts"]);
+const viewMemory = new Map();
+const inMemory = (key) => VIEW_KEYS.has(key) && !state.rememberViews;
+function forgetViews() { viewMemory.clear(); }
 const stored = {
   get(key, fallback = null) {
+    if (inMemory(key)) return viewMemory.has(key) ? viewMemory.get(key) : fallback;
     try { const value = localStorage.getItem(key); return value === null ? fallback : value; } catch { return fallback; }
   },
   json(key, fallback) {
+    if (inMemory(key)) return viewMemory.has(key) ? JSON.parse(viewMemory.get(key)) : fallback;
     try { const value = localStorage.getItem(key); return value === null ? fallback : JSON.parse(value); } catch { return fallback; }
   },
   choice(key, allowed, fallback) {  // the saved value only while it's still one of `allowed`
@@ -90,6 +100,11 @@ const stored = {
     return allowed.includes(value) ? value : fallback;
   },
   set(key, value) {  // null removes it; anything but text is saved as JSON
+    if (inMemory(key)) {
+      if (value == null) viewMemory.delete(key);
+      else viewMemory.set(key, typeof value === "string" ? value : JSON.stringify(value));
+      return;
+    }
     try {
       if (value == null) localStorage.removeItem(key);
       else localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
@@ -157,6 +172,14 @@ async function copyText(text, button = null, label = "Copied") {
     window.prompt("Copy this:", text);
     return false;
   }
+}
+
+// Data on screen from a store the server reads again after `hours`: coming back past that asks the server again.
+// `asked` (when the page last asked) keeps a store with nothing newer from being asked again within 5 minutes.
+function pastDue(at, hours, asked = 0) {
+  if (!at || !hours) return false;
+  const now = Date.now();
+  return now - new Date(at).getTime() > hours * 3600000 && now - asked > 300000;
 }
 
 // One way to wait for a job (start, poll, result). `onRunning(job)` on each poll while it runs (its phase, a partial

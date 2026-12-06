@@ -22,17 +22,24 @@ function showSecSub(sub) {
   $("sec-vulns").classList.toggle("hidden", sub !== "vulnerabilities");
   $("sec-audit").classList.toggle("hidden", sub !== "audit");
   if (sub === "audit" && state.auditLoaded !== JSON.stringify(currentScope())) loadAudit();
+  if (sub === "audit" && auditTenant() && appRolesDue()) loadAppRoles();
   if (sub === "config" && state.secLoaded !== JSON.stringify(currentScope())) loadSecurity();
   if (sub === "vulnerabilities" && state.vulnLoaded !== JSON.stringify(currentScope())) loadVulnerabilities();
 }
 
 // ------------------------------------------------------------------ access audit
-// People who can do more than read without PIM in the scope (Security → Access audit): one job, filtered on the page.
-const AUDIT_ORDER = ["manage_access", "change_all", "credentials", "data_write", "data_read", "change_some", "unknown"];
+// People who can do more than read without PIM in the scope (Security → Access audit), and apps and managed identities
+// with any role, readers last (the Apps & identities switch): one job, filtered on the page.
+const AUDIT_ORDER = ["manage_access", "change_all", "credentials", "data_write", "data_read", "change_some", "unknown", "reads"];
 const AUDIT_TONES = { manage_access: "critical", change_all: "critical", credentials: "critical", data_write: "critical",
-  data_read: "warning", change_some: "warning", unknown: "unknown" };
+  data_read: "warning", change_some: "warning", unknown: "unknown", reads: "info" };
+const AUDIT_APPS_SHOWN = 500;  // the whole tenant can hold thousands: shown 500 at a time
+state.auditAppsLimit = AUDIT_APPS_SHOWN;
 const AUDIT_SECONDS_PER_SUB = 0.85;  // measured: 30 subscriptions in about 25 s
 state.auditLevels = new Set();
+state.auditView = stored.choice("ahc.auditView", ["people", "apps"], "people");
+const auditApps = () => state.auditView === "apps";
+const auditShown = () => !!state.audit || auditTenant();  // the whole tenant's list doesn't wait for the scope's audit
 
 async function loadAudit(options = {}) {
   const scope = currentScope();
@@ -41,6 +48,7 @@ async function loadAudit(options = {}) {
   state.audit = null;
   $("audit-counters").innerHTML = $("audit-notes").innerHTML = $("audit-saved").innerHTML = $("audit-meta").textContent = "";
   if (!scope.subscriptions.length) {
+    if (auditTenant()) { renderAudit(); return; }
     $("audit-body").innerHTML = pickScopeHtml("The access audit reads the role assignments of the subscriptions in scope.");
     return;
   }
@@ -56,50 +64,241 @@ async function loadAudit(options = {}) {
       return;
     }
     const job = await pollJob(started.job_id, { isCurrent: () => token === state.auditToken, every: 800,
-      onRunning: (j) => { $("audit-body").innerHTML = loading(`${j.phase || "Reading"}…`); } });
+      onRunning: (j) => { if (!auditTenant()) $("audit-body").innerHTML = loading(`${j.phase || "Reading"}…`); } });
     if (!job) return;
     if (job.status !== "done") { $("audit-body").innerHTML = '<p class="muted">Stopped.</p>'; return; }
     state.audit = { jobId: started.job_id, result: job.result, at: started.saved_at ? new Date(started.saved_at) : new Date(),
       saved: Boolean(started.saved_at) };
-    fillAuditPicks();
     renderAudit();
   } catch (error) {
     if (token === state.auditToken && !error.signedOut) $("audit-body").innerHTML = noticeHtml(error);
   }
 }
 
-function auditPeople() {
-  const people = state.audit.result.people;
-  const text = $("audit-filter").value.trim().toLowerCase();
-  const role = $("audit-role").value, group = $("audit-group").value, type = $("audit-type").value;
-  const direct = $("audit-direct").checked, eligible = $("audit-eligible").checked, guests = $("audit-guests").checked;
-  return people.map((p, i) => ({ ...p, index: i, items: p.items.filter((it) => (!direct || !it.via) && (!eligible || it.eligible_too)
-      && (!role || it.role === role) && (!group || it.via === group) && (!type || it.type_label === type)) }))
-    .filter((p) => p.items.length && (!state.auditLevels.size || state.auditLevels.has(p.level)) && (!guests || p.guest)
-      && (!text || `${p.name} ${p.upn}`.toLowerCase().includes(text)));
+// The entries on screen: people, or apps and managed identities, with the items the filters keep.
+function auditEntries() {
+  return auditApps() ? auditAppRows() : auditPeople();
 }
 
-// The Role and Group lists: what the results hold, most people first, keeping a pick that's still there.
-function fillAuditPicks() {
-  const count = (key) => {
-    const people = new Map();
-    for (const p of state.audit.result.people) for (const it of p.items) if (it[key]) people.set(it[key], (people.get(it[key]) || new Set()).add(p.id));
-    return [...people].map(([name, ids]) => [name, ids.size]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+// Same key as the server's audit_item_key: the export keeps exactly these roles.
+const auditItemKey = (it) => `${it.role_id || ""}|${it.scope}|${it.via || ""}`;
+
+// Broad: manages access or changes everything on a whole subscription, management group or the root.
+const AUDIT_BROAD = (it) => ["manage_access", "change_all"].includes(it.level) && ["subscription", "management group", "tenant root"].includes(it.scope_type);
+const auditWhere = (it, where) => !where || (where === "inherited") === !!it.inherited;
+
+// Every filter but the level tiles, so the tiles count what the other filters keep; widest access and Broad are
+// worked out again from the roles kept (an app can be broad only through an inherited role). `skip` leaves one
+// pick out, so that pick's counts follow every other filter.
+// Subscription and Resource group filters: where a role is given, from its scope ID (a role on a management group has
+// neither, so it drops out once one is picked).
+const auditSubOf = (scope) => (/^\/subscriptions\/([^/]+)/i.exec(scope || "") || [])[1]?.toLowerCase() || "";
+const auditRgOf = (scope) => (/^\/subscriptions\/[^/]+\/resourcegroups\/([^/]+)/i.exec(scope || "") || [])[1]?.toLowerCase() || "";
+const auditPlace = (it, sub, rg) => (!sub || auditSubOf(it.scope) === sub) && (!rg || auditRgOf(it.scope) === rg);
+
+// Fills both from `entriesFor(skip)` (each with `items`), counting the people or apps each choice would show; the
+// group list only once a subscription is picked, since a tenant can hold thousands.
+function fillAuditPlaces(entriesFor) {
+  const fill = (select, all, counts, label) => {
+    const chosen = select.value;
+    if (chosen && !counts.has(chosen)) counts.set(chosen, 0);  // keep the pick visible, at 0
+    const options = [...counts].map(([key, n]) => [key, label(key), n]).sort((a, b) => b[2] - a[2] || a[1].localeCompare(b[1]));
+    select.innerHTML = `<option value="">${all}</option>${options.map(([key, name, n]) =>
+      `<option value="${esc(key)}" ${key === chosen ? "selected" : ""}>${esc(name)} (${fmt(n)})</option>`).join("")}`;
   };
-  for (const [id, key, all] of [["audit-role", "role", "all roles"], ["audit-group", "via", "all groups"], ["audit-type", "type_label", "all types"]]) {
-    const select = $(id), chosen = select.value, options = count(key);
+  const tally = (entries, keyOf) => {
+    const counts = new Map();
+    for (const e of entries) for (const key of new Set(e.items.map((it) => keyOf(it.scope)).filter(Boolean))) counts.set(key, (counts.get(key) || 0) + 1);
+    return counts;
+  };
+  const sub = $("audit-sub").value, rg = $("audit-rg");
+  fill($("audit-sub"), "all subscriptions", tally(entriesFor("audit-sub"), auditSubOf), (id) => subName(id) || id);
+  rg.disabled = !sub;
+  if (!sub) { rg.innerHTML = '<option value="">pick a subscription first</option>'; return; }
+  fill(rg, "all resource groups", tally(entriesFor("audit-rg"), (scope) => (auditSubOf(scope) === sub ? auditRgOf(scope) : "")), (name) => name);
+}
+
+function auditAppBase(skip = "") {
+  const apps = auditTenant() ? ((state.appRoles || {}).data || {}).apps || [] : state.audit.result.apps || [];
+  const text = $("audit-filter").value.trim().toLowerCase();
+  const pick = (id) => (id === skip || (skip === "audit-sub" && id === "audit-rg") ? "" : $(id).value);
+  const sub = pick("audit-sub"), rg = pick("audit-rg");
+  const role = pick("audit-role"), type = pick("audit-type"), kind = pick("audit-kind"), broad = $("audit-broad").checked;
+  const where = auditTenant() ? "" : $("audit-where").value;  // the whole tenant: every role, wherever it's given
+  return apps.map((a, i) => {
+    // The text finds the app itself (all its roles) or a resource it has a role on (only those roles).
+    const itself = !text || `${a.name} ${a.resource_label} ${a.app_id} ${a.id}`.toLowerCase().includes(text);
+    const items = a.items.filter((it) => auditWhere(it, where) && (!role || it.role === role) && (!type || it.type_label === type)
+      && auditPlace(it, sub, rg) && (itself || `${it.scope_label} ${it.scope}`.toLowerCase().includes(text)));
+    const level = items.length ? AUDIT_ORDER[Math.min(...items.map((it) => AUDIT_ORDER.indexOf(it.level)))] : a.level;
+    return { ...a, index: i, items, level, broad: items.filter(AUDIT_BROAD).length };
+  }).filter((a) => a.items.length && (!kind || a.kind_label === kind) && (!broad || a.broad))
+    .sort((a, b) => (b.broad > 0) - (a.broad > 0) || AUDIT_ORDER.indexOf(a.level) - AUDIT_ORDER.indexOf(b.level) || b.items.length - a.items.length);
+}
+
+function auditAppRows() {
+  return auditAppBase().filter((a) => !state.auditLevels.size || state.auditLevels.has(a.level));
+}
+
+// Each option counts the people or apps it would show with the other filters as set; every value in `entries` stays
+// listed, at 0 when the other filters rule it out, so a combination that shows nobody is seen before it's picked.
+function fillAuditFacets(entries, entriesFor, picks) {
+  for (const [id, key, all] of picks) {
+    const select = $(id), chosen = select.value, holders = new Map();
+    const names = (e) => new Set(key === "kind_label" ? [e.kind_label] : e.items.map((it) => it[key]));
+    for (const e of entries) for (const name of names(e)) if (name) holders.set(name, 0);
+    for (const e of entriesFor(id)) for (const name of names(e)) if (name) holders.set(name, (holders.get(name) || 0) + 1);
+    if (chosen && !holders.has(chosen)) holders.set(chosen, 0);
+    const options = [...holders].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     select.innerHTML = `<option value="">${all}</option>${options.map(([name, n]) =>
       `<option value="${esc(name)}" ${name === chosen ? "selected" : ""}>${esc(name)} (${fmt(n)})</option>`).join("")}`;
   }
 }
 
-function auditItemsHtml(items, labels) {
-  return `<table class="data-table"><thead><tr><th>Role</th><th>Can</th><th>Where</th><th>How</th><th>Until</th><th title="They hold this role standing and can also activate the same role through PIM, so the standing assignment can be removed">Could use PIM instead</th></tr></thead><tbody>
+// Where a managed identity's resource lives: tells apart identities with the same name in different subscriptions.
+function auditBelongsTo(a) {
+  const sub = /^\/subscriptions\/([^/]+)/i.exec(a.resource_id || "");
+  return `${esc(a.resource_label)}${sub ? ` <span class="muted">in ${esc(subName(sub[1]))}</span>` : ""}`;
+}
+
+// "in scope (N)", "inherited from above (N)", "whole tenant (N)": how many apps each choice shows.
+function fillAuditWhere() {
+  const apps = (state.audit && state.audit.result.apps) || [], select = $("audit-where"), tenant = ((state.appRoles || {}).data || {}).apps;
+  const n = (where) => (where === "tenant" ? tenant && tenant.length : apps.filter((a) => a.items.some((it) => auditWhere(it, where))).length);
+  for (const option of select.options) {
+    const count = n(option.value);
+    option.textContent = `${{ scope: "in scope", inherited: "inherited from above", "": "both", tenant: "whole tenant" }[option.value]}${count == null ? "" : ` (${fmt(count)})`}`;
+  }
+}
+
+// Apps & identities → whole tenant: every app's roles anywhere, kept on this machine (app_roles.refresh_hours). The
+// kept list shows at once, an outdated one while a newer one is read; the first read shows its progress.
+const auditTenant = () => auditApps() && $("audit-where").value === "tenant";
+// The whole-tenant list on screen is past app_roles.refresh_hours: ask again (the server reads it in the background).
+const appRolesDue = () => { const t = state.appRoles || {}; return !t.reading && !!t.data && pastDue(t.data.at, t.data.refresh_hours, t.asked); };
+
+async function loadAppRoles(refresh = false) {
+  const t = (state.appRoles = { ...(state.appRoles || {}), phase: "Starting", error: null, reading: true, asked: Date.now() });
+  const redraw = () => { if (state.appRoles === t && auditTenant() && state.secSub === "audit") renderAudit(); };
+  try {
+    let data = await api("api/app-roles/apps", { method: "POST", body: { refresh } });
+    if (data.apps) t.data = data;
+    if (data.job_id) {
+      redraw();
+      await pollJob(data.job_id, { isCurrent: () => state.appRoles === t, every: 800,
+        onRunning: (j) => { t.phase = j.phase; if (!t.data) redraw(); } });
+      data = await api("api/app-roles/apps", { method: "POST", body: {} });
+      if (data.apps) t.data = data;
+    }
+  } catch (error) { t.error = error.message; }
+  t.reading = false;
+  redraw();
+}
+
+function auditTenantHtml() {
+  const t = state.appRoles, d = t.data;
+  const when = d && new Date(d.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const age = d ? `Roles across the whole tenant as of <strong>${esc(when)}</strong> (${esc(ago(d.at))}): ${fmt(d.subscriptions)}
+    subscription(s)${d.refused ? `, ${fmt(d.refused)} not readable with your sign-in` : ""}. Kept on this machine and read again every
+    ${fmt(d.refresh_hours)} hours (Settings → General).` : "";
+  return `<div class="notice ${t.error ? "" : "partial"}">${t.error ? `Apps' roles couldn't be read: ${esc(t.error)}` : age}
+    ${t.reading ? ` <span class="muted">Reading them again… ${esc(t.phase || "")}</span>`
+      : ' <button type="button" class="link" data-app-roles-refresh>Read them again now</button>'}</div>`;
+}
+
+// Secrets' and the audit's app rows: that app's roles across the whole tenant, found by its app ID (or object ID).
+// Where the jump came from, for "← Back to …": another view, or the audit's own filters as they were.
+const AUDIT_KEPT = ["audit-where", "audit-filter", "audit-role", "audit-type", "audit-kind", "audit-sub", "audit-rg"];
+function auditFrom() {
+  if (state.view === "browse") {  // the page on screen: a resource group's or subscription's, else the resource open
+    const page = document.querySelector("#view-browse main").classList.contains("showing-group");
+    const group = page && state.groupSummary && appliedGroups().find((g) => groupKey(g) === state.groupSummary);
+    const label = page && state.groupSummary ? (group ? group.name : state.groupSummary.split("/").pop())
+      : page && state.subSummary ? subName(state.subSummary) : state.exploreNode ? state.exploreNode.name : "";
+    if (label) return { view: "browse", label };
+  }
+  if (state.view !== "security") {
+    const tab = document.querySelector(`.views button[data-view="${state.view}"]`);
+    return { view: state.view, label: tab ? tab.dataset.short || tab.textContent.trim() : state.view };
+  }
+  return { label: "the list you were on", kept: Object.fromEntries(AUDIT_KEPT.map((id) => [id, $(id).value])), broad: $("audit-broad").checked };
+}
+
+function openAppRoles(app) {
+  const from = auditFrom();
+  if (auditApps() === false) setAuditView("apps");
+  $("audit-where").value = "tenant";
+  for (const id of ["audit-role", "audit-type", "audit-kind", "audit-sub", "audit-rg"]) $(id).value = "";  // all its roles: no other filter
+  $("audit-broad").checked = false;
+  state.auditLevels.clear();
+  $("audit-filter").value = app.app_id || app.id || app.name || "";
+  state.auditFocus = { name: app.name, filter: $("audit-filter").value, from };
+  state.auditAppsLimit = AUDIT_APPS_SHOWN;
+  state.secSub = "audit";
+  showView("security");
+  renderAudit();
+}
+function auditGoBack() {
+  const from = (state.auditFocus || {}).from;
+  if (!from) return;
+  if (from.view) { showView(from.view); return; }  // the audit stays as it is, for a second look later
+  state.auditFocus = null;
+  for (const [id, value] of Object.entries(from.kept)) $(id).value = value;
+  $("audit-broad").checked = from.broad;
+  state.auditAppsLimit = AUDIT_APPS_SHOWN;
+  renderAudit();
+}
+
+document.addEventListener("click", (event) => {
+  const link = event.target.closest && event.target.closest("[data-app-roles]");
+  if (!link) return;
+  event.preventDefault();
+  openAppRoles(JSON.parse(link.dataset.appRoles));
+});
+
+// Widest access is worked out from the roles the filters keep; `overall` keeps the level across all their roles.
+function auditPeopleBase(skip = "") {
+  const people = state.audit.result.people;
+  const pick = (id) => (id === skip || (skip === "audit-sub" && id === "audit-rg") ? "" : $(id).value);  // skip: counting that pick
+  const sub = pick("audit-sub"), rg = pick("audit-rg"), text = $("audit-filter").value.trim().toLowerCase();
+  const role = pick("audit-role"), group = pick("audit-group"), type = pick("audit-type");
+  const direct = $("audit-direct").checked, eligible = $("audit-eligible").checked, guests = $("audit-guests").checked;
+  return people.map((p, i) => {
+    const items = p.items.filter((it) => (!direct || !it.via) && (!eligible || it.eligible_too)
+      && (!role || it.role === role) && (!group || it.via === group) && (!type || it.type_label === type) && auditPlace(it, sub, rg));
+    const level = items.length ? AUDIT_ORDER[Math.min(...items.map((it) => AUDIT_ORDER.indexOf(it.level)))] : p.level;
+    return { ...p, index: i, items, level, overall: p.level };
+  }).filter((p) => p.items.length && (!guests || p.guest) && (!text || `${p.name} ${p.upn}`.toLowerCase().includes(text)));
+}
+
+function auditPeople() {
+  return auditPeopleBase().filter((p) => !state.auditLevels.size || state.auditLevels.has(p.level));
+}
+
+// "Open in Browse" for a role on a resource (a sub-resource opens its parent), a resource group or a subscription.
+function auditOpenHtml(scope) {
+  const parts = (scope || "").split("/");
+  const open = parts.length >= 9 && /^resourcegroups$/i.test(parts[3]) ? { kind: "resource", id: parts.slice(0, 9).join("/"), name: parts[8] }
+    : parts.length === 5 && /^resourcegroups$/i.test(parts[3]) ? { kind: "group", group: `${parts[2]}/${parts[4]}`, name: parts[4] } : null;
+  if (parts.length === 3 && /^subscriptions$/i.test(parts[1])) {  // its page: costs, your access and who can act on it
+    return ` <button type="button" class="link audit-open" data-audit-sub-page="${esc(parts[2].toLowerCase())}" title="Open it here, in Browse">Open in Browse</button>`;
+  }
+  return open ? ` <button type="button" class="link audit-open" data-open="${esc(JSON.stringify(open))}" title="Open it here, in Browse">Open in Browse</button>` : "";
+}
+
+function auditItemsHtml(items, labels, apps = false) {
+  if (apps) {
+    return `<table class="data-table audit-items apps"><thead><tr><th>Role</th><th>Can</th><th>Where</th></tr></thead><tbody>
+      ${items.map((it) => `<tr><td>${esc(it.role)}</td><td>${pillHtml(AUDIT_TONES[it.level], labels[it.level])}
+          ${it.condition ? `<details class="more"><summary>with a condition</summary><code class="audit-condition">${esc(it.condition)}</code></details>` : ""}</td>
+        <td>${esc(it.scope_label)} ${portalLinkHtml(it.scope, { page: "users", title: "Its Access control (IAM) in the Azure portal" })}${auditOpenHtml(it.scope)}<div class="muted">${esc(it.type_label)}</div></td></tr>`).join("")}</tbody></table>`;
+  }
+  return `<table class="data-table audit-items people"><thead><tr><th>Role</th><th>Can</th><th>Where</th><th>How</th><th>Until</th><th title="They hold this role standing and can also activate the same role through PIM, so the standing assignment can be removed">Could use PIM instead</th></tr></thead><tbody>
     ${items.map((it) => `<tr><td>${esc(it.role)}</td><td>${pillHtml(AUDIT_TONES[it.level], labels[it.level])}
         ${it.note ? `<div class="muted">${esc(it.note)}</div>` : ""}
         ${it.condition ? `<details class="more"><summary>with a condition</summary><code class="audit-condition">${esc(it.condition)}</code>
           <div class="muted">A condition can limit what this role does (e.g. which roles it may assign): read it before deciding.</div></details>` : ""}</td>
-      <td>${esc(it.scope_label)} ${portalLinkHtml(it.scope, { page: "users", title: "Its Access control (IAM) in the Azure portal" })}<div class="muted">${esc(it.type_label)}</div></td>
+      <td>${esc(it.scope_label)} ${portalLinkHtml(it.scope, { page: "users", title: "Its Access control (IAM) in the Azure portal" })}${auditOpenHtml(it.scope)}<div class="muted">${esc(it.type_label)}</div></td>
       <td>${it.via ? `via group <strong>${esc(it.via)}</strong>` : "assigned directly"}</td>
       <td>${it.until ? `active until ${esc(new Date(it.until).toLocaleDateString())}`
         : it.pim_unknown ? '<span class="muted" title="Neither the subscription nor this resource group lets you read Azure\'s PIM records">standing, or a PIM activation (can\'t tell here)</span>'
@@ -107,17 +306,51 @@ function auditItemsHtml(items, labels) {
       <td>${it.eligible_too ? '<span class="near">yes: they can also activate this role through PIM, so this standing assignment can be removed</span>' : ""}</td></tr>`).join("")}</tbody></table>`;
 }
 
+// The People | Apps & identities switch, its counts, and which filters apply to the list on screen.
+function auditViewHtml() {
+  const s = { ...(state.audit ? state.audit.result.summary : {}) }, tenant = auditTenant() && ((state.appRoles || {}).data || {}).apps;
+  if (tenant) s.apps = tenant.length;  // the switch counts what's listed: the whole tenant's apps when that's picked
+  for (const b of $("audit-view").querySelectorAll("[data-audit-view]")) {
+    const apps = b.dataset.auditView === "apps";
+    b.classList.toggle("active", apps === auditApps());
+    b.textContent = apps ? `Apps & identities (${s.apps == null ? "–" : fmt(s.apps)})` : `People (${s.people == null ? "–" : fmt(s.people)})`;
+  }
+  for (const el of document.querySelectorAll(".audit-people-only")) el.classList.toggle("hidden", auditApps());
+  for (const el of document.querySelectorAll(".audit-apps-only")) el.classList.toggle("hidden", !auditApps());
+  $("audit-filter").placeholder = auditApps() ? "Name, app ID, or a resource it has a role on" : "Name or sign-in name";
+}
+
 function renderAudit() {
+  drawAudit();
+  const tenant = auditTenant(), source = tenant ? ((state.appRoles || {}).data || {}).apps : auditApps() ? state.audit.result.apps : state.audit.result.people;
+  const bar = $("audit-filter").closest(".filters");  // whole tenant picks another list; inherited or both filter it
+  const filtered = state.auditLevels.size > 0 || filtersOn(bar).some((c) => c.id !== "audit-where" || c.value !== "tenant");
+  exportLabel($("audit-export-label"), filtered, auditEntries().length, (source || []).length, auditApps() ? "apps and identities" : "people");
+}
+
+function drawAudit() {
+  if (auditTenant()) {
+    auditViewHtml();
+    $("audit-meta").textContent = "Whole tenant: every subscription your sign-in can read, not just the scope";
+    renderAuditApps();
+    return;
+  }
   const r = state.audit.result, s = r.summary, labels = r.labels;
+  auditViewHtml();
   const at = state.audit.at, when = at.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   $("audit-meta").textContent = `${currentScope().label} · ${s.subscriptions} subscription(s) · ${fmt(s.assignments)} role assignment(s) · read ${when}`;
   // A saved result is a snapshot: access may have changed since, so its age is said above everything else.
   $("audit-saved").innerHTML = state.audit.saved ? `<div class="notice partial">Saved result from <strong>${esc(when)}</strong>
     (${esc(ago(at.toISOString()))}), kept on this machine. Access added or removed since isn't in it:
     <button type="button" data-audit-again>Read it again from Azure</button></div>` : "";
-  $("audit-counters").innerHTML = AUDIT_ORDER.filter((k) => s.levels[k]).map((k) => `
+  if (auditApps()) { renderAuditApps(); return; }
+  fillAuditFacets(r.people, auditPeopleBase, [["audit-role", "role", "all roles"], ["audit-group", "via", "all groups"],
+    ["audit-type", "type_label", "any kind of resource"]]);
+  fillAuditPlaces(auditPeopleBase);
+  const base = auditPeopleBase(), tally = (k) => base.filter((p) => p.level === k).length;
+  $("audit-counters").innerHTML = AUDIT_ORDER.filter((k) => tally(k)).map((k) => `
     <button type="button" class="counter ${AUDIT_TONES[k]} ${state.auditLevels.has(k) ? "active" : ""}" data-audit-level="${k}"
-      aria-pressed="${state.auditLevels.has(k)}" title="Show only the people whose widest access is this"><span class="n">${fmt(s.levels[k])}</span>
+      aria-pressed="${state.auditLevels.has(k)}" title="Show only the people whose widest access is this"><span class="n">${fmt(tally(k))}</span>
       <span class="label">${esc(labels[k])}</span></button>`).join("")
     + `<div class="counter ${s.eligible_too ? "warning" : "healthy"}"><span class="n">${fmt(s.eligible_too)}</span><span class="label">could use PIM instead</span></div>`
     + (s.guests ? `<div class="counter warning"><span class="n">${fmt(s.guests)}</span><span class="label">guest(s)</span></div>` : "");
@@ -132,7 +365,8 @@ function renderAudit() {
       const eligible = p.items.filter((it) => it.eligible_too).length;
       return `<tr><td><strong>${esc(p.name || p.id)}</strong>${p.guest ? ' <span class="new-chip">guest</span>' : ""}${p.enabled === false ? ' <span class="muted">(disabled)</span>' : ""}
           <div class="muted">${esc(p.upn || "")}</div></td>
-        <td>${pillHtml(AUDIT_TONES[p.level], labels[p.level], { rank: AUDIT_ORDER.indexOf(p.level) })}</td>
+        <td>${pillHtml(AUDIT_TONES[p.level], labels[p.level], { rank: AUDIT_ORDER.indexOf(p.level) })}${p.overall !== p.level
+          ? `<div class="muted">${esc(labels[p.overall] || p.overall)} with all roles</div>` : ""}</td>
         <td data-v="${p.items.length}">${fmt(p.items.length)} <span class="muted">${esc([...new Set(p.items.map((it) => it.role))].slice(0, 3).join(", "))}</span></td>
         <td class="muted">${esc([...new Set(p.items.map((it) => it.type_label))].slice(0, 3).join(", "))}</td>
         <td>${direct ? `${fmt(direct)} direct` : ""}${direct && groups.length ? " · " : ""}${groups.length ? `via ${esc(groups.slice(0, 2).join(", "))}${groups.length > 2 ? ` +${groups.length - 2}` : ""}` : ""}</td>
@@ -140,9 +374,74 @@ function renderAudit() {
         <td><button type="button" class="link" data-audit-person="${p.index}">Show</button></td></tr>
       <tr class="hidden" data-attached data-audit-detail="${p.index}"><td colspan="7"></td></tr>`;
     }).join("")}</tbody></table>`;
-  const orphaned = r.orphaned || [];
+  auditNotes();
+}
+
+function renderAuditApps() {
+  const r = state.audit ? state.audit.result : {}, s = r.summary;
+  if (!auditTenant() && !r.apps) {
+    $("audit-counters").innerHTML = "";
+    $("audit-body").innerHTML = `<p class="notice partial">This saved result is from before apps and managed identities were read.
+      <button type="button" data-audit-again>Read it again from Azure</button></p>`;
+    auditNotes();
+    return;
+  }
+  if (auditTenant() && (!(state.appRoles && (state.appRoles.data || state.appRoles.reading || state.appRoles.error)) || appRolesDue())) loadAppRoles();
+  const tenantView = auditTenant(), t = state.appRoles || {};
+  if (tenantView) $("audit-saved").innerHTML = t.data || t.error ? auditTenantHtml() : "";
+  if (tenantView && !t.data) {
+    $("audit-counters").innerHTML = "";
+    $("audit-body").innerHTML = t.error ? "" : loading(`${t.phase || "Reading every app's roles across the tenant"}…`)
+      + '<p class="muted">One read per subscription you can see, 8 at a time; then it\'s kept on this machine. Other tabs keep working.</p>';
+    return;
+  }
+  const labels = tenantView ? t.data.labels : r.labels;
+  fillAuditWhere();
+  fillAuditFacets(tenantView ? t.data.apps || [] : r.apps || [], auditAppBase, [["audit-role", "role", "all roles"], ["audit-type", "type_label", "any kind of resource"],
+    ["audit-kind", "kind_label", "all kinds"]]);
+  fillAuditPlaces(auditAppBase);
+  const base = auditAppBase(), tally = (k) => base.filter((a) => a.level === k).length, broadCount = base.filter((a) => a.broad).length;
+  $("audit-counters").innerHTML = AUDIT_ORDER.filter((k) => tally(k)).map((k) => `
+    <button type="button" class="counter ${AUDIT_TONES[k]} ${state.auditLevels.has(k) ? "active" : ""}" data-audit-level="${k}"
+      aria-pressed="${state.auditLevels.has(k)}" title="Show only the apps and identities whose widest access is this"><span class="n">${fmt(tally(k))}</span>
+      <span class="label">${esc(labels[k])}</span></button>`).join("")
+    + `<div class="counter ${broadCount ? "warning" : "healthy"}" title="Manages access or changes everything on a whole subscription or management group"><span class="n">${fmt(broadCount)}</span><span class="label">broad</span></div>`;
+  const apps = auditAppRows();
+  const f = state.auditFocus, focus = tenantView && f && $("audit-filter").value === f.filter
+    ? `<p class="notice partial">Showing <strong>${esc(f.name || f.filter)}</strong> across the whole tenant ·
+      ${f.from ? `<button type="button" class="link" data-audit-back>← Back to ${esc(f.from.label)}</button> · ` : ""}<button type="button" class="link" data-audit-unfocus>Show every app</button></p>` : "";
+  const total = tenantView ? t.data.apps.length : s.apps, shown = Math.min(apps.length, state.auditAppsLimit);
+  const more = apps.length > shown ? `<p class="notice partial">Showing <strong>${fmt(shown)} of ${fmt(apps.length)}</strong>.
+    <button type="button" data-audit-more>Show ${fmt(Math.min(AUDIT_APPS_SHOWN, apps.length - shown))} more</button>
+    <span class="muted">or narrow the list with the search, Kind or Role given on.</span></p>` : "";
+  $("audit-body").innerHTML = !total ? `<p class="ok">✓ No app or managed identity holds an Azure role ${tenantView ? "you can read" : "in scope"}.</p>`
+    : !apps.length && focus ? `${focus}<p class="muted"><strong>${esc(f.name || f.filter)}</strong> holds no Azure role you can read,
+      anywhere in the tenant. That doesn't mean it's unused: other services can trust an app without giving it a role.</p>`
+    : !apps.length ? '<p class="muted">Nothing matches the filters.</p>'
+    : `${focus}<p class="muted">${fmt(apps.length)} of ${fmt(total)} apps and managed identities${tenantView ? " across the whole tenant"
+      : $("audit-where").value === "scope" ? ", by the roles given in the scope (Where it's assigned shows those inherited from above)" : ""}. Broad first, then widest access; Show lists each role and where it applies.${$("audit-filter").value.trim() && !focus
+      ? " The search finds an app by name or ID, or every app with a role given on a resource it names (only those roles; roles given above it, on its resource group or subscription, show under that one's name)." : ""}</p>
+    ${more}
+    <table class="data-table" data-list="audit-apps" data-nofilter><thead><tr><th>App or identity</th><th>Kind</th><th>Widest access</th><th>Roles</th><th>On</th>
+      <th title="Manages access or changes everything on a whole subscription or management group">Broad</th><th data-nosort></th></tr></thead><tbody>${apps.slice(0, state.auditAppsLimit).map((a) => `
+      <tr><td><strong>${esc(a.name || a.id)}</strong>${a.enabled === false ? ' <span class="muted">(disabled)</span>' : ""}
+          ${a.resource_id ? `<div class="muted">belongs to ${auditBelongsTo(a)} ${portalLinkHtml(a.resource_id, { label: "↗", title: "Open the resource in the Azure portal" })}</div>`
+            : a.app_id ? `<div class="muted">app ID <code>${esc(a.app_id)}</code></div>` : `<div class="muted"><code>${esc(a.id)}</code></div>`}</td>
+        <td${a.kind === "agent" ? ' title="An AI agent\'s identity (Copilot Studio, Azure AI Foundry, Security Copilot). Created when someone builds an agent; its owner manages it."' : ""}>${esc(a.kind_label)}</td>
+        <td>${pillHtml(AUDIT_TONES[a.level], labels[a.level], { rank: AUDIT_ORDER.indexOf(a.level) })}</td>
+        <td data-v="${a.items.length}">${fmt(a.items.length)} <span class="muted">${esc([...new Set(a.items.map((it) => it.role))].slice(0, 3).join(", "))}</span></td>
+        <td class="muted">${esc([...new Set(a.items.map((it) => it.type_label))].slice(0, 3).join(", "))}</td>
+        <td data-v="${a.broad}">${a.broad ? `<span class="near">${fmt(a.broad)} role(s)</span>` : ""}</td>
+        <td><button type="button" class="link" data-audit-app="${a.index}">Show</button></td></tr>
+      <tr class="hidden" data-attached data-audit-detail="${a.index}"><td colspan="7"></td></tr>`).join("")}</tbody></table>${more}`;
+  if (tenantView) $("audit-notes").innerHTML = t.data.deleted ? noticesHtml([`${fmt(t.data.deleted)} app(s) or identities with a role no longer exist in Microsoft Graph (deleted); left out.`]) : "";
+  else auditNotes();
+}
+
+function auditNotes() {
+  const r = state.audit.result, labels = r.labels, orphaned = r.orphaned || [];
   $("audit-notes").innerHTML = (orphaned.length ? `<details class="more audit-orphaned"><summary><strong>${fmt(orphaned.length)} assignment(s)
-      to deleted users or groups</strong> <span class="muted">give nobody access; worth removing</span></summary>
+      to deleted users, groups or apps</strong> <span class="muted">give nobody access; worth removing</span></summary>
       <table class="data-table" data-list="audit-orphaned"><thead><tr><th>Deleted</th><th>Role</th><th>Can</th><th>Where</th></tr></thead><tbody>
       ${orphaned.map((o) => `<tr><td><code>${esc(o.principal_id)}</code><div class="muted">${esc(o.principal_type)}</div></td><td>${esc(o.role)}</td>
         <td>${pillHtml(AUDIT_TONES[o.level], labels[o.level])}</td>
@@ -152,36 +451,87 @@ function renderAudit() {
 }
 
 $("audit-body").addEventListener("click", (event) => {
+  if (event.target.closest("[data-audit-more]")) { state.auditAppsLimit += AUDIT_APPS_SHOWN; renderAudit(); return; }
+  if (event.target.closest("[data-audit-back]")) { auditGoBack(); return; }
+  if (event.target.closest("[data-audit-unfocus]")) { $("audit-filter").value = ""; state.auditFocus = null; renderAudit(); return; }
   if (event.target.closest("[data-audit-force]")) { loadAudit({ force: true, again: true }); return; }
-  const button = event.target.closest("[data-audit-person]");
+  if (event.target.closest("[data-audit-again]")) { freshly(() => loadAudit({ again: true })); return; }
+  const subPage = event.target.closest("[data-audit-sub-page]");
+  if (subPage) { showView("browse"); showSubscriptionSummary(subPage.dataset.auditSubPage); return; }
+  const browse = event.target.closest("[data-open]");
+  if (browse) { startSnapshot(JSON.parse(browse.dataset.open)); return; }
+  const button = event.target.closest("[data-audit-person], [data-audit-app]");
   if (!button) return;
-  const index = Number(button.dataset.auditPerson), row = $("audit-body").querySelector(`[data-audit-detail="${index}"]`);
+  const index = Number(button.dataset.auditPerson ?? button.dataset.auditApp), row = $("audit-body").querySelector(`[data-audit-detail="${index}"]`);
   const open = row.classList.toggle("hidden") === false;
   button.textContent = open ? "Hide" : "Show";
   if (open) {
-    const person = auditPeople().find((p) => p.index === index);
-    row.cells[0].innerHTML = auditItemsHtml(person ? person.items : [], state.audit.result.labels);
+    const entry = auditEntries().find((p) => p.index === index);
+    const labels = auditTenant() ? state.appRoles.data.labels : state.audit.result.labels;
+    row.cells[0].innerHTML = auditItemsHtml(entry ? entry.items : [], labels, auditApps())
+      + (auditApps() && !auditTenant() && entry ? `<p class="muted">These are its roles in the scope.
+        <button type="button" class="link" data-app-roles="${esc(JSON.stringify({ id: entry.id, app_id: entry.app_id, name: entry.name }))}">See its roles across the whole tenant →</button></p>` : "");
   }
+});
+function setAuditView(view) {
+  if (view === state.auditView) return;
+  state.auditView = view;
+  stored.set("ahc.auditView", view);
+  state.auditLevels.clear();
+  state.auditAppsLimit = AUDIT_APPS_SHOWN;
+  for (const id of ["audit-role", "audit-type"]) $(id).value = "";
+  if (state.audit) renderAudit();
+}
+$("audit-view").addEventListener("click", (event) => {
+  const b = event.target.closest("[data-audit-view]");
+  if (b) setAuditView(b.dataset.auditView);
+});
+// "Security → Access audit" links elsewhere (Details, the graph) open it on People or Apps & identities.
+document.addEventListener("click", (event) => {
+  const go = event.target.closest && event.target.closest("[data-goto-audit]");
+  if (!go) return;
+  const from = auditFrom(), back = $("audit-return");
+  setAuditView(go.dataset.gotoAudit === "apps" ? "apps" : "people");
+  state.secSub = "audit";
+  showView("security");
+  back.innerHTML = from.view ? `<button type="button" class="link" data-audit-return="${esc(from.view)}">← Back to ${esc(from.label)}</button>` : "";
+  back.classList.toggle("hidden", !from.view);
+});
+$("audit-return").addEventListener("click", (event) => {
+  const b = event.target.closest("[data-audit-return]");
+  if (b) showView(b.dataset.auditReturn);  // the page stays as it was: Browse keeps its group or resource
 });
 $("audit-counters").addEventListener("click", (event) => {
   const tile = event.target.closest("[data-audit-level]");
-  if (!tile || !state.audit) return;
+  if (!tile || !auditShown()) return;
   const key = tile.dataset.auditLevel;
   if (state.auditLevels.has(key)) state.auditLevels.delete(key); else state.auditLevels.add(key);
+  state.auditAppsLimit = AUDIT_APPS_SHOWN;
   renderAudit();
 });
-$("audit-filter").addEventListener("input", debounce(() => state.audit && renderAudit(), 200));
-for (const id of ["audit-direct", "audit-eligible", "audit-guests", "audit-role", "audit-group", "audit-type"]) {
-  $(id).addEventListener("change", () => state.audit && renderAudit());
+$("audit-filter").addEventListener("input", debounce(() => { state.auditAppsLimit = AUDIT_APPS_SHOWN; if (auditShown()) renderAudit(); }, 200));
+$("audit-sub").addEventListener("change", () => { $("audit-rg").value = ""; });  // a group belongs to one subscription
+for (const id of ["audit-direct", "audit-eligible", "audit-guests", "audit-role", "audit-group", "audit-type", "audit-kind", "audit-broad", "audit-where",
+  "audit-sub", "audit-rg"]) {
+  $(id).addEventListener("change", () => { state.auditAppsLimit = AUDIT_APPS_SHOWN; if (auditShown()) renderAudit(); });
 }
+$("audit-where").addEventListener("change", () => {  // back from the whole tenant before the scope's audit is in
+  if (auditShown()) return;
+  $("audit-saved").innerHTML = $("audit-notes").innerHTML = $("audit-meta").textContent = "";
+  if (currentScope().subscriptions.length) $("audit-body").innerHTML = loading("Reading role assignments…"); else loadAudit();
+});
 $("audit-refresh").addEventListener("click", () => freshly(() => loadAudit({ again: true })));
 $("audit-saved").addEventListener("click", (event) => {
+  if (event.target.closest("[data-app-roles-refresh]")) { loadAppRoles(true); return; }
   if (event.target.closest("[data-audit-again]")) freshly(() => loadAudit({ again: true }));
 });
 for (const fmtName of ["md", "csv", "pdf"]) {
   $(`audit-export-${fmtName}`).addEventListener("click", async () => {
-    if (!state.audit) return;
-    try { await download(`api/security/access-audit/${state.audit.jobId}/export`, { format: fmtName }, `access-audit.${fmtName}`); }
+    const tenant = auditApps() && auditTenant();
+    if (tenant ? !(state.appRoles || {}).data : !state.audit) return;
+    const keep = auditEntries().map((e) => [e.id, e.items.map(auditItemKey)]);
+    const path = tenant ? "api/app-roles/export" : `api/security/access-audit/${state.audit.jobId}/export`;
+    try { await download(path, { format: fmtName }, `access-audit.${fmtName}`, { view: state.auditView, keep }); }
     catch (error) { showMessage(error.message, true); }
   });
 }

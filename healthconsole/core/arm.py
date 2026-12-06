@@ -80,7 +80,8 @@ class Cancelled(BaseException):
 # The only POSTs allowed: each is a read that Azure exposes as an action.
 _READ_POSTS = (
     re.compile(r"^/providers/microsoft\.resourcegraph/resources$"),
-    re.compile(r"^/subscriptions/[^/]+/resourcegroups/[^/]+/providers/.+/providers/microsoft\.insights/logs$"),
+    re.compile(r"^/subscriptions/[^/]+/resourcegroups/[^/]+/providers/[^/]+(/[^/]+/[^/]+)+"
+               r"/providers/microsoft\.insights/logs$"),
     re.compile(r"^/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.containerservice"
                r"/managedclusters/[^/]+/listclusterusercredential$"),
     re.compile(r"^(/subscriptions/[^/]+(/resourcegroups/[^/]+)?|/providers/microsoft\.management/managementgroups/[^/]+)"
@@ -96,7 +97,8 @@ def check_read_only(method, url):
     if method == "GET":
         return
     path = parts.path.rstrip("/").lower()
-    if method == "POST" and any(pattern.match(path) for pattern in _READ_POSTS):
+    plain = "%" not in path and not {".", ".."} & set(path.split("/"))  # Azure would decode or resolve these
+    if method == "POST" and plain and any(pattern.match(path) for pattern in _READ_POSTS):
         return
     raise WriteBlocked(
         f"{method} {parts.path} is not a read. Only GETs, Resource Graph, Log Analytics and "
@@ -107,6 +109,11 @@ def check_read_only(method, url):
 def kql_string(text):
     """A KQL string literal; JSON string escaping is valid KQL."""
     return json.dumps(str(text))
+
+
+def odata_string(text):
+    """An OData string literal: a quote inside it is doubled, so it can't end the string."""
+    return "'" + str(text).replace("'", "''") + "'"
 
 
 def kql_list(values):

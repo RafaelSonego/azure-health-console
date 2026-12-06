@@ -118,6 +118,7 @@ aks:
   rollout_hours: 24              # a rollout this recent shows on its workload
   node_image_warning_days: 60    # a node pool's OS image this old turns yellow (Nodes and Security)
   node_image_critical_days: 180  # ...and red
+  host_events_days: 30           # Nodes: days of Azure's own events about each node's VM (1 to 90)
   # Workloads' Look back on "default": each list's own window (1, 6, 24, 72, 168, 336 or 720 hours)
   restarts_look_back_hours: 1
   oom_look_back_hours: 24        # Container Insights and the monitoring tool
@@ -174,7 +175,8 @@ audit:
 #           username: your.name      # basic only
 #           client_id: ""            # oauth_* only
 #           tables: [incident, change_request, task_ci, change_task, em_alert, em_event]
-#           incident_filter: active=true^state!=6   # active=true alone includes Resolved
+#           incident_filter: active=true
+#           include_resolved: false  # true lists Resolved incidents too (active=true keeps them until they close)
 #           match_fields: [short_description, description, cmdb_ci.name]
 #           change_history_days: 30  # closed changes that started this far back
 #           change_ahead_days: 14    # scheduled changes starting within this many days
@@ -224,6 +226,11 @@ audit:
 #     summary: [cost, changes, problems]
 # The persona the console opens with at every start (Settings → General → Persona); empty asks on first run.
 # persona: sre
+
+# ---------------------------------------------------------------- page
+page:
+  remember_views: false        # open where you left off (Workloads page, a workload's tab, folded sections, Cost and
+                               # Security pages); off: each opens on its first view. Theme, sorting, windows are kept anyway
 
 # ---------------------------------------------------------------- files
 watchlist_file: ~/.config/azure-health-console/watchlist.yaml

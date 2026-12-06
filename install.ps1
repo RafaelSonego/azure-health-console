@@ -70,14 +70,25 @@
         }
     }
 
+    function Get-AzureCli {
+        if ((Has "az") -or -not (Has "winget")) { return }
+        Write-Host "Installing the Azure CLI with winget (the console signs in through it)..."
+        winget install --exact --id Microsoft.AzureCLI --silent --accept-package-agreements --accept-source-agreements
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    }
+
     function Show-Finish($Version) {
+        Get-AzureCli
         Write-Host ""
         Write-Host "azure-health-console $Version is installed." -ForegroundColor Green
         if (-not (Has "az")) {
-            Write-Host "It signs in through the Azure CLI, which isn't installed:  winget install --exact --id Microsoft.AzureCLI"
+            Write-Host ""
+            Write-Host "Still needed: the Azure CLI, which the console signs in through. Install it with:" -ForegroundColor Yellow
+            Write-Host "    winget install --exact --id Microsoft.AzureCLI"
+            Write-Host ""
         }
-        if (Has $Package) { Write-Host "Start it with:  $Package" }
-        else { Write-Host "Open a new PowerShell window (so it's on your PATH), then start it with:  $Package" }
+        if (Has $Package) { Write-Host "Start it with:  $Package   (it opens your browser; sign in there)" }
+        else { Write-Host "Open a new PowerShell window (so it's on your PATH), then start it with:  $Package   (sign in in your browser)" }
         Write-Host "Upgrade later by running this line again."
     }
 
@@ -85,7 +96,7 @@
     try {
         $python = Find-Python
         if (-not $python) {
-            throw "Python 3.11 or later is needed. Install it with:  winget install --exact --id Python.Python.3.13`nthen open a new PowerShell window and run this again."
+            throw "Python 3.11 or later is needed. Install it with:  winget install --exact --id Python.Python.3.14`nthen open a new PowerShell window and run this again."
         }
         if (Has "pipx") { $PipxCommand = @("pipx") }
         else {

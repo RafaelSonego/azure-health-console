@@ -139,3 +139,47 @@ def test_unreachable_names_why_python_failed_where_a_browser_did_not():
     assert "HTTPS_PROXY" in said(requests.exceptions.ProxyError("x"))
     assert "no answer in time" in said(requests.exceptions.ConnectTimeout("x"))
     assert "DNS" in said(requests.exceptions.ConnectionError("Failed to resolve 'pypistats.org'"))
+
+
+def test_a_release_candidate_sorts_below_its_final_release():
+    """1.7.0rc1 read as 1.7.1 would tell an rc tester they already have the newest when 1.7.0 comes out."""
+    assert pypi_stats.newer("1.7.0", "1.7.0rc1") and pypi_stats.newer("1.7.0rc2", "1.7.0rc1")
+    assert pypi_stats.newer("1.7.0rc1", "1.6.0") and pypi_stats.newer("1.7.0b1", "1.7.0a3")
+    assert not pypi_stats.newer("1.7.0rc1", "1.7.0") and not pypi_stats.newer("1.6.0", "1.7.0rc1")
+    assert not pypi_stats.newer("1.7.0", "1.7.0.dev3")  # not a shape this project publishes: never "newer"
+    assert pypi_stats.is_prerelease("1.7.0rc1") and not pypi_stats.is_prerelease("1.7.0")
+
+
+def test_the_newest_release_is_never_a_pre_release_or_a_withdrawn_one():
+    files = [{"yanked": False}]
+    pypi = {"info": {"version": "1.8.0rc1"}, "releases": {
+        "1.6.0": files, "1.7.0": files, "1.8.0rc1": files, "1.7.1": [{"yanked": True}], "1.9.0": []}}
+    assert pypi_stats.latest_final(pypi) == "1.7.0"
+    assert pypi_stats.latest_final({"info": {"version": "2.0.0"}, "releases": {}}) == "2.0.0"
+    assert pypi_stats.summarise(pypi, {}, {})["latest"] == "1.7.0"
+
+
+def test_about_counts_releases_and_release_candidates_apart():
+    files = [{"yanked": False}]
+    got = pypi_stats.summarise({"info": {}, "releases": {"1.6.0": files, "1.7.0rc1": files, "1.7.0rc2": files, "1.5.0": []}}, {}, {})
+    assert got["latest"] == "1.6.0" and got["releases"] == 1 and got["candidates"] == 2
+
+
+def test_pipx_suffix_comes_from_pipx_s_own_record_of_this_copy(tmp_path):
+    import json
+    assert pypi_stats.pipx_suffix(tmp_path) == ""  # not a pipx copy
+    record = tmp_path / "pipx_metadata.json"
+    for main_package, suffix in (({"package": "azure-health-console", "suffix": "-rc"}, "-rc"),
+                                 ({"package": "azure-health-console", "suffix": ""}, ""),
+                                 ({"package": "azure-health-console", "suffix": "-rc; rm -rf ~"}, ""),
+                                 ("not an object", "")):
+        record.write_text(json.dumps({"main_package": main_package}))
+        assert pypi_stats.pipx_suffix(tmp_path) == suffix
+    record.write_text("{broken")
+    assert pypi_stats.pipx_suffix(tmp_path) == ""
+
+
+def test_the_menu_s_upgrade_line_names_a_suffixed_copy_s_own_command():
+    """`azure-health-console upgrade` from an -rc copy's menu would run (and upgrade) the Homebrew copy instead."""
+    assert pypi_stats.upgrade_command("pipx", windows=False, suffix="-rc") == ("azure-health-console-rc upgrade", False)
+    assert pypi_stats.upgrade_command("pipx", windows=False, suffix="") == ("azure-health-console upgrade", False)

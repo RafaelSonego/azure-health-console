@@ -178,3 +178,18 @@ def test_search_terms_cve_exact_and_and_running():
     assert 'contains "CVE-2026-12"' in partial and "software contains" in partial  # a partial ID matches as text
     hostile = v._term_clause('"; drop')
     assert 'contains "\\"; drop"' in hostile and 'contains ""; drop' not in hostile  # the quote is escaped, never closing the string
+
+
+def test_type_counts_follow_the_other_filters_and_keep_every_type():
+    """Each type counts the findings it would show with severity, fix, running and search as set, but not the type."""
+    handlers = [("by parent, rtype, subscriptionId", lambda kql: []), ("by software", lambda kql: []), ("by cve", lambda kql: []),
+                ("by rtype", lambda kql: [{"rtype": "microsoft.compute/virtualmachines", "findings": 0}]),
+                ("resources=dcount(parent)", lambda kql: [{}])]
+    client = FakeClient(query_handlers=handlers)
+    out = v.findings(client, [SUB], filters={"severity": ["High"], "running": True, "type": "Microsoft.Compute/virtualMachines"})
+    kql = next(q for q in client.queries if "by rtype" in q and "by parent" not in q)
+    assert 'countif((severity in~ (dynamic(["High"]))) and (live))' in kql
+    assert "rtype ==" not in kql and "| where severity" not in kql  # every type listed, ruled-out ones at 0
+    assert out["types"] == [{"rtype": "microsoft.compute/virtualmachines", "findings": 0}]
+    v.findings(client, [SUB])
+    assert any("countif(true)" in q for q in client.queries)  # no filters: every finding counts

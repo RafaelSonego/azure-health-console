@@ -6,14 +6,17 @@ const AKS_TYPE = "microsoft.containerservice/managedclusters";
 const AI_TYPE = "microsoft.insights/components";
 const SITE_TYPE = "microsoft.web/sites";
 const APIM_TYPE = "microsoft.apimanagement/service";
+const SCALE_SET_TYPE = "microsoft.compute/virtualmachinescalesets";
 // "Is it OK and what happened" first, then where else it's reported, then configuration.
 const TABS = [
   ["overview", "Overview"], ["timeline", "Timeline"], ["metrics", "Metrics"],
   ["workloads", "Workloads", (n) => n.type === AKS_TYPE],
   ["nodes", "Nodes", (n) => n.type === AKS_TYPE],
   ["kubectl", "kubectl", (n) => n.type === AKS_TYPE],
+  ["instances", "Instances", (n) => n.type === SCALE_SET_TYPE],
   ["appinsights", "Application Insights", (n) => [AI_TYPE, SITE_TYPE, APIM_TYPE].includes(n.type)],
 ];
+// A cluster has no Scaling tab: its pools' sizes and autoscaler ranges are under Nodes → Pools.
 const CONFIG_TABS = [["details", "Details"], ["scaling", "Scaling"], ["diagnostics", "Diagnostics"], ["vulnerabilities", "Vulnerabilities"],
   ["recommendations", "Recommendations"], ["cost", "Cost"]];
 // Plus ServiceNow and one tab per monitoring tool, when this tenant has a turned-on connection of them.

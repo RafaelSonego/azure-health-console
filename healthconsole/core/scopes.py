@@ -1,7 +1,10 @@
 """How the console names an Azure scope (tenant root, management group, subscription, resource group, resource), in
 one place: the Access tab, Check someone's access and Your access here all describe scopes with these."""
 
+import re
+
 MANAGEMENT_GROUP = "/providers/microsoft.management/managementgroups/"
+GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def normal(scope):
@@ -23,11 +26,14 @@ def label(scope, sub_names=None):
     """"sub-a / my-rg / my-app" instead of an ID; management groups and the tenant root by name."""
     scope = normal(scope)
     parts = scope.strip("/").split("/")
-    if MANAGEMENT_GROUP in scope:
-        return f"Management group {parts[-1]}"
+    names = sub_names or {}
+    if MANAGEMENT_GROUP in scope:  # its display name; the ID too unless it's a GUID (the root's is the tenant ID)
+        shown = names.get(parts[-1])
+        if not shown or shown.lower() == parts[-1]:
+            return f"Management group {parts[-1]}"
+        return f"Management group {shown}" + ("" if GUID.match(parts[-1]) else f" ({parts[-1]})")
     if scope == "/":
         return "Tenant root (/)"
-    names = sub_names or {}
     out = [names.get(parts[1], parts[1])] if len(parts) > 1 else []
     if len(parts) > 3:
         out.append(parts[3])

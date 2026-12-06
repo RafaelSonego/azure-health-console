@@ -371,3 +371,27 @@ def test_without_container_insights_what_s_wrong_now_takes_the_cluster_s_warning
     assert ("", "warning events, last hour: OOMKilling ×7", (wp.K8S,)) in lines
     with_ci = wp.problems([], {"available": True, "events": [], "hours": {}}, k)
     assert not any(s["type"] == "events" for g in with_ci["groups"] for s in g["signals"])  # CI's own window wins
+
+
+def test_the_kubernetes_api_s_oom_kills_list_each_container_s_last_stop():
+    """Without Container Insights or a tool, What's wrong now counts OOMKilled pods from the API: the list shows them."""
+    def pod(name, ns, containers, statuses, owner=("ReplicaSet", "web-7d9f8c6b5"), node="aks-a"):
+        return {"metadata": {"name": name, "namespace": ns, "ownerReferences": [{"kind": owner[0], "name": owner[1]}]},
+                "spec": {"nodeName": node, "containers": containers}, "status": {"containerStatuses": statuses}}
+    limited = [{"name": "app", "resources": {"limits": {"memory": "512Mi"}}}]
+    pods = [
+        pod("web-1", "shop", limited, [{"name": "app", "state": {"running": {}},
+                                        "lastState": {"terminated": {"reason": "OOMKilled", "finishedAt": "2026-12-01T10:00:00Z"}}}]),
+        pod("job-1", "shop", [{"name": "run"}], [{"name": "run", "state": {"terminated": {"reason": "OOMKilled",
+                                                                                          "finishedAt": "2026-12-01T11:00:00Z"}}}],
+            owner=("Job", "nightly-29012345")),
+        pod("web-2", "shop", limited, [{"name": "app", "state": {"terminated": {"reason": "Error", "finishedAt": "2026-12-01T09:00:00Z"}}}]),
+        pod("coredns-1", "kube-system", limited, [{"name": "app", "lastState": {"terminated": {"reason": "OOMKilled",
+                                                                                               "finishedAt": "2026-12-01T12:00:00Z"}}}])]
+    rows = aks.api_oom_rows(pods, in_scope=lambda ns: ns != "kube-system")
+    assert [(r["pod"], r["container"], r["workload"]) for r in rows] == [("job-1", "run", "CronJob/nightly"),
+                                                                          ("web-1", "app", "Deployment/web")]  # newest first
+    job, web = rows
+    assert web["limit_mib"] == 512 and web["cause"] == "container" and not web["sure"] and "512 MiB limit" in web["why"]
+    assert job["no_limit"] and job["cause"] == "node" and "no memory limit" in job["why"]
+    assert web["node"] == "aks-a" and web["killed_at"] == "2026-12-01T10:00:00Z" and web["memory_mib"] is None

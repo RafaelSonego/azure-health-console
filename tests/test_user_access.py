@@ -105,19 +105,24 @@ def test_user_search_needs_two_characters_escapes_quotes_and_finds_ids():
             self.calls = []
 
         def request(self, method, url, params=None, headers=None, timeout=None, allow_redirects=True):
-            self.calls.append((url, params))
+            self.calls.append((url, params, headers))
             if url.endswith(USER):
                 return Response({"id": USER, "displayName": "Ann", "userPrincipalName": "ann@example.com"})
-            return Response({"value": [{"id": USER, "displayName": "O'Neil", "accountEnabled": False}]})
+            return Response({"@odata.count": 42, "value": [{"id": USER, "displayName": "O'Neil", "accountEnabled": False}]})
 
     graph.forget()
     session = Session()
     assert graph.search_users(FakeTokens(), "a", session) == []
     found = graph.search_users(FakeTokens(), "o'n", session)
     assert found[0]["name"] == "O'Neil" and found[0]["enabled"] is False
-    assert "startswith(displayName,'o''n')" in session.calls[0][1]["$filter"] and session.calls[0][1]["$top"] == "10"
-    graph.search_users(FakeTokens(), "o'n", session)
+    params, headers = session.calls[0][1], session.calls[0][2]
+    assert params["$search"] == '"displayName:o\'n" OR "userPrincipalName:o\'n" OR "mail:o\'n"'
+    assert params["$count"] == "true" and params["$top"] == "10" and headers["ConsistencyLevel"] == "eventual"
+    assert graph.search_users(FakeTokens(), "o'n", session, with_total=True)[1] == 42
     assert len(session.calls) == 1  # cached
+    graph.search_users(FakeTokens(), '-tib "x', session)
+    assert session.calls[1][1]["$search"].startswith('"displayName:tib \\"x"')  # a leading dash dropped, quotes escaped
+    assert graph.search_users(FakeTokens(), "--", session) == [] and len(session.calls) == 2
     assert graph.search_users(FakeTokens(), USER, session)[0]["upn"] == "ann@example.com"
     graph.forget()
 
@@ -146,6 +151,11 @@ def test_user_access_api(monkeypatch):
     again = http.post("/api/access/user", json={"user": {"id": USER}, "subscriptions": [SUB_A]}).get_json()
     assert again == {"job_id": job_id, "cached": True}
 
+    monkeypatch.setattr(graph, "search_users", lambda provider, text, with_total: ([{"id": USER, "name": "Ann"}], 37))
+    monkeypatch.setattr(graph, "search_service_principals", lambda provider, text, with_total: ([], 0))
+    found = http.get("/api/access/users?q=tibco").get_json()
+    assert found["users_total"] == 37 and found["apps"] == [] and found["apps_total"] == 0
+
 
 def test_my_access_here(monkeypatch):
     from healthconsole.core import pim
@@ -158,7 +168,7 @@ def test_my_access_here(monkeypatch):
         "eligible": [{"scope": rg, "scope_id": rg, "scope_name": "app-rg", "scope_type": "resource group", "role": "Contributor",
                       "role_id": CONTRIBUTOR, "member_type": "Group", "end": None, "via": "ops"}],
         "held": [{"scope": rg, "role_id": READER, "end": held_end}], "error": None})
-    monkeypatch.setattr(graph, "my_groups", lambda provider: [{"id": GROUP, "name": "ops"}])
+    monkeypatch.setattr(graph, "my_groups", lambda provider, refresh=False: [{"id": GROUP, "name": "ops"}])
     user_access._built_in.clear()
 
     class Client(FakeClient):
@@ -232,7 +242,7 @@ def test_roles_add_up_and_an_eligible_role_says_what_it_adds():
 
 def test_standing_reads_your_own_roles_through_groups_in_batches(monkeypatch):
     setup(monkeypatch)
-    monkeypatch.setattr(graph, "my_groups", lambda provider: [{"id": GROUP, "name": "ops"}])
+    monkeypatch.setattr(graph, "my_groups", lambda provider, refresh=False: [{"id": GROUP, "name": "ops"}])
     monkeypatch.setattr(user_access, "PRINCIPAL_BATCH", 1)
     client = AccessClient()
     client.identity = type("Identity", (), {"object_id": USER, "tenant_id": "t"})()
@@ -241,3 +251,15 @@ def test_standing_reads_your_own_roles_through_groups_in_batches(monkeypatch):
     assert sum("principalId in" in q for q in client.queries) == 2
     assert {(r["scope"], r["role_id"], r["via"]) for r in rows} >= {
         (f"/subscriptions/{SUB_B}", "custom-1", "ops"), (MG, READER, "ops")}
+
+
+def test_refresh_reads_your_groups_again(monkeypatch):
+    """A role held through a group you just joined must show on the first Refresh, not the second."""
+    setup(monkeypatch)
+    asked = []
+    monkeypatch.setattr(graph, "my_groups", lambda provider, refresh=False: asked.append(refresh) or [])
+    client = AccessClient()
+    client.identity = type("Identity", (), {"object_id": USER, "tenant_id": "t"})()
+    user_access.standing(client, FakeTokens())()
+    user_access.standing(client, FakeTokens(), refresh=True)()
+    assert asked == [False, True]

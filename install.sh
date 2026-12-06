@@ -41,6 +41,20 @@ how_to_get() {  # $1: python or pipx
     fi
 }
 
+how_to_get_az() {
+    if [ "$(uname -s)" = Darwin ]; then say "brew install --cask azure-cli   (no Homebrew? https://brew.sh)"
+    elif has apt-get; then say "curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash"
+    else say "see https://learn.microsoft.com/cli/azure/install-azure-cli"
+    fi
+}
+
+get_az() {  # Homebrew installs it without sudo; elsewhere finish() prints the command instead.
+    has az && return 0
+    [ "$(uname -s)" = Darwin ] && has brew || return 0
+    say "Installing the Azure CLI with Homebrew (the console signs in through it)…"
+    brew install --cask azure-cli || say "The Azure CLI couldn't be installed: the output above says why."
+}
+
 verify() {  # $1: folder with the release files
     if has "$PACKAGE" && "$PACKAGE" verify --help >/dev/null 2>&1; then
         say "Checking the release with the key inside your installed $("$PACKAGE" --version 2>/dev/null)…"
@@ -57,7 +71,8 @@ verify() {  # $1: folder with the release files
 }
 
 main() {
-    if [ "$(uname -s)" = Darwin ] && has brew; then
+    # A tap holds only its newest version, so a chosen one (AHC_VERSION, e.g. a pre-release) goes through pipx.
+    if [ "$(uname -s)" = Darwin ] && has brew && [ -z "${AHC_VERSION:-}" ]; then
         if brew list --formula "$PACKAGE" >/dev/null 2>&1; then
             say "Upgrading with Homebrew…"; brew upgrade "$PACKAGE"
         else
@@ -67,7 +82,22 @@ main() {
         return 0
     fi
 
+    if [ "$(uname -s)" = Darwin ] && has brew && brew list --formula "$PACKAGE" >/dev/null 2>&1; then
+        get_pipx=""; has pipx || get_pipx="    brew install pipx
+"
+        stop "$PACKAGE is installed with Homebrew, which only ever has the newest release, so $AHC_VERSION can't
+replace it. To try it next to that copy, on another port:
+
+$get_pipx    pipx install --suffix=-rc \"$PACKAGE==$AHC_VERSION\"
+    $PACKAGE-rc serve --port 8766
+
+Remove it later with: pipx uninstall $PACKAGE-rc"
+    fi
     has openssl || stop "openssl is needed to check the release. Install it, then run this again."
+    if ! has pipx && [ "$(uname -s)" = Darwin ] && has brew; then
+        say "Installing pipx with Homebrew (it installs the console)…"
+        brew install pipx || stop "pipx couldn't be installed: the output above says why."
+    fi
     python=$(find_python) || stop "Python 3.11 or later is needed. Install it with:  $(how_to_get python)"
     if has pipx; then pipx=pipx
     elif "$python" -m pipx --version >/dev/null 2>&1; then pipx="$python -m pipx"
@@ -105,11 +135,17 @@ main() {
 }
 
 finish() {
+    get_az
     say ""
     say "azure-health-console $1 is installed."
-    has az || say "It signs in through the Azure CLI, which isn't installed: https://learn.microsoft.com/cli/azure/install-azure-cli"
-    if has "$PACKAGE"; then say "Start it with:  $PACKAGE"
-    else say "Open a new terminal (so it's on your PATH), then start it with:  $PACKAGE"
+    if ! has az; then
+        say ""
+        say "Still needed: the Azure CLI, which the console signs in through. Install it with:"
+        say "    $(how_to_get_az)"
+        say ""
+    fi
+    if has "$PACKAGE"; then say "Start it with:  $PACKAGE   (it opens your browser; sign in there)"
+    else say "Open a new terminal (so it's on your PATH), then start it with:  $PACKAGE   (sign in in your browser)"
     fi
     if "$PACKAGE" upgrade --help >/dev/null 2>&1; then say "Upgrade later with:  $PACKAGE upgrade   (or run this line again)"
     else say "Upgrade later by running this line again."

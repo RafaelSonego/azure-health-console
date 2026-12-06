@@ -63,6 +63,7 @@ async function applySavedScope(scope) {
   state.scope.subs = new Set(subs.map((s) => s.id));
   state.scope.tags = { ...scope.tag_filters };
   state.scope.groups.clear();
+  state.groupsNone = false;
   renderSubscriptions();
   await loadGroups();
   if (scope.resource_groups.length) {
@@ -194,6 +195,7 @@ $("conn-pickers").addEventListener("change", (event) => {
 
 // Apply right after changing subscriptions would take the previous subscriptions' groups: wait for this set's first.
 $("scope-apply").addEventListener("click", async () => {
+  if (noGroupsTicked()) return;  // disabled too; a click mid-render must not apply "all"
   if (state.groupsFor !== subsKey(state.scope.subs)) {
     $("scope-apply").disabled = true;
     $("scope-pending-text").textContent = "Loading the resource groups of these subscriptions…";

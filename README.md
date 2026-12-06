@@ -18,6 +18,7 @@ What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md). MIT licensed 
 - [Requirements](#requirements): what it needs to run, and what each feature needs on top
 - [Install](#install)
 - [First run](#first-run)
+- [Try it without Azure: the demo](#try-it-without-azure-the-demo): a local AKS-sized cluster behind a fake Azure, for development
 - [Set up your saved scopes](#set-up-your-saved-scopes)
 - [Using it](#using-it)
   - [The Scope bar](#the-scope-bar) · [The tabs](#the-tabs) · [Triage](#triage-whats-wrong-now) · [Investigate](#investigate) ·
@@ -40,7 +41,8 @@ What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md). MIT licensed 
 
 **To run it:**
 
-- The **Azure CLI** (`az`), signed in with `az login` (or the console's **Sign in** button runs it for you).
+- The **Azure CLI** (`az`): the [install line](#install) installs it on a Mac with Homebrew or on Windows with
+  winget. You sign in from the console's page (**Sign in**), or with `az login` beforehand.
 - **Python 3.11 or later** and **pipx**, unless you install with Homebrew, which brings its own Python. The
   [install line](#install) says what's missing; [Prerequisites](#prerequisites) has the commands per system.
 - An Azure account with **Reader** on what you want to look at (see [Permissions](#permissions)). PIM roles work:
@@ -58,7 +60,8 @@ Insights, ServiceNow, New Relic); the console works there too, with the platform
 ## Install
 
 One line installs it, and the same line upgrades it later. It checks the release's signature before anything is
-installed, and stops with the command to run if your computer is missing something.
+installed. On a Mac with Homebrew, and on Windows with winget, it also installs the Azure CLI if you don't have it;
+anything else your computer is missing, it names with the command to run.
 
 **macOS or Linux** (Terminal):
 
@@ -72,19 +75,20 @@ curl -fsSL https://raw.githubusercontent.com/RafaelSonego/azure-health-console/m
 irm https://raw.githubusercontent.com/RafaelSonego/azure-health-console/main/install.ps1 | iex
 ```
 
-Then sign in and start it:
+Then start it:
 
 ```bash
-az login
 azure-health-console             # starts it and opens your browser
 ```
 
-If it says *Open a new terminal*, do that first: the command was just added to your `PATH`.
+If you aren't signed in to Azure, the page's **Sign in** button does it for you (see [First run](#first-run)).
+If the line says *Open a new terminal*, do that first: the command was just added to your `PATH`.
 
 Tested on macOS and on Ubuntu 22.04 and 24.04. Windows hasn't been tested on a real machine yet; please
 [open an issue](https://github.com/RafaelSonego/azure-health-console/issues) if something breaks.
 
-**What the line does:** on a Mac with Homebrew it installs with Homebrew. Everywhere else it uses
+**What the line does:** on a Mac with Homebrew it installs with Homebrew, then the Azure CLI (`brew install --cask
+azure-cli`) if it's missing. Everywhere else it uses
 [pipx](https://pipx.pypa.io): it finds Python 3.11 or later (on Windows it installs pipx for your user if it's
 missing), downloads the release's signed list of files, checks the signature, then installs with pip refusing any
 file whose SHA-256 isn't on that list. [Check what you install](#check-what-you-install) has the details. To install
@@ -98,13 +102,14 @@ a version other than the newest, set `AHC_VERSION` first: `curl … | AHC_VERSIO
 
 ### Prerequisites
 
-The line installs the console, not these. If one is missing it stops and prints the command for your system.
+Where it can, the line installs these too. Where it can't (it never runs `sudo`), it stops if Python or pipx is
+missing, and ends with *Still needed: the Azure CLI* and the command, since the console installs and starts without it.
 
 | | macOS | Windows (PowerShell) | Linux (Debian/Ubuntu) |
 |---|---|---|---|
-| Azure CLI | `brew install --cask azure-cli` | `winget install --exact --id Microsoft.AzureCLI` | `curl -sL https://aka.ms/InstallAzureCLIDeb \| sudo bash` |
-| Python 3.11+ | not needed with Homebrew; else `brew install python` | `winget install --exact --id Python.Python.3.13` | `sudo apt install python3` (22.04: `python3.11 python3.11-venv`) |
-| pipx | not needed with Homebrew; else `brew install pipx` | the line installs it | `sudo apt install pipx` |
+| Azure CLI | the line installs it with Homebrew; else `brew install --cask azure-cli` | the line installs it with winget; else `winget install --exact --id Microsoft.AzureCLI` | `curl -sL https://aka.ms/InstallAzureCLIDeb \| sudo bash` |
+| Python 3.11+ | not needed with Homebrew; else `brew install python` | `winget install --exact --id Python.Python.3.14` | `sudo apt install python3` (22.04: `python3.11 python3.11-venv`) |
+| pipx | not needed with Homebrew (for a chosen version, the line installs it with Homebrew); else `brew install pipx` | the line installs it | `sudo apt install pipx` |
 
 The console signs in through the **Azure CLI** (`az`). Without it the console still starts, and its page says
 *Install the Azure CLI to continue* with a link to Microsoft's instructions. Other Linux distributions: see
@@ -132,6 +137,17 @@ so a key swapped on GitHub later wouldn't pass. The install line does the same w
 Versions before 1.3.0 don't have `upgrade`: run the install line once. Don't use `pipx upgrade`: it doesn't check
 the files.
 
+**Try a pre-release.** Before a version is released, release candidates (`1.7.0rc1`, `1.7.0rc2`…) are published for
+testing. Nothing installs them unless you name one: the install line, `upgrade` and the account menu's dot only ever
+offer final releases, and Homebrew never gets them. To try one, with its files checked like any release:
+`azure-health-console upgrade --to 1.7.0rc1` (a pipx install), or set `AHC_VERSION=1.7.0rc1` before the install line
+(it then uses pipx, even on a Mac with Homebrew). **Installed with Homebrew?** The tap holds only the newest
+release, so both stop and print the commands to run the candidate next to it instead (with `brew install pipx`
+first if you don't have pipx): `pipx install --suffix=-rc "azure-health-console==1.7.0rc1"`, then
+`azure-health-console-rc serve --port 8766` (pip checks no signature this way). When the final release is out,
+`upgrade` offers it to a candidate as to any older version; an `-rc` copy
+upgrades under its own name (`azure-health-console-rc upgrade`), leaving the Homebrew one alone.
+
 ### Install by hand
 
 What the line does, step by step: for a machine that won't run a downloaded script, or to see each check yourself.
@@ -146,7 +162,7 @@ brew install rafaelsonego/tools/azure-health-console
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=1.6.0   # the version to install: the newest is at the top of the Releases page
+V=1.7.0   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -160,7 +176,7 @@ pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "1.6.0"   # the version to install: the newest is at the top of the Releases page
+$V = "1.7.0"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }
@@ -274,8 +290,8 @@ Exported reports stay in the `exports` folder wherever you ran the console.
 
 ## First run
 
-1. **Sign in:** `az login` (or `az login --tenant <your-tenant-domain>`). If you skip this, the page shows a
-   "Sign in to Azure" screen: **Sign in** runs `az login` for you (your browser opens), **Use a code instead** shows a
+1. **Sign in:** nothing to do beforehand (or run `az login`, or `az login --tenant <your-tenant-domain>`, first if
+   you prefer). When you aren't signed in, the page shows a "Sign in to Azure" screen: **Sign in** runs `az login` for you (your browser opens), **Use a code instead** shows a
    code to enter at microsoft.com/devicelogin on any device, or run the command it shows yourself. Its **Tenant** box
    adds `--tenant`: a personal account, or a tenant that asks for multi-factor sign-in, needs it. It carries on by
    itself once you're signed in. Later, **Switch account or tenant** (in your account menu, top right) does the same
@@ -296,6 +312,25 @@ Exported reports stay in the `exports` folder wherever you ran the console.
 
 Before your first incident, take two minutes to [save a scope or two](#set-up-your-saved-scopes) and open with
 one, so step 3 is done before you look.
+
+---
+
+## Try it without Azure: the demo
+
+A source checkout can run the console against a local, AKS-sized Kubernetes cluster (39 fake nodes in 7 pools, real
+problem pods) behind a fake Azure, with no tenant, `az login` or cost. It's for developing and trying the AKS views;
+it isn't in the installed package. Needs Docker Desktop (running), `kind`, `kubectl` and Python 3.11+.
+
+```bash
+git clone <this repository> && cd azure-health-console
+python3 -m venv .venv && .venv/bin/pip install -e ".[test]"
+demo/cluster/up.sh                  # builds the cluster; ~3 min the first time
+.venv/bin/python -m demo.run        # http://127.0.0.1:8799; then Browse → demo-shop-rg → demo-shop-aks
+demo/cluster/down.sh && rm -rf demo/.state   # clean up when done
+```
+
+What's in it, and what it doesn't cover: [`demo/README.md`](demo/README.md). To use your real Azure resources from a
+source checkout instead, see [From the source](#from-the-source) and [First run](#first-run).
 
 ---
 
@@ -382,7 +417,9 @@ The bar under the tabs says **what every page looks at**. Each control is labell
   Filters stack; remove one with ×. While one is on, the bar says how many groups it hides ("12 hidden by tag"), and
   **Clear filters** drops every tag filter and resource group pick at once (Apply to use it).
 - **Resource groups ▾:** every group (after tag filters) is in until you untick some; the panel says how many are in.
-  **All** puts every group back; type in its search box and **Only these N** keeps just the groups it shows.
+  **All** puts every group back; **Clear** unticks them all, so you can tick just the ones to look at (with a search
+  typed, **Clear shown** unticks only the groups it shows). While no group is ticked, **Apply** waits for one.
+  Type in its search box and **Only these N** keeps just the groups it shows.
 - **ServiceNow ▾, New Relic ▾** (after the divider): which connection the ServiceNow and tool tabs, the Triage cards
   and a resource's tabs use (when connected; remembered per tenant).
 
@@ -390,6 +427,11 @@ The bar under the tabs says **what every page looks at**. Each control is labell
 **Not applied yet: subscriptions +2, tag filters · Apply · Discard**. **Apply** reloads every tab once;
 **Discard** puts the bar back. Picking a saved scope applies straight away. On the right, the bar shows the scope
 in use ("In use: 2 subscriptions · 14 resource groups").
+
+**Azure Service Health** sits under the bar on every page when Azure has an active service issue or planned
+maintenance for the subscriptions in scope: one folded line ("2 service issues, 1 planned maintenance"), each event
+with its services and regions when opened. It is Azure's, not about the resource you're on. It is read when the scope
+is applied and every 15 minutes while the page is open; **✕** closes it until Azure posts an event it hasn't shown.
 
 **Another account or tenant:** the page follows your Azure CLI. Run `az login` (or `az login --tenant …`) in any
 terminal; the open page notices within a couple of minutes and offers **Switch to it**. The Tenant menu lists every
@@ -480,7 +522,7 @@ refresh costs what pressing Refresh does.
 | Subnets running low | 80% (yellow) or 90% (red) of usable IPs in use; details under Sweeps → Network |
 | Public network access | resources open to all networks, as information (it never turns Triage red); the full list, with what's restricted and who created or changed each, under Security → Exposure & configuration |
 | App Insights: failure spikes | components whose last hour has clearly more failed requests or exceptions than the same hour a week ago; red at 20%+ failed |
-| ServiceNow, New Relic | P1–P3 incidents, changes (recent, in progress and scheduled), and what the tool is alerting on, when connected |
+| ServiceNow, New Relic | open incidents (P1–P2 critical, the rest warning), changes (recent, in progress and scheduled), and what the tool is alerting on, when connected |
 
 A resource a card lists that changed lately (`triage.changes_hours`, people and pipelines, not Azure itself) says so
 under it: **↻ Changed 2× (Update) in the last 1 h, latest by …**. There's no list of every change: those are on
@@ -643,7 +685,8 @@ Defender refreshes its findings up to once a day. The console never sends packag
 
 #### Access audit
 
-Who can change things or **see data without PIM** in the scope: people only (not apps or managed identities).
+Who can change things or **see data without PIM** in the scope. **People | Apps & identities** switches between the
+people and the apps and managed identities (below); the rest of this section is about people.
 
 - **Standing access:** a role assignment that isn't a PIM activation: assigned outright, or through PIM as *active*
   with no end (time-limited active ones show their end date). Assigned to the person, or to a group they're in
@@ -651,7 +694,8 @@ Who can change things or **see data without PIM** in the scope: people only (not
 - **What it lets them do,** worked out from the role's permissions rather than its name, so custom roles count, widest
   first: *Manages access* (Owner, User Access Administrator), *Changes everything* (Contributor), *Gets keys or
   secrets, or signs in* (storage keys and SAS, connection strings, Cosmos DB read-only keys, a secret's value, signing
-  in to a machine), *Changes data*, *Sees data* (blobs, files, queues, tables, configuration values…), *Changes some
+  in to a machine), *Changes data* (writing or deleting data, and sending or receiving messages: Service Bus, Event
+  Hubs, Event Grid, Storage queues), *Sees data* (blobs, files, queues, tables, configuration values…), *Changes some
   things* (start or stop a VM, restart an app).
 - **Reader roles that show no data don't count.** Reads Azure names as actions (`checkNameAvailability`,
   `getBgpPeerStatus`, `backendHealth`, `exportTemplate`…) are told apart by their verb. `audit.ignore_actions` lists
@@ -674,7 +718,9 @@ Who can change things or **see data without PIM** in the scope: people only (not
   they got it. Tiles filter by what they can do; filter by **name** (or sign-in name), **role**, **group** and
   **type** (lists from the results, with how many people each), *assigned directly*, *could use PIM instead* and *guests*.
   The type is where the role is assigned: one on a subscription or resource group also covers every resource in it,
-  so *Type = Key Vault* shows roles given on vaults themselves. **Export** as Markdown, CSV or PDF.
+  so *Type = Key Vault* shows roles given on vaults themselves. **Export** as Markdown, CSV or PDF: with a filter on,
+  the file holds only the people and roles the list shows. The Export label always says how many (*Export all 340
+  people*, *Export the 12 of 340 people shown*).
 - **Two sources, so nothing is missed:** Azure's PIM records per subscription (they tell a PIM activation from
   standing access) and Resource Graph's role assignments, which fill in the subscriptions where you lack Reader at
   subscription level and the few assignments the PIM records leave out. In those subscriptions each resource group
@@ -684,8 +730,34 @@ Who can change things or **see data without PIM** in the scope: people only (not
 - **Key Vault access policies:** vaults still on the access policy model give secrets through their policies, not
   roles. Each entry that reads a secret's value (*get*), changes data or uses keys is listed as **Key Vault access
   policy** with its permissions; access policies have no PIM, so they're always standing. *list* alone is metadata.
-- **Assignments to deleted users or groups** (*Identity not found* in the portal) give nobody access but are worth
-  removing: listed under the people, with where each sits.
+- **Assignments to deleted users, groups or apps** (*Identity not found* in the portal) give nobody access but are
+  worth removing: listed under the list, with where each sits.
+- **Apps & identities:** app registrations, managed identities (system- or user-assigned), other tenants' apps and
+  **AI agents** (Microsoft Entra agent identities: made when someone builds an agent in Copilot Studio, Azure AI Foundry
+  or Security Copilot; its owner manages it)
+  with any Azure role in scope, from the same read, levelled the same way; ones that only read are listed last as
+  **Only reads**, so every app with a role can be searched. Apps don't use PIM, so every role counts. An app with no
+  Azure role at all (one only used as an APIM audience, say) isn't here: **Check someone's access** finds it.
+  **Role**, **Type** and **Kind** count what each choice would show with the other filters as set. A managed
+  identity's resource names its subscription, so Defender's identities (one per subscription and plan) read apart.
+  Each shows its **kind**, a managed identity **the resource it belongs to** (an Azure Policy assignment's identity
+  too), and **Broad** when it manages access or changes everything on a whole subscription or management group:
+  worth checking it still needs that. Broad ones come first. **Where it's assigned** starts on *in scope* (roles given
+  on the scope's subscriptions, resource groups or resources); *inherited from above* shows roles given on a management
+  group or the root (or a subscription, when the scope is resource groups) that still reach everything in scope, each
+  with how many apps it shows. Tiles, widest access and Broad follow it. Filter by kind, *only broad*, role, **Role given on** (the kind of resource the role is given on), and
+  **Subscription** then **Resource group** (roles given on it or inside it, with counts; on People too);
+  the export (`view=apps`) puts this list first, with an *Assigned* column, so the CSV holds it; filtered, it holds
+  only what the list shows. With *whole tenant* the export is that list, not the scope's.
+  *Whole tenant* lists every app and managed identity with a role in any subscription your sign-in can read (and the
+  management groups above), whatever the scope, even with none picked. That list is read once (one request per
+  subscription, 8 at a time: about a minute for 150 subscriptions, with progress), kept on this machine and read again
+  in the background after `app_roles.refresh_hours` (12); it says its age, and *Read them again now* reads it at once.
+  500 are listed at a time, with *Showing 500 of N · Show 500 more* above and below the table. The search box finds an
+  app by name, app ID or object ID, or **every app with a role given on a resource you name** (a Service Bus, a storage
+  account), showing only those roles; roles given above it show under the resource group's or subscription's name.
+  An app's **Show** in the in-scope view ends with *See its roles across the whole tenant →*, which opens this list on
+  that app under a *Showing … across the whole tenant · Back to the full list* line (Secrets' *Its roles* does the same).
 - **What it can't tell:** group memberships made through PIM for Groups look the same as standing ones (Microsoft
   Graph needs a permission the Azure CLI sign-in doesn't have); the page says so.
 - **Saved on this machine:** the last result per scope is kept in `cache_dir` (readable only by you) for
@@ -772,12 +844,14 @@ scope** to search just the scope (remembered in this browser). Still one Resourc
 
 **On the left, one tree** of the resource groups in scope. Click a group to open it in place and to see its summary
 on the right; the arrow closes it. Its resources sit under one heading per type with a count, busiest first
-("Function App 15", "Key Vault 10"); a heading folds its type, **fold all** and **open all** do every one, and a group
+("Function App 15", "Key Vault 10"); a heading folds its type. A group with 4 or more types has **Fold all** (it reads
+**Open all** once everything is folded) and a **Busiest / By service** switch for the order; a group
 of more than 20 resources opens folded (the type of the resource you're on stays open). Alert rules, action groups,
 deployments and similar settings come last, under their own folded heading. One filter box finds groups by name and
 resources by name or type across every group in scope: "kubernetes" lists each AKS cluster (Azure's own product names
-count too, such as Kubernetes service or Azure Cache for Redis), each group with a match opened to just its matches
-(its arrow folds them; **collapse all** and **expand all** above). A dot next to a resource shows its last check; **☆** and **+ Watch** appear when you point at a
+count too, such as Kubernetes service or Azure Cache for Redis; *web app*, *function app* and *logic app* each find
+only their own kind), each group with a match opened to just its matches (its arrow folds them, and a subscription's
+arrow folds the subscription; **collapse all** and **expand all** above). A dot next to a resource shows its last check; **☆** and **+ Watch** appear when you point at a
 row. **☆** puts the resource in **★ Favourites** at the top of the tree (kept in this browser), where a click opens
 it from any group; the filter box narrows them too, and those in subscriptions outside the scope are counted, not
 listed. Every search box has an **×** that empties it.
@@ -792,11 +866,17 @@ resource in the group; `graph.max_nodes` limits only what's added from outside i
 by role (Ingress, Compute, Hosting, Data & messaging, Identity & secrets, Observability, Network), each box near what
 it links to. Dashed amber arrows are role assignments: an identity, or the resource that signs in as it, to a
 resource it holds a role on (an AKS kubelet identity's AcrPull on its registry), read in one Resource Graph query;
-roles on a whole group or subscription are listed in the box's hover text and the resource's Overview (**Roles it
-holds**), not drawn. Plumbing is left out unless it joins two other resources (network
+roles on a whole group or subscription are listed in the box's hover text, not drawn. **Apps from outside the
+picture** with a role on a resource in it (an app registration, another resource's managed identity) are dashed boxes
+in a band at the top, with their arrows; more than 6 become one *N apps hold roles here* box (hover lists them).
+Deleted ones aren't drawn. Clicking one opens **Security → Access audit** on Apps & identities. A resource's Details tab lists
+**every identity it signs in as** (system-assigned, each user-assigned one attached to it wherever it lives, an AKS
+cluster's kubelet identity) and the Azure roles each holds, in every subscription you can read; Overview counts them
+in one line. Plumbing is left out unless it joins two other resources (network
 interfaces, private endpoints, Event Grid system topics, API connections, autoscale settings, registry replications;
 links to the Network band don't count): a private endpoint shows as 🔒 on what it serves, and what runs inside a
-resource as +N on it (an AKS cluster's node pools and load balancer). Anything critical or warning is always drawn, a
+resource as +N on it (an AKS cluster's load balancer; its node pool scale sets are drawn, and a scale set's graph
+shows its cluster). Anything critical or warning is always drawn, a
 line names what was left out, and **Show everything** draws it all; the Table lists every resource either way. The
 diagram is drawn at 100% with right-angle connectors that run along the gaps between boxes (none passes behind one),
 Azure's icons, a health dot and colour per box, a critical or warning box's worst signal on its third line (the hover
@@ -812,7 +892,7 @@ turned critical or warning since the previous check pulses faster for a minute. 
 minimized or shown as a table, while another tab is in front, or on top of a check you started. Its filter box
 lights the boxes whose name or type matches every word typed (the same type names as search, so "k8s" finds an AKS
 cluster) and scrolls to the first; it also zooms,
-fits the width, goes full screen, or **Opens in new tab** (the same picture, view-only, no Azure call). The printable
+fits the width or goes full screen (Esc comes back), with every box still clickable. The printable
 report draws the same diagram. Above the table,
 **Against last week** lists the metrics that doubled or halved against the same window seven days earlier, and a
 column shows each resource's biggest moves. It costs no extra calls, and it shows what's *different*, not what's
@@ -843,21 +923,48 @@ including its requests to Azure.
 | ⚪ unknown | not readable with your access, or nothing reported for this type. Never assumed healthy |
 
 Its header has **Refresh** (reads the open tab again from Azure instead of the cache), **Open in portal**, **Check
-from here** and the Watchlist star. Elsewhere in the console a row or card that leads to a resource opens it only
+from here** and the Watchlist star. Opened from another resource's page (a scale set under *What it runs on*, a search, a link), it also has
+**← Back to** that resource, which opens it again on the tab you were on; a chain of them goes back one step at a
+time, and one opened from Triage or a list starts afresh. Elsewhere in the console a row or card that leads to a resource opens it only
 from its **Open in Browse** button (Summary's view links say **Show**), so selecting text or a stray click never
 jumps away: Triage cards, Secrets, Readiness, Summary, Watchlist and the alert history.
 
 Its tabs, in order (a red count means something is open there):
 
-- **Overview:** **Needs attention** lists only what's critical or warning, each saying what it is: for a fired
+- **Overview:** on a cluster it opens with **The cluster now**, where to start, ordered by impact: *1 Nodes* (not
+  ready, under pressure, cordoned, with warning events) with *Node VMs* under it (what Azure itself raised about the
+  node virtual machines over `aks.host_events_days`: a node Azure will move off a failing server and by when, nodes
+  with other Azure events, nodes replaced after them; read from Azure after the strip shows, so it's there without
+  the Kubernetes API too), *2 Pods* (not ready and on how many nodes, Pending,
+  crash-looping or unable to start), *3 Capacity* (pools over the reserve threshold or at the autoscaler's maximum,
+  workloads using more memory than they reserve, and where HPAs are). Counts only, each opening the tab that explains it with a way back; it shares the Nodes tab's read
+  from the Kubernetes API. Then, on every resource,
+  **Needs attention** lists only what's critical or warning, each saying what it is: for a fired
   alert, its severity, how often it fired and when, what fired in words ("Average CapacityUnits was 92.3, alert when
   > 80 (over 5 min)"), and links to the alert, its rule and (log alerts) the query results in the portal, plus
   **Is this alert right?** (see [below](#is-this-alert-right)). What ServiceNow or a monitoring tool has open on the
-  resource is listed here too, so the page never says "nothing needs attention" while another tool is alerting on it
-  (it then says *Azure's own signals: nothing needs attention*). Under it,
-  **Recent events** from the last 24 hours with their day and time, leaving out the alerts already listed. Then
-  *Your access here*, what's open in ServiceNow and monitoring tools, and every signal. If you can't read it, the
+  resource is listed here too, whatever its priority (P1–P2 critical, the rest warning), so the page never says
+  "nothing needs attention" while another tool has something open; on a cluster, so are The cluster now's critical
+  counts (nodes or pods not ready, Pending, crash-looping, a node Azure will move off a failing server), each "N of total" (it then says *Azure's own signals: none
+  past its threshold*). Azure's diagnostics (detectors) aren't in it: they look back 24 hours and mix problems with best
+  practices, so they're one folded line under it, *Azure's diagnostics found N things*. Under it,
+  its **Activity log** (Azure's alerts, changes, operations and Resource Health history; with ServiceNow and a monitoring
+  tool's items when they're connected, as its heading says) from the last 24 hours with their day and time (role
+  assignment and PIM operations fold into one line, each one on the Timeline), leaving out
+  the alerts already listed. A cluster's Kubernetes events are on Workloads → *Pods & events*. Then
+  *Your access here*, what's open in ServiceNow and monitoring tools, and every signal (folded when all are fine,
+  with how many were checked). On a cluster, *Azure's view of the cluster* checks power and provisioning state and,
+  on request, Azure's detectors. If you can't read it, the
   roles you could activate through PIM are listed with a link.
+  **What it runs on**, on any resource that has something underneath: every resource in a resource group Azure
+  manages for it (found by the group's `managedBy`: an AKS node resource group, a Databricks managed group) and the
+  hosting its own settings name (a web app's plan, a VM's disks), each with Resource Health now, problems first.
+  Alert rules, identities and other resources it doesn't run on are left out. One that's unavailable or degraded
+  joins Needs attention, so a broken scale set shows on its cluster. Where it runs on virtual machines or scale sets
+  (not a cluster, whose are in *Node VMs*), **Azure's own events about its virtual machines** follow over
+  `aks.host_events_days`, as on Nodes: one Azure will move off a failing server and by when (in Needs attention too),
+  others with events, ones replaced since, and each scale set's day by day. A click opens what's underneath, a scale
+  set on its Instances tab. Nothing underneath: the card doesn't show.
 - **Timeline:** what happened in the last 6 h, 24 h, 3, 7, 14 or 30 days, newest first (changes stop at 14 days,
   which is all Azure keeps, and the page says so): alerts fired and resolved, changes,
   Activity Log operations, Resource Health, plus ServiceNow incidents and changes and the monitoring tool's issues.
@@ -870,11 +977,31 @@ Its tabs, in order (a red count means something is open there):
 - **System namespaces** (Kubernetes' own, and those where every workload carries a label AKS or its add-on manager
   sets) are left out of *All namespaces*. Picking one in the namespace picker shows it, and *All namespaces, including
   system* shows everything; either reads the cluster again with them in.
-- **Nodes** (AKS): every node with its pool (*System pool* marked; Capacity's pool table too), VM size and zone, Ready or NotReady (with the reason), memory, disk or
+- **Nodes** (AKS): every node with its pool (*System pool* marked), VM size and zone, Ready or NotReady (with the reason), memory, disk or
   PID pressure, cordoned and taints, CPU and memory reserved (the pods' requests) and used now against what it holds, what's still free to reserve, pods placed, kubelet version,
-  node image and its age, and the pools in total; click a node for its conditions, OS, kernel and runtime. Worst
-  first, with a filter and "only nodes with something to look at". Without the Kubernetes API (a private cluster off
+  node image and its age, and the pools in total (amber past `aks.pool_requests_percent`, 80; the same table as
+  Workloads → Capacity, linked under it for why a pool is flagged). Click a node for what
+  runs on it: its pods, those not ready listed and the ready ones folded, each opening like on Workloads (events,
+  logs, YAML); the warning events about the node and its pods, newest first; then its conditions, OS, kernel and
+  runtime. **Azure's own events about each node's virtual machine** (Resource Health, cause *platform*, over
+  `aks.host_events_days`, 30): a failing physical server, a redeploy, host maintenance, with Azure's message and how
+  many times. When Azure gives a date to move off a degraded server by, the node is red and listed first with that
+  date: by then Azure moves the VM itself and the node restarts with every pod on it. Nodes the pool has replaced
+  since are listed above the nodes with what Azure said about them, so a host failure that took a node away still
+  shows. Under it, **each pool's health**: its scale set's health events (how many raised by Azure), and a click opens
+  the same view as the scale set's **Instances** tab below it. Read after the list shows (one Activity Log read per
+  pool's scale set, ~5 s for 40 nodes), so the list and the cluster's Overview never wait for it; nodes that
+  couldn't be read are said, never shown as clear. A node to look at (its own state, a pod on it not ready, warning
+  events, or Azure's) comes first, with counts on its row; a filter and "only nodes to look at". A node's name on Workloads (pods, OOM kills, node events) opens it here,
+  with a way back. Without the Kubernetes API (a private cluster off
   VPN, a missing role), it falls back to Container Insights' node inventory (readiness, pool, versions) and says so.
+- **Instances** (virtual machine scale sets, AKS node pools included): its health over `aks.host_events_days` (30)
+  in one line, then **Removed since** (instances replaced in that time, with what Azure raised about them: a degraded
+  host, its redeploy date, the host failure), **Instances now** (each VM with its node name, power, health now, its
+  health events and Azure's own), and **Day by day**: each day with a change, its health events (the count the
+  portal's Health history shows), the worst state and Resource Health's message, opening to which instance and what
+  happened, Azure's own events first. Resource Health keeps history only for the scale set, never naming the VM; the
+  instance comes from the scale set's Activity Log, which keeps removed ones too.
 - **Workloads** (AKS): pods by phase, Container Insights, and checks through the Kubernetes API, with pod logs on
   request. **Happening now** (HPAs at max, replicas not ready, pending pods, OOMKilled, nodes NotReady) and
   **Configuration risks** (single replicas, missing requests or limits, HPA and PDB settings). A part your role
@@ -882,18 +1009,27 @@ Its tabs, in order (a red count means something is open there):
   in this browser; empty ones are one grey line). A toolbar that stays at the top holds one filter over every
   section, a **namespace** picker (namespaces with problems first, with their counts; kept while you stay on the cluster, so
   opening it again starts on *All namespaces*), **Go to
-  workload** (type part of a name; its details open under the toolbar), **Look back** (1 hour to 30 days, for restarts, OOMKilled and warning events; the workspace keeps 30 days
+  workload** (type part of a name; its page opens), **Look back** (1 hour to 30 days, for restarts, OOMKilled and warning events; the workspace keeps 30 days
   by default) and **Expand all / Collapse all**, with a *Showing:* line (and Reset) and a
   jump bar to each section with its count. **logs** opens under the row you clicked, one at a time (✕, Esc), JSON
-  lines as time · level · message, with a filter, errors-and-warnings only, wrap and copy. **OOMKilled** lists each kill with its pod, node and time, and whether the container hit its own memory
+  lines as time · level · message, with a filter, errors-and-warnings only, wrap and copy. **OOMKilled** lists each kill (Container Insights over the look-back; the Kubernetes API's record of each container's
+  last stop, so without either a tool or Container Insights the kills What's wrong now counts are still listed) with its pod, node and time, and whether the container hit its own memory
   limit or the node ran out (the kernel's message on the node, else memory just before), with the killed instance's
-  logs around the kill. With a monitoring tool picked in the Scope bar (New Relic's Kubernetes integration), **OOM
-  kills from** that tool lists the same for clusters without Container Insights, matched by the cluster's name: every
-  kill in the look-back is counted (in the section's header and in What's wrong now), the newest 200 are listed and
-  the newest 25 get memory readings. **Warning events** (BackOff, FailedMount, a node's OOMKilling…) come from
-  Container Insights over the look-back; without it, from the cluster itself (what Kubernetes still keeps, about an
-  hour), and from the monitoring tool over the look-back. A read that reaches a tool's own limit says so. The
-  sub-tabs' counts and the kind buttons' counts follow the namespace and the filter.
+  logs around the kill. With a monitoring tool picked in the Scope bar (New Relic's Kubernetes integration), its
+  kills join **the same list**, matched by the cluster's name, and *Seen by* says which source saw each one (a kill
+  both saw is one row with both): every kill in the look-back is counted (in the section's header and in What's wrong
+  now), the tool's newest 200 are listed and its newest 25 get memory readings. **Warning events** (BackOff,
+  FailedMount, a node's OOMKilling…) come from Container Insights over the look-back; without it, from the cluster
+  itself (what Kubernetes still keeps, about an hour); the monitoring tool's join the same list, with *Seen by*.
+  **Capacity** holds the node pools (reserved against what they hold, used now) with **Why pools are flagged** folded
+  under them: each pool over `aks.pool_requests_percent` says why in words ("pods reserve 93% of its CPU, over the 80%
+  rule") with the workloads reserving most of it, what each reserves and uses now, then one list of the workloads
+  using more memory than they reserve, each once with the pools it runs in (the first evicted or OOM-killed when a
+  node fills); then cluster-wide problems now, and **Top consumers**: the workloads using the most CPU or memory now,
+  against what they reserve and their share of the cluster. A read that reaches a tool's own limit says so. The views
+  (*Workloads ›* What's wrong now, All workloads, Memory & scaling, Capacity, Setup risks, Pods & events) and the kind
+  buttons count what the namespace and the filter leave; a view's count is red when something behind it is critical,
+  amber for warnings.
   **A workload's details** open in tabs (the one last picked opens next time): *Overview* (state, checks, HPA,
   containers), *Pods & events*, *Memory & history* (read when opened), *YAML & changes* and *Dependencies*. *YAML &
   changes* is read when opened and shows one thing at a time, picked from chips: the workload, **changes between
@@ -913,8 +1049,11 @@ Its tabs, in order (a red count means something is open there):
   **Dependencies of a workload** (namespace and Deployment, StatefulSet or DaemonSet, picked from the cluster's own, or for one namespace from Container Insights or the monitoring tool; also Investigate → pod): the
   Azure resources it uses, from the host names in its env and ConfigMaps (scanned on your machine, values never
   shown, Secrets never read) and from what its workload identity holds roles on, Cosmos DB data roles included.
-  Without the Kubernetes API it shows the identity part alone and says so. **Workload details**: click a workload on any line that names one (HPAs, Happening
-  now, Configuration risks, Pods not running; or pick it and press **Details**) and it opens under that line, read
+  Without the Kubernetes API it shows the identity part alone and says so. **A workload's page**: click a workload on any line that names one (What's wrong now, All workloads, Pods not
+  running…), pick it in **Go to workload**, or press **details ›** on a line of What's wrong now (it opens on *Pods &
+  events*). The page takes the lists' place, full width; the pinned toolbar then shows only where you are
+  (*Workloads › What's wrong now › namespace / Deployment name*), and **← back** returns to the same list at the same
+  place, the row marked **✓ followed** (as in Investigate). Pods and logs still open under their row. It's read
   then: rollout and images; the checks for it; its **HPA** with each metric now against its target and how many pods
   that metric alone asks for (so *held at its maximum by memory* is shown, not guessed), how long it has been at its
   maximum (from Kubernetes' own `ScalingLimited` condition, so no history tool is needed), its conditions and behaviour;
@@ -950,8 +1089,15 @@ Its tabs, in order (a red count means something is open there):
   availability tests, and the queries sent. On an app it says which component it used and how it found it.
 - **ServiceNow** and one tab per **monitoring tool:** the records and entities that name this resource.
 - **Details:** type-specific facts, e.g. Key Vault expiry (names only), SQL usage and replication, Redis patch
-  schedule, Service Bus dead letters, private endpoint state.
-- **Scaling:** autoscale and AKS node pools against their maximum. An Application Gateway v2 shows its own range
+  schedule, Service Bus dead letters, private endpoint state. Then the identities it signs in as (outward) and
+  **Who can act on it** (inward): every app and managed identity with a role on it, its resource group, subscription
+  or management group, widest first and those that only read last, each with its client ID and object ID. A search
+  box finds one by name, client ID or object ID, and a **Role** filter narrows to one role.
+  Assignments to deleted apps fold into their own line under it. One Azure read per resource (management group roles
+  included), Microsoft Graph for names. A resource group's and a subscription's own pages have the same card, which
+  also lists roles given on anything inside them (marked *inside*), always read fresh for an incident.
+- **Scaling:** autoscale settings, AKS node pools and App Service plans against their maximum. An Application
+  Gateway v2 shows its own range
   (`autoscaleConfiguration`; it uses no autoscale setting) or its fixed instance count, and the instances now and at
   most in the last hour, estimated from capacity units (Azure reports no instance count; one instance is about 10).
 - **Diagnostics:** Azure's "Diagnose and solve problems" checks over the last 24 hours, with the same details as
@@ -972,17 +1118,41 @@ Its tabs, in order (a red count means something is open there):
 
 ### Secrets
 
-Every Key Vault secret, key and certificate in scope, plus App Service certificates: **names and dates only;
-values are never read.**
+Every Key Vault secret, key and certificate in scope, plus App Service certificates and the **secrets and
+certificates of app registrations** whose apps hold a role in the scope's subscriptions (inherited from a management
+group too): **names and dates only; values are never read.** Microsoft Graph also sends a secret's first three
+characters (its *hint*): the console drops them as they arrive and never keeps or shows them. An app registration's
+row says which subscription it holds a role in (+N more) and opens its *Certificates & secrets* page in the portal; an
+app from another tenant has no registration here and isn't listed. **Key Vaults | App registrations** switches
+between the two lists (each says how many need action); counters, filter and export follow the list on screen.
+The list also has **the app registrations you own**, wherever they're used: one only used with a client secret (an
+APIM backend's, say) holds no Azure role, so it would be missed otherwise. They're marked *yours*; one with no role
+in scope says so. **Show** picks *with a role in scope* (the default), *you own* or *all in the tenant*, with how many
+apps each; the export holds exactly the rows the list shows (Show, the card, the search and the 90-days box). Apps
+with no Azure role get one note above the list, not one per row: no role doesn't mean unused (an API Management
+`validate-jwt` audience, a SQL server's Entra admin, App Service sign-in, code outside Azure). Secrets that expired more than 90 days ago stay hidden unless ticked, and an
+empty list says how many are hidden. **All in the tenant** reads every app registration from Microsoft Graph on demand (names and dates only,
+about 2 seconds per thousand, with progress; kept 10 minutes), still tagged *yours* and with the subscription where
+one holds a role: with all in the tenant, anywhere in the tenant, with its widest access (from the same kept list as
+the audit's *Whole tenant*). The table lists the 500 most urgent (filter by name or app ID to find one); the export
+has them all. **Its roles** on an app's row opens Access audit → Apps & identities → *Whole tenant*, filtered to it.
 
 - **Counters:** **Needs action** (the default view) · Expired (red) · Critical, within 7 days (orange) ·
   Warning, within 30 days (yellow) · Healthy · No expiry date. Click one to list only those.
-- **Table:** subscription, resource group, vault, type, name, expiry and days left, most urgent first. Click a
-  header to sort, a row to open the vault. Items expired over 90 days ago are hidden unless you ask.
+- **Table:** subscription, resource group, vault, type, name, expiry and when (*expired 12 days ago*, *in 30 days*),
+  most urgent first. Click a header to sort, a row to open the vault. Items expired over 90 days ago are hidden unless you ask.
 - **Export** as Markdown, CSV or PDF.
 - The scan starts in the background with the page and when the scope changes (about 2 minutes for 150 vaults),
   and is reused for 10 minutes; **Refresh** forces a new one. It runs only when you open Secrets. Above 200 vaults
   (`triage.secret_scan_max_vaults`) it waits for you. Unreadable vaults are listed with the reason.
+- **Each vault's list is kept on this machine** (names, expiry dates and content types; never values) in
+  `cache_dir`, readable only by you, so Secrets opens from it at once, after a restart too, and only vaults not seen
+  yet are read when the scope changes. Opening Secrets reads a vault again once its list is over
+  `secrets.refresh_hours` old (3, Settings → General), busiest vaults first, with the kept list on screen meanwhile;
+  **Read them again now** (or Refresh) reads every vault. Statuses and days are worked out from the kept dates each
+  time, so a kept list never shows an old countdown; a secret added since the last read shows after the next one.
+  Clear cached data removes the file. Without it, Secrets is slow because Azure Resource Manager lists a vault's
+  secrets 2 or 3 a page whatever page size is asked: a vault with 300 secrets is over 100 requests in a row.
 
 ### Network
 
@@ -1175,7 +1345,10 @@ user's), so one is never mistaken for the other. The tab's label shows how many 
   at that scope or above, reads **already yours** and sorts last, under one heading per subscription (management groups and the tenant
   root last; the first three open, ten headings at a time with **show more**). A filter searches roles, scopes and
   groups and opens every heading.
-- **Check someone's access** (its own tab): type a name, sign-in name, mail or object ID (2 characters or more) and pick the user.
+- **Check someone's access** (its own tab): type a name, sign-in name, mail, app ID or object ID (2 characters or more)
+  and pick a person, or an app or managed identity (listed under their own heading). For an app: its Azure roles
+  anywhere in the tenant (from the kept list, no scope needed, with its age), directly or through a group, each with
+  **Can**, the same level as the access audit, and its groups; apps have no PIM roles. For a person:
   The page is laid out like **My access**: counts first (roles now, roles they can activate, groups), one filter, then
   their roles now and the roles they can activate in the subscriptions in scope, grouped by subscription with the same
   Role, Scope, Type and Via group columns (**Order**: by subscription name, or most roles first; remembered in this
@@ -1257,7 +1430,8 @@ connection pickers and the Triage cards. If two tenants use the same instance, a
   The account sees only what ServiceNow's read rules allow it: when it can't read a table's records, the tab says so;
 - the tables to read (`incident`, `change_request`, `task_ci` (a change's affected CIs), `change_task`, `em_alert`,
   `em_event`; one the instance doesn't have, or you can't read, is reported and skipped), the **incident filter**
-  (default `active=true^state!=6`), the fields where Azure names are looked for, how many **days back and ahead**
+  (default `active=true`; Resolved, Closed and Canceled incidents are left out whatever it says unless **Also list
+  resolved incidents** is ticked, `include_resolved`), the fields where Azure names are looked for, how many **days back and ahead**
   changes are listed (30 and 14), **how many at most** (incidents 2,000, highest priority first; changes 5,000 each for
   open and closed; read a page at a time, and the tab says when a cap is reached or ServiceNow hid some), and a change's extra fields to look in (`justification`, `implementation_plan`,
   `backout_plan`, `test_plan`, `business_service`).
@@ -1372,6 +1546,7 @@ Plus the settings in the table that aren't roles (Defender plans, Container Insi
 | AKS Workloads, Nodes, pod logs, Running image | **AKS Cluster User Role** and a Kubernetes read role (**AKS RBAC Reader**, or a `view` binding), plus a network path to the API server (VPN for private clusters) | `Microsoft.ContainerService/managedClusters/listClusterUserCredential/action`; data `Microsoft.ContainerService/managedClusters/*/read` | Workloads and Nodes name the role, binding or network path that's missing; platform metrics and Container Insights still show |
 | Vulnerabilities: find tags (registry images) | **AcrPull** on the registries (or *Container Registry Repository Reader* where it uses repository permissions), and a network its firewall allows (often VPN) | `Microsoft.ContainerRegistry/registries/pull/read`, or data `…/repositories/content/read` | The image's digest still shows; the page says what refused |
 | Access audit (group members), Check someone's access | Your account can read groups' members and other users in **Microsoft Graph** (the default for members; some tenants restrict it) | none (directory setting) | The audit names the groups whose members couldn't be listed; the user search shows Graph's refusal |
+| Apps & identities, Who can act on it, Secrets → app registrations, apps in the graph, Check someone's access for an app | Your account can read service principals and app registrations in **Microsoft Graph** (the default for members) | none (directory setting) | Apps show by object ID; an app registration Graph doesn't show is counted under *Not readable* |
 | Vulnerabilities: findings, Recommendations from Defender | **Defender for Servers** and **Defender for Containers** turned on (paid plans, a setting, not a role); the free tier gives some recommendations | none (setting) | Only the platform checks show (AKS versions and node images, runtimes, TLS); Advisor's recommendations still show |
 | AKS dependencies of a workload | **Reader** on the cluster's subscription (managed identities and their federated credentials, role assignments, Cosmos DB role assignments); for its configuration, the AKS roles and network path above | `*/read` | Without the Kubernetes API the list comes from the workload identity's roles alone, and says so |
 | AKS workload details | As AKS Workloads (above); its CPU and memory history from **Container Insights** or a monitoring tool; the app's heap from the monitoring tool (New Relic's APM agents) | `*/read` | Each part says what it couldn't read |
@@ -1425,6 +1600,7 @@ All settings are optional; most are also editable in **Settings**. The annotated
 | `triage.capacity_near_max_percent` | `80` | Triage lists autoscale at this share of its maximum or more (at the maximum is red) |
 | `triage.resolved_hours` | `24` | resolved Service Health issues stay listed this long |
 | `triage.azure_status_feed` | `true` | the service status card reads the public Azure status feed (`azure.status.microsoft`, no token, nothing about you sent) |
+| `page.remember_views` | `false` | open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security pages, kept in this browser. Off: each opens on its first view, and a place is kept only while you stay on that resource (a jump such as Nodes → back to Workloads still works). Theme, layout, sorting and time windows are kept either way |
 | `updates.check` | `true` | an installed copy (pip, pipx, brew) asks PyPI every 6 hours whether a newer version is out: a dot on the account button, a menu line, and About gives the upgrade command for how it was installed. Never from a checkout; nothing about you sent |
 | `graph.auto` | `false` | draw dependencies on every click |
 | `graph.refresh_minutes` | `5` | a graph on screen (a resource's dependencies, a group's Graph) checks again by itself this often, redrawing only the graph; 0, 2, 5, 10, 15 or 30 (0 is off) |
@@ -1447,6 +1623,7 @@ All settings are optional; most are also editable in **Settings**. The annotated
 | `vulnerabilities.eol_warning_days` | `90` | an App Service runtime turns yellow this many days before its end of support |
 | `network.subnet_warning_percent` / `subnet_critical_percent` | `80` / `90` | subnet usage that turns yellow / red |
 | `audit.keep_days` | `7` | Access audit: days its last result per scope is kept on this machine; 0 keeps nothing |
+| `app_roles.refresh_hours` | `12` | every app's and managed identity's roles across the tenant (audit *Whole tenant*, Secrets, an app's check) are kept on this machine and read again in the background once this old (1–168) |
 | `alerts.history_hours` | `24` | how long the Alerts bar keeps the console's own alerts (1 to 168), in memory: a restart clears them |
 | `alert_check.days` | `7` | Is this alert right?: days of history read (1 to 30) |
 | `alert_check.always_on_percent` / `rare_percent` | `50` / `5` | true in at least this share: *not new*; true now and in at most this share: *unusual* |
@@ -1461,6 +1638,7 @@ All settings are optional; most are also editable in **Settings**. The annotated
 | `aks.restarts_warning` | `5` | restarts from this many on are a warning |
 | `aks.leftover_hours` / `rollout_hours` | `24` / `24` | a Failed pod older than this is left over; a rollout this recent shows |
 | `aks.node_image_warning_days` / `node_image_critical_days` | `60` / `180` | node image age that turns yellow / red (Nodes and Security) |
+| `aks.host_events_days` | `30` | days of Azure's own events about each node's VM on Nodes, and of a scale set's health on Instances (1 to 90; Azure keeps 90, and announces a failing host about 30 days ahead) |
 | `aks.restarts_look_back_hours` / `oom_look_back_hours` / `events_look_back_hours` | `1` / `24` / `1` | Workloads' Look back on *default* |
 | `aks.oom_near_limit_percent` / `oom_node_full_percent` | `90` / `95` | an OOM kill's probable cause without a kernel message: its own limit / the node |
 | `watchlist_file` | `~/.config/azure-health-console/watchlist.yaml` | where the Watchlist is saved |
@@ -1477,8 +1655,8 @@ All settings are optional; most are also editable in **Settings**. The annotated
 
 Nothing is hard-coded per resource type. Each resource gets:
 
-1. **Generic signals:** provisioning state, Resource Health, fired alerts, recent changes, Service Health for its
-   region, and scaling headroom.
+1. **Generic signals:** provisioning state, Resource Health, fired alerts, recent changes and scaling headroom.
+   Azure Service Health is not part of a resource's check: it sits in its own strip under the scope bar.
 2. **Your metric alert rules:** the metric, threshold and severity your team already set, checked against now.
 3. **Profiles** (`healthconsole/profiles/*.yaml`): curated metrics and thresholds for common types. Your team's own
    rule on the same metric wins.
@@ -1496,7 +1674,11 @@ type: microsoft.cache/redis
 metrics:
   - {name: serverLoad, aggregation: Maximum, operator: GreaterThan, warn: 80, crit: 90}
   - {name: cacheLatency, aggregation: Average}   # no thresholds: shown, not judged
+  - {name: usedmemorypercentage, aggregation: Maximum, warn: 85, crit: 95, when_present: true}   # skipped where absent
 ```
+
+A metric only some tiers have (a SQL database's DTU % exists on the DTU model, not vCore) takes `when_present: true`:
+where the resource has no such metric it's left out, instead of listed as "Metric isn't available".
 
 ---
 
@@ -1545,7 +1727,7 @@ and after a change, on the same scope, to compare.
 | "Azure couldn't be reached … (the connection failed 3 times)" | The console already retried; your network or VPN dropped. Try again |
 | "Azure didn't answer within …s" | One slow Azure API; only that check is affected. Try again later |
 | AKS Workloads: API server not reachable | Private cluster: connect to VPN. The rest of the cluster's health still works |
-| `ModuleNotFoundError: healthconsole` | From the source, use `python -m healthconsole` from the repo folder. On macOS with Python 3.14, an install under `~/Documents` can be flagged hidden and skipped |
+| `ModuleNotFoundError` (`healthconsole`, `ruamel`, …) from a source checkout | Use `python -m healthconsole` from the repo folder. On macOS, if `~/Documents` syncs to iCloud Drive and the repo is there, iCloud damages a `.venv` inside it (files copied as `name 2.py`, packages missing, Python 3.13+ skipping files it marks hidden): make the venv outside it, `python3 -m venv ~/.venvs/azure-health-console`, and install into that |
 | PDF shows `?` in names | Set `pdf_font` to a `.ttf` that covers the script |
 
 ---
@@ -1557,8 +1739,10 @@ and after a change, on the same scope, to compare.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[test]"
 .venv/bin/pytest -q                                  # every test uses fakes: no Azure, keychain or ServiceNow
+.venv/bin/python tools/mutation.py healthconsole/core/graph.py   # before a release: which breaks no test notices
 .venv/bin/python -m flake8 . --select=E              # the pipeline's lint (errors only), with the repo's .flake8
 .venv/bin/python -m healthconsole --log-calls serve  # see every request as it goes out
+demo/cluster/up.sh && .venv/bin/python -m demo.run   # an AKS-sized local cluster behind a fake Azure: demo/README.md
 ```
 
 ```
@@ -1590,7 +1774,7 @@ Rules worth knowing before changing anything:
 | Backend | Python 3.11+ and [Flask](https://flask.palletsprojects.com/) (the page template is Flask's Jinja). [requests](https://requests.readthedocs.io/) for every outbound call, behind the read-only guards; [azure-identity](https://pypi.org/project/azure-identity/) to use your `az login`; [ruamel.yaml](https://pypi.org/project/ruamel.yaml/) for the config file; [fpdf2](https://pypi.org/project/fpdf2/) for PDF exports; [keyring](https://pypi.org/project/keyring/) for secrets in the OS keychain; [truststore](https://pypi.org/project/truststore/) for the OS's certificate store (corporate proxies). |
 | Frontend | Plain JavaScript, no framework and no build step: `web/static/js/` (the page: one file per area, loaded in order by `SCRIPTS` in `web/__init__.py`) and `diagram.js` (the dependency diagrams). [Chart.js](https://www.chartjs.org/) 4.4.4, bundled under `web/static/vendor/`, draws the charts. Diagrams are SVG drawn on the server (`core/diagram.py`). |
 | Style | Hand-written CSS (`web/static/style.css`), no CSS framework; light and dark themes from CSS variables. |
-| Tests and lint | [pytest](https://pytest.org/), with fakes for Azure, Kubernetes, ServiceNow and the keychain; [flake8](https://flake8.pycqa.org/) for errors. |
+| Tests and lint | [pytest](https://pytest.org/), with fakes for Azure, Kubernetes, ServiceNow and the keychain; the page's own scripts run in V8 through [mini-racer](https://github.com/bpcreech/PyMiniRacer) behind a small fake browser (`tests/page.py`); `tools/mutation.py` checks that the tests notice a break; [flake8](https://flake8.pycqa.org/) for errors. |
 | Packaging and release | PyPI, pipx and Homebrew (the formula template is in `packaging/`), released by an Azure DevOps pipeline (see [Releasing](#releasing)). |
 
 The versions each needs are in [`pyproject.toml`](pyproject.toml).
@@ -1607,3 +1791,7 @@ Releases come from a private pipeline built on a shared release template:
    one commit, tagged `v<version>`, with a GitHub release holding the files and `SHA256SUMS.txt`; and the
    [Homebrew tap](https://github.com/RafaelSonego/homebrew-tools)'s formula is updated from `packaging/homebrew/`.
    The private commit is tagged last.
+
+## Author
+
+Built and maintained by **Rafael Sonego da Silva**: [rafaelsonego.com](https://rafaelsonego.com) · [LinkedIn](https://www.linkedin.com/in/rafaelsonego).

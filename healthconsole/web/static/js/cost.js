@@ -177,9 +177,12 @@ function showCostSub(sub) {
   $("cost-spend").classList.toggle("hidden", sub !== "spend");
   $("cost-waste").classList.toggle("hidden", sub !== "waste");
   const key = JSON.stringify(currentScope());
-  if (sub === "spend" && state.costLoaded !== costKey(currentScope())) loadCost();
+  if (sub === "spend" && (state.costLoaded !== costKey(currentScope()) || costDue())) loadCost();
   if (sub === "waste" && state.wasteLoaded !== key) loadWaste();
 }
+
+// Costs on screen since the page read them, past the store's refresh time (the server rereads the last days).
+const costDue = () => !!state.cost && pastDue(state.costAt, state.cost.fresh_hours, state.costAt);
 
 function costExports(on) {
   for (const fmt of ["md", "csv"]) $(`cost-export-${fmt}`).disabled = !on;
@@ -214,6 +217,7 @@ async function loadCost() {
     $("cost-progress").innerHTML = "";
     if (job.status === "cancelled") { $("cost-progress").innerHTML = '<p class="muted">Stopped. What was read is shown and kept; Refresh reads the rest.</p>'; return; }
     state.cost = job.result;
+    state.costAt = Date.now();
     renderCost();
     costExports(true);
     doneToast("cost", `Costs for ${scope.subscriptions.length} subscription(s) are read`);

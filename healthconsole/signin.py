@@ -46,15 +46,18 @@ def _run(argv, run):
 
 
 def accounts(az=None, run=subprocess.run):
-    """[{id, name, domain, account}]: every tenant the Azure CLI is signed in to, across accounts, from its own local
-    list (`az account list --all`; no network). The page adds them to the tenant picker."""
+    """[{id, name, domain, account, subscriptions}]: every tenant the Azure CLI is signed in to, across accounts, from
+    its own local list (`az account list --all`; no network). The page adds them to the tenant picker."""
     rows = json.loads(_run([_az(az), "account", "list", "--all", "--output", "json"], run) or "[]")
     found = {}
     for row in rows:
         tenant = row.get("tenantId") or ""
         if tenant and tenant not in found:
             found[tenant] = {"id": tenant, "name": row.get("tenantDisplayName") or row.get("tenantDefaultDomain") or tenant,
-                             "domain": row.get("tenantDefaultDomain") or "", "account": (row.get("user") or {}).get("name") or ""}
+                             "domain": row.get("tenantDefaultDomain") or "", "account": (row.get("user") or {}).get("name") or "",
+                             "subscriptions": 0}
+        if tenant and (row.get("id") or "").lower() != tenant.lower():  # a tenant-level sign-in's row has the tenant's ID
+            found[tenant]["subscriptions"] += 1
     return sorted(found.values(), key=lambda t: t["name"].lower())
 
 

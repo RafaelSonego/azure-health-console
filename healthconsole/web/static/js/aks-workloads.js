@@ -85,15 +85,9 @@ document.addEventListener("click", (event) => {
     copyText(lines.join("\n"), copy, "copied");
     return;
   }
-  const bar = event.target.closest(".open-panel");
-  if (bar && bar.panel && event.target.closest("[data-open-back]")) {
-    bar.panel.style.scrollMarginTop = `${toolbarHeight(bar) + 8}px`;
-    bar.panel.scrollIntoView({ block: "start" });
-    return;
-  }
-  const close = event.target.closest("[data-logs-close]") || (bar && event.target.closest("[data-open-close]"));
+  const close = event.target.closest("[data-logs-close]");
   if (close) {
-    const panel = bar ? bar.panel : close.closest("tr.logs-row"), back = panel && panel.previousElementSibling;
+    const panel = close.closest("tr.logs-row"), back = panel && panel.previousElementSibling;
     closeLogsRow(panel);
     if (back) { back.style.scrollMarginTop = `${toolbarHeight(back) + 8}px`; back.scrollIntoView({ block: "nearest" }); }
   }
@@ -126,24 +120,6 @@ function toggleLogsRow(button, title, fill, labels = ["logs", "hide logs"]) {
   button.textContent = labels[1];
   fill(panel.querySelector(".logs-panel-body"), panel.querySelector(".logs-panel-head strong"));
   panel.scrollIntoView({ block: "nearest" });
-  openPanelBar(panel);
-}
-
-// The tab's toolbar (which stays at the top) names the last panel opened in the tab, with a way back to it and Close,
-// so a long panel never leaves you wondering where you are.
-function openPanelBar(changed) {
-  const tools = (changed && changed.closest(".tab-body, #tab-body") || document).querySelector(".tab-tools");
-  if (!tools) return;
-  const open = [...tools.parentElement.querySelectorAll("tr.logs-row")].filter((p) => p.isConnected);
-  const last = open.sort((a, b) => (a.openedAt || 0) - (b.openedAt || 0)).pop();
-  let bar = tools.querySelector(".open-panel");
-  if (!last) { if (bar) bar.remove(); return; }
-  if (!bar) { bar = document.createElement("div"); bar.className = "open-panel"; tools.append(bar); }
-  bar.panel = last;
-  const head = last.querySelector(".logs-panel-head");
-  const from = (head.querySelector(".panel-from") || {}).textContent || "";
-  bar.innerHTML = `<span class="muted">Open:</span> ${esc(from)} <strong>${esc((head.querySelector("strong") || {}).textContent || "")}</strong>
-    · <button type="button" class="link" data-open-back>Back to it</button> · <button type="button" class="link" data-open-close>✕ Close</button>`;
 }
 
 const toolbarHeight = (el) => ((el && el.closest(".tab-body, #tab-body") || document).querySelector(".tab-tools") || { offsetHeight: 0 }).offsetHeight;
@@ -151,9 +127,7 @@ const toolbarHeight = (el) => ((el && el.closest(".tab-body, #tab-body") || docu
 function closeLogsRow(panel) {
   if (!panel) return;
   if (panel.logsButton) panel.logsButton.textContent = panel.logsLabels[0];
-  const tools = (panel.closest(".tab-body, #tab-body") || { querySelector: () => null }).querySelector(".tab-tools");
   panel.remove();
-  if (tools) openPanelBar(tools);
 }
 
 // A pod's logs from the API (`api/explore/logs`) into a logs row, titled with the pod and where they came from.
@@ -210,6 +184,61 @@ function workloadDetailRow(button, clusterId, target) {
   const label = button.textContent;
   toggleLogsRow(button, `${esc(target.kind)} ${esc(target.namespace)}/${esc(target.workload)}`,
     (box, head) => openWorkload(box, head, clusterId, target), [label, label]);
+}
+
+// ---------------------------------------------------------------- one workload's page (Workloads)
+// Two levels, like Investigate: the lists, then one workload's page in their place, full width, with its tabs. Every
+// way in leads here (its name on any list, Go to workload, details ›); the trail in the pinned toolbar says where you
+// are, and "back" returns to the same list at the same place, the row marked ✓ followed.
+const wlKey = (t) => `${t.namespace}|${t.kind}|${t.workload}`;
+function scrollerOf(el) {
+  for (let n = el && el.parentElement; n; n = n.parentElement) {
+    const y = getComputedStyle(n).overflowY;
+    if ((y === "auto" || y === "scroll") && n.scrollHeight > n.clientHeight) return n;
+  }
+  return document.scrollingElement || document.documentElement;
+}
+function openWorkloadPage(body, node, target, { view, from, row } = {}) {
+  const lists = body.querySelector(".aks-lists"), page = body.querySelector(".wl-page"), tools = body.querySelector(".tab-tools");
+  if (!lists || !page) return;
+  if (!body.wlPage) {  // from a list: remember which one and where, to come back to it
+    const scroller = scrollerOf(lists), sub = body.querySelector("[data-aks-sub].active");
+    body.wlBack = { scroller, top: scroller.scrollTop, row,
+      from: from || (sub ? (AKS_SUBS.find(([key]) => key === sub.dataset.aksSub) || [, "the list"])[1] : "the list") };
+  }
+  body.wlPage = target;
+  const origin = body.wlBack.from, back = origin === "Go to workload" ? "the lists" : origin;
+  lists.classList.add("hidden");
+  tools.classList.add("on-page");
+  const trail = tools.querySelector(".wl-trail");
+  trail.innerHTML = trailHtml([{ label: "Workloads", attr: "data-wl-back" }, { label: origin, attr: "data-wl-back" },
+    { label: `${target.namespace} / ${target.kind} ${target.workload}` }]);
+  trail.classList.remove("hidden");
+  page.innerHTML = `<p class="wl-page-back"><button type="button" class="link" data-wl-back>← back to ${esc(back)}</button></p>
+    <h3 class="wl-page-head"></h3><div class="wl-page-body"></div>`;
+  page.classList.remove("hidden");
+  openWorkload(page.querySelector(".wl-page-body"), page.querySelector(".wl-page-head"), node.id, target, view, !view);
+  body.wlBack.scroller.scrollTop = 0;
+}
+function closeWorkloadPage(body) {
+  const lists = body.querySelector(".aks-lists"), page = body.querySelector(".wl-page"), tools = body.querySelector(".tab-tools");
+  const target = body.wlPage, back = body.wlBack;
+  if (!target || !lists) return;
+  body.wlPage = body.wlBack = null;
+  page.classList.add("hidden");
+  page.innerHTML = "";
+  tools.classList.remove("on-page");
+  tools.querySelector(".wl-trail").classList.add("hidden");
+  lists.classList.remove("hidden");
+  const sameAs = (b, attr) => { const t = JSON.parse(b.dataset[attr]); return wlKey(t) === wlKey(target); };
+  const shown = [...lists.querySelectorAll(".aks-sub:not(.hidden) [data-workload], .aks-sub:not(.hidden) [data-evidence]")]
+    .filter((b) => sameAs(b, b.dataset.workload !== undefined ? "workload" : "evidence"));
+  const row = back.row && back.row.isConnected ? back.row : shown.length ? shown[0].closest("tr") : null;
+  for (const b of shown.filter((b) => b.dataset.workload !== undefined)) {
+    if (!b.previousElementSibling || !b.previousElementSibling.classList.contains("seen-mark")) b.insertAdjacentHTML("beforebegin", `${FOLLOWED_HTML} `);
+  }
+  markCameFrom(lists, row);
+  back.scroller.scrollTop = back.top;
 }
 
 // A workload's reads, kept per panel for the workload it shows: the details once for every tab, history and YAML the
@@ -630,7 +659,7 @@ function wireNamespacePick(body, node, known, choice) {
 // "Go to workload": the cluster's workloads matching what's typed (a name match first, then the picked namespace's), and
 // the one picked opens its details under the toolbar; the Dependencies picker is set to it too.
 function wireGoTo(body, node, list, tool) {
-  const input = $("aks-go"), menu = $("aks-go-list"), out = $("aks-go-out");
+  const input = $("aks-go"), menu = $("aks-go-list");
   if (!input) return;
   let found = [], at = 0;
   const known = new Set(list.map((w) => `${w.namespace}/${w.kind}/${w.name}`));
@@ -668,14 +697,11 @@ function wireGoTo(body, node, list, tool) {
   };
   const go = (w) => {
     hide();
-    input.value = `${w.namespace}/${w.name}`;
-    out.innerHTML = `<div class="logs-panel"><div class="logs-panel-head"><strong></strong><span class="spacer"></span>
-      <button type="button" class="link" data-go-close title="Close">✕ Close</button></div><div class="logs-panel-body"></div></div>`;
-    openWorkload(out.querySelector(".logs-panel-body"), out.querySelector(".logs-panel-head strong"), node.id,
-      { namespace: w.namespace, kind: w.kind, workload: w.name });
+    input.value = "";
+    openWorkloadPage(body, node, { namespace: w.namespace, kind: w.kind, workload: w.name }, { from: "Go to workload" });
   };
   input.addEventListener("input", show);
-  input.addEventListener("focus", () => { if (input.value.trim() && !out.innerHTML) show(); });
+  input.addEventListener("focus", () => { if (input.value.trim()) show(); });
   input.addEventListener("blur", hide);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") { hide(); return; }
@@ -688,7 +714,6 @@ function wireGoTo(body, node, list, tool) {
   });
   menu.addEventListener("mousedown", (event) => event.preventDefault());  // keeps the input focused until the click lands
   menu.addEventListener("click", (event) => { const b = event.target.closest("[data-go]"); if (b) go(found[Number(b.dataset.go)]); });
-  out.addEventListener("click", (event) => { if (event.target.closest("[data-go-close]")) { out.innerHTML = ""; input.value = ""; } });
 }
 
 // One workload's Details and Dependencies in one panel (Go to workload, or a workload's name on any line):
@@ -712,7 +737,7 @@ async function exportFrom(button, path, params, fallback) {
     button.textContent = label;
   }
 }
-function openWorkload(box, head, clusterId, target, view =stored.choice("ahc.wlView", WORKLOAD_VIEWS.map(([key]) => key), "detail")) {
+function openWorkload(box, head, clusterId, target, view = stored.choice("ahc.wlView", WORKLOAD_VIEWS.map(([key]) => key), "detail"), remember = true) {
   const cache = workloadCache(box, target);
   const exportTitle = "Reads it again now (Kubernetes, Container Insights or the monitoring tool) and saves every tab's numbers, with the queries sent";
   box.innerHTML = `<div class="wl-bar"><nav class="seg wl-views" role="tablist" aria-label="What to show">${WORKLOAD_VIEWS.map(([key, label]) =>
@@ -727,7 +752,7 @@ function openWorkload(box, head, clusterId, target, view =stored.choice("ahc.wlV
     if (exp) exportFrom(exp, "api/workload/export", { cluster: clusterId, namespace: target.namespace, kind: target.kind, workload: target.workload,
       format: exp.dataset.wlExport, ...(tool ? toolParams(tool) : {}) }, `workload.${exp.dataset.wlExport}`);
   });
-  stored.set("ahc.wlView", view === "detail" ? null : view);
+  if (remember) stored.set("ahc.wlView", view === "detail" ? null : view);
   const inner = box.querySelector(".wl-view");
   head.innerHTML = `${esc(target.kind)} ${esc(target.namespace)}/${esc(target.workload)}`;
   const params = { namespace: target.namespace, kind: target.kind, workload: target.workload };
@@ -912,6 +937,13 @@ function problemWorkloadHtml(g) {
   return g.workload.startsWith("Pod/") ? `${esc(g.workload)} <span class="muted">owner not known</span>` : workloadButton(g.namespace, g.workload);
 }
 
+// The workload page a line can open (Deployment, StatefulSet, DaemonSet), or null.
+function pageOf(g) {
+  const at = (g.workload || "").indexOf("/");
+  const owner = at > 0 && g.namespace ? podWorkload(g.workload.slice(0, at), g.workload.slice(at + 1)) : null;
+  return owner ? { namespace: g.namespace, kind: owner.kind, workload: owner.name } : null;
+}
+
 function problemsTable(groups) {
   return table(["Severity", "Namespace", "Workload", "Ready", "What's wrong", "Seen by", "Rolled out", "Pods"], groups.map((g) => [
     markup(pill(SEVERITY_STATUS[g.severity])),
@@ -919,8 +951,8 @@ function problemsTable(groups) {
     markup(problemWorkloadHtml(g)),
     markup(g.desired != null ? `<span data-v="${g.desired ? g.ready / g.desired : 1}">${fmt(g.ready || 0)}/${fmt(g.desired)}</span>` : '<span class="muted">–</span>'),
     markup(g.signals.map((s) => `<div class="signal sig-${s.severity === "HIGH" ? "critical" : "warning"}" title="${esc(`Seen by ${s.sources.join(", ")}${s.action ? `\n${s.action}` : ""}`)}">${
-      esc(s.text)}${s.detail ? ` <span class="muted">· ${esc(s.detail)}</span>` : ""}${EVIDENCE_TYPES.has(s.type) && g.workload
-        ? ` <button type="button" class="link sig-more" data-evidence="${esc(g.workload.slice(g.workload.indexOf("/") + 1))}" title="Its pods and events, under Pods & events">details ›</button>` : ""}${ruleHtml(s.rule)}</div>`).join("")),
+      esc(s.text)}${s.detail ? ` <span class="muted">· ${esc(s.detail)}</span>` : ""}${EVIDENCE_TYPES.has(s.type) && pageOf(g)
+        ? ` <button type="button" class="link sig-more" data-evidence="${esc(JSON.stringify(pageOf(g)))}" title="Its page, on Pods & events">details ›</button>` : ""}${ruleHtml(s.rule)}</div>`).join("")),
     markup(sourceBadges(g.sources)),
     markup(rolloutHtml(g.changed)),
     markup(g.pods.length ? `<details class="pod-list"><summary>${fmt(g.pods.length)} pod${g.pods.length === 1 ? "" : "s"}</summary>${
@@ -938,7 +970,8 @@ function verdictHtml(v, timings, count) {
   const more = [
     v.cluster.length ? `cluster: ${esc(v.cluster.join("; "))}` : "",
     v.leftover ? `${fmt(v.leftover)} Failed pod${v.leftover === 1 ? "" : "s"} over a day old, kept apart under <em>Pods &amp; events</em>` : "",
-    v.rolled_out.length ? `rolled out in the last 24 h: ${esc(v.rolled_out.join(", "))}` : "",
+    v.rolled_out.length ? `rolled out in the last 24 h: ${esc(v.rolled_out.slice(0, 3).join(", "))}${v.rolled_out.length > 3
+      ? ` <span class="more" title="${esc(v.rolled_out.join("\n"))}">and ${fmt(v.rolled_out.length - 3)} more</span>` : ""}` : "",
     v.rolling.length ? `rolling out now: ${esc(v.rolling.join(", "))}` : ""].filter(Boolean);
   const took = Object.entries(timings || {}).map(([name, s]) => `${esc(name)} ${s} s`).join(" · ");
   const missing = v.missing.map((m) => `<li><strong>${esc(m.source)}</strong> not read${m.reason ? `: ${esc(m.reason)}` : ""}</li>`).join("");
@@ -1019,59 +1052,77 @@ function renderProblems(body, problems, timings) {
   const count = problems.groups.filter((g) => g.namespace || g.workload).length;
   box.querySelector(".aks-verdict").innerHTML = verdictHtml(problems.verdict, timings, count);
   box.querySelector(".aks-problem-list").innerHTML = problems.groups.length
-    ? aksPart("problems", "One row per workload", problems.groups.length, true, problemsTable(problems.groups), "What's wrong now") : "";
+    ? aksPart("problems", "One row per workload", problems.groups.length, worstTone(problems.groups) === "critical" ? "critical" : true,
+      problemsTable(problems.groups), "What's wrong now") : "";
 }
 
 // The monitoring tool's OOM kills for this cluster, less the ones Container Insights already listed (same container,
 // killed within 3 minutes). `extra` is every kill the tool counted that isn't one of those, listed or not.
-async function loadOomMonitor(node, kind, ciRows) {
+async function loadOomMonitor(node, kind, ciRows, keep = () => true) {
   const params = { id: node.id, ...(state.aksCiHours ? { ci_hours: state.aksCiHours } : {}), ...toolParams(kind) };
   const data = await api("api/explore/oom-kills-monitor", { params }).catch((error) => ({ available: false, reason: error.message }));
-  const box = $("oom-monitor");
+  const box = $("oom-monitor"), list = $("oom-list");
   if (!box) return;
   if (!data.available) { box.innerHTML = noticeHtml([data.reason, data.fix].filter(Boolean).join(" ")); return null; }
+  const label = data.label || toolLabel(kind);
   const same = (a, b) => a.pod && a.pod === b.pod && a.container === b.container
     && Math.abs(new Date(a.killed_at) - new Date(b.killed_at)) < 180000;
-  const rows = data.rows.filter((r) => !ciRows.some((c) => same(r, c)));
-  const shared = data.rows.length - rows.length;
-  const total = data.total ?? data.rows.length;
+  const fresh = data.rows.filter((r) => !ciRows.some((c) => same(r, c))), rows = fresh.filter(keep);
+  const shared = data.rows.length - fresh.length, hidden = fresh.filter((r) => !keep(r));
+  const total = data.total ?? data.rows.length, listed = shared + rows.length;
   const unlisted = total - data.rows.length;
-  const sent = `<details class="mon-query"><summary>Queries sent</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
+  // One list: Container Insights' kills (marked when the tool saw them too) and the tool's own, newest first.
+  const merged = [...ciRows.map((c) => ({ ...c, sources: [...(c.sources || ["Container Insights"]), ...(data.rows.some((r) => same(r, c)) ? [label] : [])] })),
+    ...rows.map((r) => ({ ...r, sources: [label] }))].sort((a, b) => new Date(b.killed_at) - new Date(a.killed_at));
+  if (list) list.innerHTML = merged.length ? oomTable(merged, podLogsButton, "ci-oom", podButton, nodeLinkHtml) : noneHtml(hidden);
+  const sent = `<details class="mon-query"><summary>Queries sent to ${esc(label)}</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
   box.innerHTML = `${(data.notes || []).map((n) => noticeHtml(n)).join("")}
-    ${total ? `<p><strong>${fmt(total)} OOM kill${total === 1 ? "" : "s"}</strong> <span class="muted">in ${esc(ciSpan(data.hours))}${unlisted > 0
-      ? ` · the newest ${fmt(data.rows.length)} are listed; every one is counted in What's wrong now` : ""}${(data.detailed ?? total) < data.rows.length
-      ? ` · memory read for the newest ${fmt(data.detailed)} (the kernel's message says the cause for the rest)` : ""}</span></p>` : ""}
-    ${rows.length ? oomTable(rows, podLogsButton, "monitor-oom", podButton) : data.found ? '<p class="muted">None.</p>' : ""}
-    ${shared ? `<p class="muted">${shared} more ${shared === 1 ? "is" : "are"} listed above, from Container Insights.</p>` : ""}${sent}`;
-  return { rows, extra: total - shared, byWorkload: data.by_workload || null, label: data.label || toolLabel(kind) };
+    <p class="muted">${esc(label)}: ${listed ? `${fmt(listed)} OOM kill${listed === 1 ? "" : "s"} in ${esc(ciSpan(data.hours))}, in the list above${unlisted > 0
+      ? ` (its newest ${fmt(data.rows.length)} of ${fmt(total)}; every one is counted in What's wrong now)` : ""}${(data.detailed ?? total) < data.rows.length
+      ? ` · memory read for the newest ${fmt(data.detailed)} (the kernel's message says the cause for the rest)` : ""}` : noneText(data, hidden)}${hiddenText(hidden)}.</p>${sent}`;
+  return { rows, extra: rows.length, hiddenNamespaces: namespacesOf(hidden), byWorkload: data.by_workload || null, label };
 }
 
 // The monitoring tool's warning events (any tool with the `warning events` capability), less those already listed.
-async function loadEventsMonitor(node, kind, shownRows) {
+async function loadEventsMonitor(node, kind, shownRows, keep = () => true, base = "Container Insights", key = "ev-events") {
   const params = { id: node.id, ...(state.aksCiHours ? { ci_hours: state.aksCiHours } : {}), ...toolParams(kind) };
   const data = await api("api/explore/warning-events-monitor", { params }).catch((error) => ({ available: false, reason: error.message }));
-  const box = $("events-monitor");
+  const box = $("events-monitor"), list = $("events-list");
   if (!box) return null;
   if (!data.available) { box.innerHTML = noticeHtml([data.reason, data.fix].filter(Boolean).join(" ")); return null; }
-  const shown = new Set(shownRows.map(eventKey));
-  const rows = data.rows.filter((r) => !shown.has(eventKey(r)));
-  const shared = data.rows.length - rows.length;
-  const total = data.total ?? data.rows.length;
-  const sent = `<details class="mon-query"><summary>Queries sent</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
+  const label = data.label || toolLabel(kind);
+  const shown = new Set(shownRows.map(eventKey)), toolKeys = new Set(data.rows.map(eventKey));
+  const fresh = data.rows.filter((r) => !shown.has(eventKey(r))), rows = fresh.filter(keep);
+  const shared = data.rows.length - fresh.length, hidden = fresh.filter((r) => !keep(r));
+  const total = data.total ?? data.rows.length, listed = shared + rows.length;
+  // One list: what was shown (marked when the tool saw it too) and the tool's own, most often first.
+  const merged = [...shownRows.map((r) => ({ ...r, sources: [base, ...(toolKeys.has(eventKey(r)) ? [label] : [])] })),
+    ...rows.map((r) => ({ ...r, sources: [label] }))].sort((a, b) => (b.Count || 0) - (a.Count || 0));
+  if (list) list.innerHTML = merged.length ? warningEventsTable(merged, key) : noneHtml(hidden);
+  const sent = `<details class="mon-query"><summary>Queries sent to ${esc(label)}</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
   box.innerHTML = `${(data.notes || []).map((n) => noticeHtml(n)).join("")}
-    ${total > data.rows.length ? `<p class="muted">The ${fmt(data.rows.length)} seen most often of ${fmt(total)}, in ${esc(ciSpan(data.hours))}.</p>` : ""}
-    ${rows.length ? warningEventsTable(rows, "monitor-events") : data.found ? '<p class="muted">None.</p>' : ""}
-    ${shared ? `<p class="muted">${shared} more ${shared === 1 ? "is" : "are"} listed above.</p>` : ""}${sent}`;
-  return { rows, extra: total - shared, hours: data.hours, label: data.label || toolLabel(kind) };
+    <p class="muted">${esc(label)}: ${listed ? `${fmt(listed)} reason and object pair${listed === 1 ? "" : "s"} in ${esc(ciSpan(data.hours))}, in the list above${total > data.rows.length
+      ? ` (of the ${fmt(data.rows.length)} seen most often of ${fmt(total)})` : ""}` : noneText(data, hidden)}${hiddenText(hidden)}.</p>${sent}`;
+  return { rows, extra: rows.length, hiddenNamespaces: namespacesOf(hidden), hours: data.hours, label };
 }
+
+// A tool's rows in the system namespaces the page hides: counted apart, so a count always matches its list.
+const namespacesOf = (rows) => [...new Set(rows.map((r) => r.namespace ?? r.Namespace).filter(Boolean))];
+const noneHtml = (hidden) => `<p class="muted">None${hidden.length ? " outside the system namespaces" : ""}.</p>`;
+const noneText = (data, hidden) => (hidden.length ? "none outside the system namespaces" : data.found ? "none" : "no data for this cluster");
+const hiddenText = (hidden) => (hidden.length ? ` · ${fmt(hidden.length)} more in system namespaces (${esc(namespacesOf(hidden).join(", "))}),
+  hidden: Namespace › <em>All namespaces, including system</em> shows ${hidden.length === 1 ? "it" : "them"}` : "");
 
 // One warning event per reason and object, whichever source: Container Insights, the Kubernetes API or a tool.
 const eventKey = (r) => [r.Reason, r.Namespace, r.Object, r.ObjectKind || "Pod"].join("|");
+// Rows marked with the source that read them, for the lists that merge sources ("Seen by").
+const withSources = (rows, source) => rows.map((r) => ({ ...r, sources: r.sources || [source] }));
 function warningEventsTable(rows, key) {
-  return table(["Reason", "Namespace", "Object", "Count", "Last seen", "Message"], rows.map((r) => [
+  const by = rows.some((r) => r.sources);
+  return table(["Reason", "Namespace", "Object", "Count", "Last seen", "Message", ...(by ? ["Seen by"] : [])], rows.map((r) => [
     r.Reason, r.Namespace, markup((r.ObjectKind || "Pod") === "Pod" ? podButton(r.Namespace, r.Object)
-      : `${esc(r.Object)} <span class="muted">${esc(r.ObjectKind)}</span>`),
-    markup(fmt(r.Count)), markup(r.Last ? invTime(r.Last) : "–"), (r.Message || "").slice(0, 160)]), key);
+      : `${r.ObjectKind === "Node" ? nodeLinkHtml(r.Object) : esc(r.Object)} <span class="muted">${esc(r.ObjectKind)}</span>`),
+    markup(fmt(r.Count)), markup(r.Last ? invTime(r.Last) : "–"), (r.Message || "").slice(0, 160), ...(by ? [markup(sourceBadges(r.sources || []))] : [])]), key);
 }
 
 // A section's count once a later read adds to it: the number, its warning pill, and open unless the user closed it.
@@ -1100,11 +1151,13 @@ function oomMemoryHtml(r) {
   const limit = r.no_limit ? "no limit" : r.limit_mib != null ? `of ${fmt(r.limit_mib)} MiB` : "";
   return `${used} ${esc(limit)}${r.node_pct != null ? `<div class="muted">node ${r.node_pct}%</div>` : ""}`;
 }
-function oomTable(rows, logs = podLogsButton, key = "ci-oom", name = (ns, pod) => esc(pod)) {
-  return table(["Killed", "Namespace", "Pod", "Container", "Node", "Cause", "Memory", ""], rows.map((r) => [
+function oomTable(rows, logs = podLogsButton, key = "ci-oom", name = (ns, pod) => esc(pod), nodeName = esc) {
+  const by = rows.some((r) => r.sources);
+  return table(["Killed", "Namespace", "Pod", "Container", "Node", "Cause", "Memory", ...(by ? ["Seen by"] : []), ""], rows.map((r) => [
     markup(invTime(r.killed_at)), r.namespace, markup(r.pod ? `${name(r.namespace, r.pod)}${r.owner ? `<div class="muted">${esc(r.owner)}</div>` : ""}`
       : '<span class="muted" title="Usually a child process, not the container\'s main one, so the container kept running">No container restarted on this node within 3 minutes</span>'),
-    r.container, r.node, markup(oomCauseHtml(r)), markup(oomMemoryHtml(r)), markup(r.pod ? logs(r.namespace, r.pod, r.container, r.killed_at) : "")]), key);
+    r.container, markup(nodeName(r.node || "")), markup(oomCauseHtml(r)), markup(oomMemoryHtml(r)),
+    ...(by ? [markup(sourceBadges(r.sources || []))] : []), markup(r.pod ? logs(r.namespace, r.pod, r.container, r.killed_at) : "")]), key);
 }
 
 // The lists a Kubernetes read couldn't get, and what that leaves out, so a gap never reads as "healthy".

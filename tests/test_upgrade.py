@@ -60,6 +60,7 @@ def key(tmp_path, monkeypatch):
     monkeypatch.setattr(upgrade, "__version__", "1.0.0")
     monkeypatch.setattr(upgrade.os, "name", "posix")
     monkeypatch.setattr(upgrade.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(upgrade, "pipx_suffix", lambda: "")  # whatever copy runs the tests
     return use
 
 
@@ -86,6 +87,18 @@ def test_a_newer_signed_release_installs_with_pipx_from_the_checked_constraints(
     assert install[:3] == ["/bin/pipx", "install", "--force"] and "azure-health-console==1.3.0" in install
     assert install[-1] == "--pip-args=--require-hashes -c constraints.txt" and "constraints.txt" in folder
     assert "Installed 1.3.0" in said[-1]
+
+
+def test_a_copy_installed_with_a_pipx_suffix_upgrades_under_the_same_name(key, monkeypatch):
+    """Without --suffix, `azure-health-console-rc upgrade` installed a second `azure-health-console`, ahead of
+    Homebrew's on PATH."""
+    files, pem = signed("1.3.0")
+    key(pem)
+    monkeypatch.setattr(upgrade, "pipx_suffix", lambda: "-rc")
+    runner = Runner()
+    assert upgrade.run(method="pipx", session=GitHub(files), runner=runner, out=lambda _: None) == 0
+    install = runner.calls[1][0]
+    assert install[:4] == ["/bin/pipx", "install", "--force", "--suffix=-rc"] and "azure-health-console==1.3.0" in install
 
 
 @pytest.mark.parametrize("tamper", ["SHA256SUMS.txt", "constraints.txt", "SHA256SUMS.txt.sig"])
@@ -177,3 +190,22 @@ def test_the_cli_upgrade_needs_no_settings_and_fails_loudly(tmp_path, monkeypatc
     with pytest.raises(SystemExit) as done:
         cli.main(["upgrade", "--to", "1.2.0", "--dry-run"])
     assert done.value.code == 0
+
+
+def test_a_chosen_version_on_a_brew_install_says_how_instead_of_running_brew():
+    """brew upgrade can't install a chosen version (a tap holds only its newest): it used to run anyway and say
+    'already installed'."""
+    said, runner, session = [], Runner(), GitHub({})
+    assert upgrade.run("1.7.0rc1", method="brew", session=session, runner=runner, out=said.append) == 1
+    assert runner.calls == [] and session.urls == []
+    assert 'pipx install --suffix=-rc "azure-health-console==1.7.0rc1"' in said[0]
+
+
+@pytest.mark.parametrize("pipx, first", [(None, "brew install pipx"), ("/opt/homebrew/bin/pipx", "pipx install")])
+def test_the_brew_refusal_installs_pipx_first_only_when_it_is_missing(monkeypatch, pipx, first):
+    """A Homebrew install never brings pipx: the suggested pipx command alone would fail with 'command not found'."""
+    monkeypatch.setattr(upgrade.shutil, "which", lambda name: pipx if name == "pipx" else None)
+    said = []
+    upgrade.run("1.7.0rc1", method="brew", session=GitHub({}), runner=Runner(), out=said.append)
+    commands = [line.strip() for line in said[0].splitlines() if line.startswith("    ")]
+    assert commands[0].startswith(first)

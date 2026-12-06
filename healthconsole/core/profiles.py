@@ -12,7 +12,7 @@ AGGREGATIONS = {"Average", "Maximum", "Minimum", "Total", "Count"}
 
 _PROFILE_KEYS = {"type", "states", "metrics"}
 _STATE_KEYS = {"path", "healthy", "warning", "critical"}
-_METRIC_KEYS = {"name", "aggregation", "operator", "warn", "crit"}
+_METRIC_KEYS = {"name", "aggregation", "operator", "warn", "crit", "when_present"}
 
 
 class ProfileError(ValueError):
@@ -26,6 +26,7 @@ class MetricSpec:
     operator: str = "GreaterThan"
     warn: float | None = None
     crit: float | None = None
+    when_present: bool = False  # skipped without a note where the resource has no such metric (a tier's own)
 
 
 @dataclass
@@ -80,13 +81,15 @@ def parse(data, source="profile"):
             value = metric.get(limit)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
                 raise ProfileError(f"{where}: `{limit}` must be a finite number, not {value!r}.")
+        if not isinstance(metric.get("when_present", False), bool):
+            raise ProfileError(f"{where}: `when_present` must be true or false.")
         warn, crit = metric.get("warn"), metric.get("crit")
         if warn is not None and crit is not None and (crit < warn if operator.startswith("Greater") else crit > warn):
             raise ProfileError(f"{where}: with {operator}, `crit` ({crit}) must be past `warn` ({warn}), "
                                f"or critical would never be reached first.")
         profile.metrics.append(MetricSpec(
             name=metric["name"], aggregation=metric["aggregation"], operator=operator,
-            warn=metric.get("warn"), crit=metric.get("crit"),
+            warn=metric.get("warn"), crit=metric.get("crit"), when_present=metric.get("when_present", False),
         ))
     return profile
 

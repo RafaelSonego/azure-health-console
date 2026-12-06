@@ -58,7 +58,9 @@ def test_configuration_reads_only_the_keys_used_and_never_a_secret():
 def test_the_guard_allows_a_configmap_but_never_a_secret():
     kube.check_kube_read("GET", "/api/v1/namespaces/shop/configmaps/app")
     kube.check_kube_read("GET", "/apis/apps/v1/namespaces/shop/deployments/api")
-    for path in ("/api/v1/namespaces/shop/secrets/db", "/api/v1/namespaces/shop/secrets", "/api/v1/namespaces/shop/configmaps"):
+    for path in ("/api/v1/namespaces/shop/secrets/db", "/api/v1/namespaces/shop/secrets", "/api/v1/namespaces/shop/configmaps",
+                 "/api/v1/namespaces/shop/configmaps/a%2F..%2F..%2Fsecrets%2Fdb",  # the API server would decode it
+                 "/api/v1/namespaces/../pods", "/api/v1/namespaces/shop%2Fsecrets/pods"):
         with pytest.raises(WriteBlocked):
             kube.check_kube_read("GET", path)
 
@@ -164,9 +166,11 @@ def test_without_the_api_container_insights_names_them_and_a_replicaset_is_its_d
         {"ControllerKind": "ReplicaSet", "ControllerName": "web-7d9f8c6b4"}, {"ControllerKind": "ReplicaSet", "ControllerName": "web-5c4b9d7f2"},
         {"ControllerKind": "DaemonSet", "ControllerName": "agent"}, {"ControllerKind": "Job", "ControllerName": "nightly-1"}])
     out = aks.namespace_workloads(FakeClient(), AKS + "-ci", "shop")
-    assert out["source"] == "Container Insights" and "Namespace == 'shop'" in sent[0]
+    assert out["source"] == "Container Insights" and 'Namespace == "shop"' in sent[0]
     assert out["workloads"] == [{"kind": "Deployment", "name": "web"}, {"kind": "DaemonSet", "name": "agent"}]
     assert "isn't reachable" in out["notes"][0]
+    aks.namespace_workloads(FakeClient(), AKS + "-ci2", "x' or 1==1 //")
+    assert 'Namespace == "x\' or 1==1 //"' in sent[1]  # a quote stays inside the string
 
 
 def test_new_relic_names_a_namespaces_workloads_from_its_container_samples():

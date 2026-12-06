@@ -152,7 +152,18 @@ def test_an_aks_clusters_node_pools_are_part_of_it():
     client = FakeClient(rows, query_handlers=[("virtualmachinescalesets", lambda kql: [rows[1]]),
                                               ("roleassignments", lambda kql: []), ("resourceGroup =~", lambda kql: list(rows))])
     graph = discover_group(client, SUB, "k8s-rg", DiscoveryOptions())
-    assert [(e.label, e.kind) for e in graph.edges if e.target == pool.lower()] == [("node pool", "part")]
+    assert [(e.label, e.kind) for e in graph.edges if e.target == pool.lower()] == [("node pool", "")]  # drawn, not folded
+
+
+def test_a_scale_set_shows_the_aks_cluster_it_is_a_node_pool_of():
+    """A node pool lives in the cluster's node resource group, which nothing in its own properties names."""
+    pool = rid("mc-k8s-rg", "Microsoft.Compute/virtualMachineScaleSets", "aks-pool-vmss")
+    cluster = row(AKS, "Microsoft.ContainerService/managedClusters", {"nodeResourceGroup": "MC-k8s-rg"})
+    client = FakeClient([row(pool, "Microsoft.Compute/virtualMachineScaleSets"), cluster],
+                        query_handlers=[("nodeResourceGroup) =~", lambda kql: [cluster] if '"mc-k8s-rg"' in kql else [])])
+    graph = discover(client, pool, DiscoveryOptions(depth=1, inbound=False))
+    assert [(e.source, e.target, e.label) for e in graph.edges if AKS.lower() in (e.source, e.target)] \
+        == [(AKS.lower(), pool.lower(), "node pool")]  # drawn from the cluster, as from the cluster's own graph
 
 
 def test_roles_on_a_whole_group_go_on_the_holder(monkeypatch):
@@ -182,3 +193,21 @@ def test_nested_resource_is_part_of_its_parent_without_managed_by():
     db = {"id": f"{server}/databases/app", "type": "microsoft.sql/servers/databases", "managedBy": "", "properties": {}}
     assert discovery._referenced_ids(db) == {server.lower()}
     assert discovery._referenced_ids({"id": server, "properties": {}}) == set()  # top level: no parent
+
+
+def test_a_cluster_and_its_node_pool_are_linked_once():
+    pool = rid("mc-k8s-rg", "Microsoft.Compute/virtualMachineScaleSets", "aks-pool-vmss")
+    cluster = row(AKS, "Microsoft.ContainerService/managedClusters", {"nodeResourceGroup": "mc-k8s-rg"})
+    pool_row = row(pool, "Microsoft.Compute/virtualMachineScaleSets")
+    client = FakeClient([cluster, pool_row], query_handlers=[
+        ("nodeResourceGroup) =~", lambda kql: [cluster]), ("resourceGroup =~", lambda kql: [pool_row])])
+    graph = discover(client, AKS, DiscoveryOptions(depth=2, inbound=False))
+    assert [(e.source, e.target) for e in graph.edges if pool.lower() in (e.source, e.target)] == [(AKS.lower(), pool.lower())]
+
+
+def test_a_resources_group_keeps_its_name_as_azure_spells_it():
+    """Resource Graph lowers resourceGroup; the header shows MC_… as the breadcrumb does, from the ID."""
+    pool = rid("MC_k8s-rg_k8s_canadacentral", "Microsoft.Compute/virtualMachineScaleSets", "aks-pool-vmss")
+    listed = dict(row(pool, "Microsoft.Compute/virtualMachineScaleSets"), resourceGroup="mc_k8s-rg_k8s_canadacentral")
+    graph = discover(FakeClient([listed]), pool, DiscoveryOptions(depth=0))
+    assert graph.nodes[pool.lower()].resource_group == "MC_k8s-rg_k8s_canadacentral"

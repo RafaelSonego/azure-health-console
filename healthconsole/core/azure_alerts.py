@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import alert_check
 from .alert_detail import DURATION
-from .arm import ArmError, kql_string
+from .arm import ArmError, kql_string, odata_string
 from .explore import metrics
 
 RULE_API = "2018-03-01"
@@ -22,11 +22,6 @@ def _dimension(name):
     if not DIMENSION_NAME.match(str(name)):
         raise CheckError(f"The alert rule's dimension name {name!r} isn't one this check can filter on.")
     return name
-
-
-def _literal(value):
-    """A dimension value as a quoted filter literal: a quote inside it is doubled, so it can't end the string."""
-    return "'" + str(value).replace("'", "''") + "'"
 
 
 _ALERT = ("AlertsManagementResources | where type =~ 'microsoft.alertsmanagement/alerts' | where id =~ {id}"
@@ -106,7 +101,7 @@ class AzureMetricAlerts(alert_check.AlertHistory):
         if len(include) < len(rule["dimensions"]):
             notes.append("Dimensions the rule excludes aren't filtered out here, so values can be a little higher.")
         metric_filter = " and ".join(
-            "(" + " or ".join(f"{_dimension(d['name'])} eq {_literal(v)}" for v in (d.get("values") or ["*"])) + ")"
+            "(" + " or ".join(f"{_dimension(d['name'])} eq {odata_string(v)}" for v in (d.get("values") or ["*"])) + ")"
             for d in include) or None
         payload, series = metrics.read(self.client, rule["resource"], rule["metric"], rule["aggregation"],
                                        end - timedelta(days=days), end, _grain(bucket), namespace=rule["namespace"],

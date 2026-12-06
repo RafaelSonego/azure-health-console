@@ -54,6 +54,12 @@ def test_timeline_reads_thirty_days_but_changes_stop_at_fourteen():
     assert datetime.now(timezone.utc) - datetime.fromisoformat(first.replace("Z", "+00:00")) > timedelta(days=29.9)
 
 
+def test_a_quote_in_the_resource_id_stays_inside_the_activity_log_filter():
+    client = TimelineClient()
+    activity._activity_log(client, RESOURCE + "' or resourceUri ne 'x", "2026-12-01T00:00:00Z")
+    assert all(f.endswith(f"resourceUri eq '{RESOURCE}'' or resourceUri ne ''x'") for f in client.pages)
+
+
 def test_timeline_route_accepts_the_new_windows_only():
     from healthconsole.web import create_blueprint
     app = Flask("test")
