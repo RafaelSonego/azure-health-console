@@ -26,7 +26,7 @@ function azureEvents(data) {
   }
   for (const o of data.operations) {
     const failed = /fail/i.test(o.status || "");
-    events.push({ at: o.at, source: "Operation", status: failed ? "critical" : "info",
+    events.push({ at: o.at, source: "Operation", status: failed ? "critical" : "info", access: !!o.access, caller: o.caller,
       title: `${o.operation || "Operation"}${o.count ? ` ×${o.count}` : ""}`,
       detail: [o.status, o.caller, o.count && `first ${new Date(o.first).toLocaleString()}, latest shown`].filter(Boolean).join(" · ") });
   }
@@ -48,10 +48,12 @@ const snChangeSpan = (d) => `the last ${d.change_history_days} days, now, and th
 const snKey = (r) => `servicenow:${r.sys_id || r.number}`;
 const toolKey = (kind, i) => `${kind}:${i.id}`;
 
+// An open incident is a problem whatever its priority: P1 and P2 critical, the rest warning, the same everywhere.
+const snStatus = (p) => (p <= 2 ? "critical" : "warning");
+
 function serviceNowEvents(sn) {
-  const priority = (p) => (p === 1 ? "critical" : p === 2 ? "warning" : "info");
   return [
-    ...sn.incidents.map((r) => ({ key: snKey(r), at: r.opened_at, source: "ServiceNow", status: priority(r.priority), url: r.url,
+    ...sn.incidents.map((r) => ({ key: snKey(r), at: r.opened_at, source: "ServiceNow", status: snStatus(r.priority), url: r.url,
       title: `${r.number} opened: ${r.title}`, detail: [r.priority_label, r.state, r.group].filter(Boolean).join(" · ") })),
     ...sn.changes.map((r) => ({ at: r.start, source: "ServiceNow", status: "info", url: r.url,
       title: `${r.number} change ${r.window}: ${r.title}`, detail: [r.type, r.risk && `risk ${r.risk}`, r.end && `ends ${new Date(r.end).toLocaleString()}`].filter(Boolean).join(" · ") })),

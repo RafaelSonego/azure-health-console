@@ -2,6 +2,7 @@ import types
 import pytest
 
 from healthconsole.core import health, profiles
+from healthconsole.core.arm import ArmError
 from healthconsole.core.health import HealthOptions, _Check, _evaluate
 from healthconsole.core.model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, Node, worst
 from healthconsole.core.profiles import MetricSpec, ProfileError
@@ -228,6 +229,15 @@ def test_service_health_groups_events_with_the_same_title():
     events = health._service_health(client, [node], [])
     assert [(e["title"], e["tracking_ids"], e["last_update"]) for e in events] == [
         ("VM allocation failures", ["AAA", "BBB"], "3"), ("PostgreSQL maintenance", ["CCC"], "2")]
+    whole = health.service_health_events(client, [SUB])  # the strip under the scope bar: every region
+    assert [e["title"] for e in whole] == ["Elsewhere", "VM allocation failures", "PostgreSQL maintenance"]
+    assert health.service_health_events(client, []) == []
+
+    def refused(query):
+        raise ArmError("403 Forbidden")
+    warnings = []
+    assert health._service_health(FakeClient(query_handlers=[("ServiceHealthResources", refused)]), [node], warnings) == []
+    assert warnings and warnings[0].startswith("Couldn't read Service Health")
 
 
 def test_a_fired_alert_says_what_fired_and_where_to_look():
@@ -292,3 +302,28 @@ def test_the_health_check_runs_the_same_detectors_as_the_diagnostics_tab(monkeyp
     monkeypatch.setattr(detectors, "run", lambda client, rid, **kw: asked.append(kw) or {"results": []})
     health._detector_signals(FakeClient(), types.SimpleNamespace(id="/r"))
     assert asked == [{}]  # no narrower words: the plan's own, as the tab uses
+
+
+def test_a_metric_only_some_tiers_have_is_left_out_where_absent_and_says_how_it_was_measured():
+    client = FakeClient(gets={
+        "metricDefinitions": {"value": [{"name": {"value": "serverLoad", "localizedValue": "Server Load"}, "unit": "Percent",
+                                         "primaryAggregationType": "Maximum"}]},
+        "/metrics": {"value": [{"name": {"value": "serverLoad"}, "timeseries": [{"data": [{"maximum": 30.0}]}]}]},
+    })
+    profile = profiles.parse({"type": "microsoft.cache/redis", "metrics": [
+        {"name": "serverLoad", "aggregation": "Maximum", "warn": 80, "crit": 90},
+        {"name": "dtu_consumption_percent", "aggregation": "Maximum", "warn": 80, "crit": 90, "when_present": True},
+        {"name": "missingOne", "aggregation": "Average"}]})
+    signals = health._metric_signals(client, _node(), HealthOptions(window_minutes=15), profile, [])
+    names = [s.name for s in signals]
+    assert not any("dtu" in n for n in names) and "missingOne" in names  # only the marked one is silent
+    load = next(s for s in signals if s.name.startswith("serverLoad"))
+    assert (load.aggregation, load.window_minutes) == ("Maximum", 15)
+    with pytest.raises(ProfileError, match="when_present"):
+        profiles.parse({"type": "x", "metrics": [{"name": "a", "aggregation": "Total", "when_present": "yes"}]})
+
+
+def test_the_sql_profile_watches_dtu_where_the_database_has_it():
+    sql = profiles.load()["microsoft.sql/servers/databases"]
+    dtu = next(m for m in sql.metrics if m.name == "dtu_consumption_percent")
+    assert dtu.when_present and dtu.aggregation == "Maximum"

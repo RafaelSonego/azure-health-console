@@ -68,8 +68,12 @@ class KubeUnreachable(KubeUnavailable):
     """No network path to the API server (a timeout or refused connection), as opposed to a refused request."""
 
 
+_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")  # Kubernetes names; no %-escapes the API server would decode
+
+
 def check_kube_read(method, path):
-    if method != "GET" or not any(p.match(path) for p in _ALLOWED):
+    plain = all(_SEGMENT.fullmatch(s) and s not in (".", "..") for s in path.split("/")[1:])
+    if method != "GET" or not plain or not any(p.match(path) for p in _ALLOWED):
         raise WriteBlocked(f"{method} {path} is not an allowed Kubernetes read.")
 
 

@@ -20,10 +20,13 @@ function summaryCardKeys() {
   return wanted.filter((k) => SUMMARY_TITLES[k]);
 }
 
+// The button names the view it opens, as the top bar calls it (Problems now opens Triage).
+const viewName = (view, fallback) => (((document.querySelector(`button[data-view="${view}"][role="tab"]`) || {}).firstChild || {}).textContent || "").trim() || fallback;
+
 function summaryCard(key, body) {
   const [title, view] = SUMMARY_TITLES[key];
   return `<div class="card summary-card" data-summary="${key}"><h3>${esc(title)}
-    ${view ? `<button type="button" class="link" data-show-view="${view}">Open ${esc(title)} →</button>` : ""}</h3>${body}</div>`;
+    ${view ? `<button type="button" class="link" data-show-view="${view}">Open ${esc(viewName(view, title))} →</button>` : ""}</h3>${body}</div>`;
 }
 
 // `tone` colours the card's chip in the status line (critical, warning, healthy, or none); `items` feed What changed.
@@ -67,9 +70,13 @@ const summaryLi = (item, body, { tab = "", view = "" } = {}) => `<li ${view ? `d
   : item.id ? `data-open="${esc(JSON.stringify({ kind: "resource", id: item.id, name: item.name }))}"${tab ? ` data-tab="${esc(tab)}"` : ""}`
   : 'class="static"'}>${body}${view ? ` ${browseButtonHtml("Show")}` : item.id ? ` ${browseButtonHtml()}` : ""}</li>`;
 
+// Summary's costs come from the cost store: back on Summary past its refresh time, Summary is read again.
+const summaryDue = () => pastDue(state.summaryAt, state.summaryFresh, state.summaryAt);
+
 async function loadSummary(refresh = false) {
   const scope = currentScope();
   state.summaryLoaded = JSON.stringify(scope);
+  state.summaryAt = Date.now();
   const token = (state.summaryToken = (state.summaryToken || 0) + 1);
   state.summaryParts = {};
   state.summaryTones = {};
@@ -144,6 +151,7 @@ function scopeDays(data) {
 }
 
 function renderSummaryCost(data) {
+  if (data.fresh_hours) state.summaryFresh = data.fresh_hours;  // Summary is opened fresh once its costs are due (summaryDue)
   if (!document.querySelector('[data-summary="cost"]')) return;
   const cur = data.currencies && data.currencies.length > 1 ? "" : data.currency;
   const sum = (k) => data.subscriptions.reduce((n, s) => n + s[k], 0);

@@ -73,3 +73,67 @@ def test_install_sh_accepts_the_signed_release_and_refuses_a_changed_one(tmp_pat
     other = tmp_path / "other"
     sign_release(other)
     assert "isn't signed by the release pipeline" in sh_verify(tmp_path, other, pem).stderr
+
+
+def test_a_chosen_version_never_comes_from_homebrew():
+    """A tap holds only its newest version: AHC_VERSION (an older release or a pre-release) must go through pipx."""
+    script = (ROOT / "install.sh").read_text()
+    assert 'has brew && [ -z "${AHC_VERSION:-}" ]; then' in script
+
+
+def fake_bin(tmp_path, system, brew=True, brew_has_console=False):
+    """A PATH with only what the test allows: uname says `system`; brew logs its args and installs what it's asked."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    tools = {"uname": f"echo {system}", "openssl": "exit 0", "python3.14": "exit 0", "curl": "exit 22"}
+    if brew:
+        listed = "exit 0" if brew_has_console else "exit 1"
+        tools["brew"] = (f'[ "$1" = list ] && {listed}\n'
+                         f'echo "$*" >> "{tmp_path}/brew.log"\n'
+                         f'last=$(eval echo \\${{$#}}); [ "$last" = azure-cli ] && last=az\n'
+                         f'printf "#!/bin/sh\\nexit 0\\n" > "{bin_}/$last"; chmod +x "{bin_}/$last"')
+    for name, body in tools.items():
+        (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_ / name).chmod(0o755)
+    for name in ("sh", "cat", "cut", "sed", "mktemp", "mkdir", "rm", "chmod", "printf", "dirname"):
+        if shutil.which(name):
+            (bin_ / name).symlink_to(shutil.which(name))
+    return bin_
+
+
+def run_sh(tmp_path, bin_, call, env=None):
+    library = tmp_path / "lib.sh"
+    library.write_text(SH.rstrip().rsplit("\n", 1)[0] + "\n")
+    return subprocess.run([str(bin_ / "sh"), "-c", f'. "{library}"; PACKAGE=ahc-not-installed; {call}'],
+                          capture_output=True, text=True, env={"PATH": str(bin_), "TMPDIR": str(tmp_path), **(env or {})})
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
+def test_on_a_mac_with_homebrew_the_line_installs_the_azure_cli(tmp_path):
+    result = run_sh(tmp_path, fake_bin(tmp_path, "Darwin"), "finish 9.9.9")
+    assert "install --cask azure-cli" in (tmp_path / "brew.log").read_text()
+    assert "Still needed" not in result.stdout and "sign in there" not in result.stdout  # not on PATH in this fake
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
+def test_without_homebrew_the_line_names_the_azure_cli_command(tmp_path):
+    result = run_sh(tmp_path, fake_bin(tmp_path, "Linux", brew=False), "finish 9.9.9")
+    assert "Still needed: the Azure CLI" in result.stdout
+    assert "learn.microsoft.com/cli/azure/install-azure-cli" in result.stdout
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
+def test_a_chosen_version_on_a_mac_with_homebrew_installs_pipx_first(tmp_path):
+    result = run_sh(tmp_path, fake_bin(tmp_path, "Darwin"), "main", env={"AHC_VERSION": "9.9.9"})
+    assert (tmp_path / "brew.log").read_text().splitlines()[0] == "install pipx"
+    assert "Couldn't download" in result.stderr  # went on to the signed download, past the pipx check
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
+def test_a_chosen_version_next_to_a_homebrew_copy_stops_with_the_side_by_side_commands(tmp_path):
+    """pipx would put a second azure-health-console ahead of Homebrew's on PATH, and nothing would say which one runs."""
+    result = run_sh(tmp_path, fake_bin(tmp_path, "Darwin", brew_has_console=True), "main", env={"AHC_VERSION": "9.9.9rc1"})
+    assert result.returncode == 1 and not (tmp_path / "brew.log").exists()  # installed nothing, not even pipx
+    assert "brew install pipx" in result.stderr
+    assert 'pipx install --suffix=-rc "ahc-not-installed==9.9.9rc1"' in result.stderr
+    assert "Couldn't download" not in result.stderr

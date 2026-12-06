@@ -237,6 +237,10 @@ def test_servicenow_guard(method, url, ok):
     ("query A { actor { user { name } } } mutation B { x }", False),
     ("query A { actor { user { name } } },mutation B { x }", False),
     ("subscription { x }", False),
+    ("  \n query { actor { user { name } } }", True),
+    ("\ufeffmutation { x }", False),  # GraphQL ignores a BOM like a space; the check must too
+    ("query A { x }\ufeffmutation B { x }", False),
+    ("fragment F on User { name }", False),  # only a document opening with a query is let through
 ])
 def test_newrelic_guard(query, ok):
     check = lambda: newrelic.check_read_only("POST", newrelic.ENDPOINTS["us"], {"query": query})  # noqa: E731
@@ -408,6 +412,23 @@ def test_a_saved_or_environment_secret_is_never_sent_to_another_instance(keychai
     assert sent == [("https://attacker.example", "typed"), ("https://dev1.service-now.com", "env-pw")]
 
 
+def test_switching_to_browser_sign_in_sends_no_saved_secret_to_another_instance(keychain, monkeypatch):
+    """Secrets and the sign-in token are kept per instance host, so pointing a test elsewhere finds none to send."""
+    integ = {"servicenow": [{**config.SERVICENOW_DEFAULTS, "instance": "https://dev1.service-now.com", "username": "admin"}],
+             "monitors": []}
+    for field, value in (("password", "pw"), ("client_secret", "cs"), ("refresh_token", "rt")):
+        secrets.put("servicenow", "dev1.service-now.com", field, value)
+    sent = []
+    monkeypatch.setattr(servicenow.ServiceNowClient, "test", lambda self: sent.append(
+        (self.instance, [self.secret(f) for f in ("password", "client_secret", "refresh_token")]))
+        or {"ok": True, "who": "", "tables": []})
+    integrations.test(integ, "servicenow:ServiceNow",
+                      {"instance": "https://attacker.example", "auth": "oauth_browser", "client_id": "cid"}, {})
+    assert all(not any(values) for _, values in sent)
+    integrations.test(integ, "servicenow:ServiceNow")
+    assert sent[-1] == ("https://dev1.service-now.com", ["pw", "cs", "rt"])  # the saved instance still gets them
+
+
 # ------------------------------------------------------------------ ServiceNow data and matching
 
 from datetime import datetime, timedelta, timezone  # noqa: E402
@@ -532,13 +553,16 @@ def test_collect_matches_incidents_and_windows_changes(monkeypatch):
     assert sn_data.for_resource(data, WEB_ID)["incidents"] == []
 
 
-def test_default_incident_filter_leaves_out_resolved(monkeypatch):
-    sn_data._cache.clear()
+def test_resolved_incidents_are_left_out_whatever_the_filter_unless_asked(monkeypatch):
     seen = {}
     monkeypatch.setattr(servicenow.ServiceNowClient, "_read",
-                        lambda self, name, query="", fields=(), limit=100, offset=0: (seen.setdefault(name, query) and [], 0))
+                        lambda self, name, query="", fields=(), limit=100, offset=0: (seen.__setitem__(name, query), [], 0)[1:])
+    sn_data._cache.clear()
     sn_data.collect(sn_cfg(), RESOURCES)
-    assert seen["incident"] == "active=true^state!=6^ORDERBYpriority^ORDERBYDESCsys_updated_on"
+    assert seen["incident"] == "active=true^stateNOT IN6,7,8^ORDERBYpriority^ORDERBYDESCsys_updated_on"
+    sn_data._cache.clear()
+    sn_data.collect(sn_cfg(include_resolved=True), RESOURCES)
+    assert seen["incident"] == "active=true^ORDERBYpriority^ORDERBYDESCsys_updated_on"
 
 
 def test_unselected_tables_say_so(monkeypatch):
@@ -719,6 +743,16 @@ def test_saved_scopes_are_per_tenant_and_validated(tmp_path):
     assert config.saved_scopes(settings, WORK) == []  # nothing written
     star = config.from_data({"tenants": {"*": {"saved_scopes": [{"name": "Everywhere"}]}}})
     assert config.saved_scopes(star, WORK) == []  # never borrowed from "*"
+
+
+def test_the_page_learns_which_tenants_hold_saved_scopes(tmp_path):
+    web, _ = tenant_app(tmp_path)
+    assert web.get("/api/context").get_json()["scoped_tenants"] == []
+    saved = web.post("/api/saved-scopes", json={"scopes": [{"name": "Prod", "subscriptions": ["*"]}]}).get_json()
+    assert saved["scoped_tenants"] == ["contoso.example"]
+    mixed = config.from_data({"tenants": {"*": {"saved_scopes": [{"name": "Everywhere"}]}, "Me.Example": {"saved_scopes": []},
+                                          "contoso.example": {"saved_scopes": [{"name": "Prod"}]}}})
+    assert config.tenants_with_scopes(mixed) == ["contoso.example"]  # never "*", never an empty list
 
 
 def test_session_reads_the_cli_default_tenant_fresh(tmp_path):
@@ -1305,3 +1339,11 @@ def test_a_name_glued_to_more_text_by_an_underscore_still_matches():
     text = "Operation 5xx errors | shop-prod-cc-rg_prod query result is > 4.0 for 10 minutes on - Operation 5xx errors -"
     assert [(m["name"], m["confidence"]) for m in sn_data.match([text], [], index, by_id)] == [("shop-prod-cc-rg", "name")]
     assert [m["name"] for m in sn_data.match(["api_v2 is down"], [], index, by_id)] == ["api_v2"]  # whole word still counts
+
+
+def test_settings_group_every_servicenow_table_once(tmp_path, keychain):
+    web, _ = tenant_app(tmp_path)
+    groups = web.get("/api/integrations").get_json()["servicenow_table_groups"]
+    listed = [t for _, tables in groups for t in tables]
+    assert sorted(listed) == sorted(config.SERVICENOW_TABLES) and len(listed) == len(set(listed))
+    assert dict(groups)["Changes"][0] == "change_request"  # the rest of the group only add to it

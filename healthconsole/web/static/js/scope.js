@@ -18,6 +18,7 @@ async function loadSubscriptions() {
   const named = !["none", "all"].includes(state.openWith) ? findSavedScope(state.openWith) : null;
   state.openWithMissing = !["none", "all"].includes(state.openWith) && !named ? state.openWith : "";
   state.scope.groups.clear();
+  state.groupsNone = false;
   state.scope.tags = {};
   if (named) await applySavedScope(named);
   if (state.applied) return;  // the saved scope applied (one whose subscriptions all vanished applies nothing)
@@ -80,11 +81,15 @@ function scopeDiff() {
   const added = [...state.scope.subs].filter((x) => !a.subs.has(x)).length;
   const removed = [...a.subs].filter((x) => !state.scope.subs.has(x)).length;
   if (added || removed) parts.push(`subscriptions ${[added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ")}`);
-  if (!sameSet(state.scope.groups, a.groupSel)) parts.push("resource groups");
+  if (noGroupsTicked()) parts.push("no resource group ticked");
+  else if (!sameSet(state.scope.groups, a.groupSel)) parts.push("resource groups");
   if (sortedEntries(state.scope.tags) !== sortedEntries(a.tags)) parts.push("tag filters");
   if (sortedEntries(state.connDraft) !== sortedEntries(state.selected)) parts.push("connections");
   return parts.length ? `Not applied yet: ${parts.join(", ")}` : "";
 }
+
+// Clear unticks every group; with none ticked there's nothing to apply (an empty pick list would mean all).
+const noGroupsTicked = () => !!state.groupsNone && !state.scope.groups.size;
 
 function draftChanged() {
   renderScopeBar();
@@ -99,6 +104,7 @@ $("search-only-scope").checked = stored.get("ahc.searchOnlyScope") === "1";
 function applyScope() {
   const before = JSON.stringify(currentScope());
   const first = !state.applied;
+  state.groupsNone = false;
   state.applied = { subs: new Set(state.scope.subs), groupSel: new Set(state.scope.groups), tags: { ...state.scope.tags },
     groupRows: groupsInScope(), allGroups: state.groups,
     narrowed: state.scope.groups.size > 0 || Object.keys(state.scope.tags).length > 0 };
@@ -127,6 +133,7 @@ function discardScope() {
   if (!a) return;
   state.scope.subs = new Set(a.subs);
   state.scope.groups = new Set(a.groupSel);
+  state.groupsNone = false;
   state.scope.tags = { ...a.tags };
   state.groups = a.allGroups;
   state.groupsFor = subsKey(a.subs);
@@ -184,6 +191,7 @@ const reloadAfterScope = debounce(() => {
   if (state.view === "servicenow") loadServiceNow();
   state.monLoaded = false;
   if ((state.view || "").startsWith("tool-")) loadMonitors();
+  loadServiceHealth();
   state.secretsLoaded = "";  // one read per vault: only where it's opened, never behind every Apply
   if (state.view === "secrets") loadSecrets();
 }, 500);
@@ -307,7 +315,8 @@ function renderScopeBar() {
   const picked = state.groups.filter((g) => state.scope.groups.has(groupKey(g)));
   const pickedNames = [...new Set(picked.map((g) => g.name))];  // one name often repeats across environments' subscriptions
   const spread = new Set(picked.map((g) => g.subscription_id)).size;
-  $("rgs-button").textContent = picked.length ? `${namesText(pickedNames)}${spread > 1 ? ` (in ${spread} subscriptions)` : ""}`
+  $("rgs-button").textContent = noGroupsTicked() ? "None ticked"
+    : picked.length ? `${namesText(pickedNames)}${spread > 1 ? ` (in ${spread} subscriptions)` : ""}`
     : filtered ? `All ${tagged} with these tags` : `All (${tagged})`;
   $("rgs-button").title = picked.length ? `Resource groups in the scope:\n${picked.map((g) => `${g.name}  (${subName(g.subscription_id)})`)
     .sort(byName).join("\n")}` : "";
@@ -316,6 +325,8 @@ function renderScopeBar() {
   const pending = scopeDiff();
   $("scope-pending").classList.toggle("hidden", !pending);
   $("scope-pending-text").textContent = pending;
+  $("scope-apply").disabled = noGroupsTicked();
+  $("scope-apply").title = noGroupsTicked() ? "Tick at least one resource group, or press All" : "Reload every tab for this scope";
   $("scope-summary").textContent = a ? `In use: ${a.subs.size} subscription(s) · ${a.groupRows.length} resource group(s)` : "";
   $("scope-summary").classList.toggle("hidden", !!pending);
   renderSavedButton();
@@ -331,10 +342,13 @@ function inUseFirst(rows, inUse, render) {
     <div class="pick-head">Others (${rows.length - first.length})</div>${rows.filter((r) => !inUse(r)).map(render).join("")}`;
 }
 
-// The subscriptions the picker's filter shows; All and Clear act on these alone while a filter is typed.
+// The subscriptions the picker's filter shows; All and Clear act on these alone while a filter is typed. The name is
+// what's seen, so a few characters match names only; the ID (hidden) from 8, a GUID's first block, for a pasted one.
+const SUB_ID_MIN = 8;
+const subIdMatch = (s, filter) => filter.length >= SUB_ID_MIN && s.id.toLowerCase().includes(filter);
 function shownSubscriptions() {
-  const filter = $("sub-filter").value.toLowerCase();
-  return state.subscriptions.filter((s) => !filter || s.name.toLowerCase().includes(filter) || s.id.includes(filter));
+  const filter = $("sub-filter").value.trim().toLowerCase();
+  return state.subscriptions.filter((s) => !filter || s.name.toLowerCase().includes(filter) || subIdMatch(s, filter));
 }
 
 function renderSubscriptions() {
@@ -343,11 +357,14 @@ function renderSubscriptions() {
   $("subs-all").textContent = filtered ? `All shown (${rows.length})` : "All";
   $("subs-none").textContent = filtered ? "Clear shown" : "Clear";
   const applied = state.applied ? state.applied.subs : new Set();
+  const filter = $("sub-filter").value.trim().toLowerCase();
+  const byId = (s) => !s.name.toLowerCase().includes(filter) && subIdMatch(s, filter);  // say why a row with no match in its name is here
   $("subs").innerHTML = inUseFirst(rows, (s) => applied.has(s.id), (s) => `<div class="sub-row">
       <label><input type="checkbox" data-id="${esc(s.id)}" ${state.scope.subs.has(s.id) ? "checked" : ""}>
-        <span>${esc(s.name)}</span>
+        <span>${esc(s.name)}</span>${filter && byId(s) ? ` <span class="sub" title="Matched by its subscription ID">${esc(s.id)}</span>` : ""}
         ${s.state !== "Enabled" ? `<span class="sub">${esc(s.state)}</span>` : ""}</label></div>`)
-    || '<p class="muted">No subscriptions match.</p>';
+    || (state.subscriptions.length ? '<p class="muted">No subscriptions match.</p>'
+      : `<p class="muted">This tenant has no subscription you can read.</p><div data-other-tenants>${otherTenantsHtml()}</div>`);
 }
 
 const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
@@ -430,16 +447,21 @@ function renderGroupPicks() {
   const tagged = taggedGroups();
   const rows = sortedGroups(tagged.filter((g) => !filter || g.name.toLowerCase().includes(filter)));
   const picked = state.applied ? state.applied.groupSel : new Set();
-  // No picks means every group (after tag filters) is in: shown as all ticked, never as all unticked.
-  const all = state.scope.groups.size === 0;
+  // No picks means every group (after tag filters) is in: shown as all ticked. Only Clear shows them all unticked.
+  const none = noGroupsTicked();
+  const all = !none && state.scope.groups.size === 0;
   const chosen = all ? tagged.length : tagged.filter((g) => state.scope.groups.has(groupKey(g))).length;
   const tags = Object.entries(state.scope.tags).map(([k, v]) => `${k} = ${v === UNTAGGED ? "(none)" : v}`).join(", ");
-  $("rg-picks-state").textContent = !tagged.length ? "" : all
+  $("rg-picks-state").textContent = !tagged.length ? "" : none
+    ? "No group ticked: tick the ones to look at, or press All." : all
     ? `All ${tagged.length} groups${tags ? ` with ${tags}` : ""} are in the scope. Untick any to leave them out.`
     : `${chosen} of ${tagged.length} groups${tags ? ` with ${tags}` : ""} are in the scope.`;
   $("rgs-all").disabled = all;
   $("rgs-all").textContent = all ? "All" : `All ${tagged.length}`;
   const narrowed = filter && rows.length && rows.length < tagged.length;
+  $("rgs-none").disabled = none || (filter && !rows.length);
+  $("rgs-none").textContent = narrowed ? `Clear shown (${rows.length})` : "Clear";
+  $("rgs-none").title = narrowed ? `Untick the ${rows.length} groups matching "${filter}"` : "Untick every group, then tick the ones to look at";
   $("rgs-shown").disabled = !narrowed;
   $("rgs-shown").textContent = narrowed ? `Only these ${rows.length}` : "Only these";
   $("rgs-shown").title = narrowed ? `Keep only the ${rows.length} groups matching "${filter}"` : "Type in the search box, then keep only the groups it shows";

@@ -6,8 +6,8 @@ import json
 import logging
 from dataclasses import dataclass
 
-from . import ids, taxonomy, user_access
-from .arm import AccessDenied, ArmError, kql_list
+from . import app_identities, graph as entra, ids, taxonomy, user_access
+from .arm import AccessDenied, ArmError, kql_list, kql_string
 from .model import UNKNOWN, Edge, Node
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,7 @@ class _Graph:
         self.nodes = {}
         self.edges = []
         self.warnings = []
+        self.apps = []
         self.max_nodes = max_nodes
         self.full_note = f"Stopped at {max_nodes} resources. Raise max_nodes or lower the depth to see more."
         self._full_warned = False
@@ -84,6 +85,7 @@ def discover(client, root_id, options, progress=None):
     report("Reading role assignments")
     _add_role_links(client, graph, [n.properties for n in graph.nodes.values() if n.readable and n.properties],
                     add_targets=True)
+    _add_app_roles(client, graph, [n.properties for n in graph.nodes.values() if n.readable and n.properties])
     _dedupe(graph)
     return graph
 
@@ -112,6 +114,7 @@ def discover_group(client, subscription_id, resource_group, options, progress=No
     _expand(client, graph, members, hop=1, follow_leaves=True)
     report("Reading role assignments")
     _add_role_links(client, graph, rows)
+    _add_app_roles(client, graph, rows)
     _dedupe(graph)
     return graph
 
@@ -161,28 +164,91 @@ def _add_role_links(client, graph, rows, add_targets=False):
     names = user_access.role_names(client, {r.get("roleGuid") for r in found})
     if add_targets:
         missing = {ids.top_level(ids.normalise(r.get("scope"))) for r in found
-                   if owners.get(r.get("principalId")) and not _scope_kind(ids.normalise(r.get("scope")))}
+                   if owners.get(r.get("principalId")) and not scope_kind(ids.normalise(r.get("scope")))}
         for row in _fetch(client, missing - set(graph.nodes)).values():
             graph.add(_node(row, hop=1, direction="outbound"))
     roles, wide = {}, []
     for r in found:
         source, target = owners.get(r.get("principalId")), ids.normalise(r.get("scope"))
-        target = target if _scope_kind(target) else ids.top_level(target)
+        target = target if scope_kind(target) else ids.top_level(target)
         role = names.get(r.get("roleGuid"), "role")
         if source and target in graph.nodes and source != target:
             roles.setdefault((source, target), set()).add(role)
-        elif source and _scope_kind(target):
+        elif source and scope_kind(target):
             wide.append((source, role, target))
     for (source, target), held in sorted(roles.items()):
         graph.link(source, target, ", ".join(sorted(held)), kind="role")
-    sub_names = _subscription_names(client, {t.split("/")[2] for _, _, t in wide if _scope_kind(t) == "subscription"})
+    sub_names = subscription_names(client, {t.split("/")[2] for _, _, t in wide if scope_kind(t) == "subscription"})
     for source, role, target in sorted(set(wide)):
-        kind = _scope_kind(target)
+        kind = scope_kind(target)
         name = sub_names.get(target.split("/")[2], target.split("/")[2]) if kind == "subscription" else target.split("/")[-1]
         graph.nodes[source].roles.append({"role": role, "scope": target, "scope_kind": kind, "scope_name": name})
 
 
-def _scope_kind(scope):
+# Roles held on the resources in the picture by service principals, one query per batch of resource groups.
+APP_ROLES = ("authorizationresources | where type =~ 'microsoft.authorization/roleassignments'"
+             " | where tostring(properties.principalType) == 'ServicePrincipal'"
+             " | extend scope = tolower(tostring(properties.scope)) | where {groups}"
+             " | project principalId = tolower(tostring(properties.principalId)), scope,"
+             " roleGuid = tolower(extract(@'([0-9a-fA-F-]{{36}})$', 1, tostring(properties.roleDefinitionId)))")
+GROUP_BATCH = 40
+APPS_SHOWN = 6  # more than this become one "N apps hold roles here" box
+
+
+def _add_app_roles(client, graph, rows):
+    """graph.apps: apps and managed identities from outside the picture with a role on a resource in it (identities
+    of resources in it are drawn by _add_role_links). Past APPS_SHOWN they fold into one entry. A failed read is a
+    warning; Microsoft Graph only names them, so without it they show by object ID."""
+    inside = set(_principals(rows))
+    groups = sorted({"/".join(n.id.split("/")[:5]) for n in graph.nodes.values()
+                     if n.readable and n.id.count("/") >= 8 and n.resource_group})
+    found = []
+    try:
+        for start in range(0, len(groups), GROUP_BATCH):
+            clause = " or ".join(f"scope startswith {kql_string(g + '/providers/')}" for g in groups[start:start + GROUP_BATCH])
+            found += client.query(APP_ROLES.format(groups=clause),
+                                  subscriptions=sorted({g.split("/")[2] for g in groups[start:start + GROUP_BATCH]}))
+    except ArmError as error:
+        graph.warnings.append(f"Apps with roles on these resources weren't read: {str(error)[:200]}")
+        return
+    held = {}
+    for r in found:
+        target = ids.top_level(ids.normalise(r.get("scope")))
+        if r.get("principalId") and r["principalId"] not in inside and target in graph.nodes:
+            held.setdefault(r["principalId"], {}).setdefault(target, set()).add(r.get("roleGuid"))
+    if not held:
+        return
+    names = user_access.role_names(client, {g for targets in held.values() for roles in targets.values() for g in roles})
+    try:
+        token_provider = getattr(client, "token_provider", None)
+        sps = entra.service_principals(token_provider, set(held)) if token_provider else None
+    except ArmError:
+        sps = None
+    if sps is not None:  # Graph answered: ones it doesn't have were deleted and give nobody access
+        held = {p: t for p, t in held.items() if p in sps}
+        if not held:
+            return
+    sps = sps or {}
+    tenant = app_identities.tenant_of(getattr(client, "token_provider", None))
+    apps = []
+    for principal, targets in held.items():
+        about = app_identities.describe(sps.get(principal), tenant, principal)
+        apps.append({**about, "id": f"app:{principal}", "object_id": principal,
+                     "targets": {t: sorted(names.get(g) or "role" for g in roles) for t, roles in sorted(targets.items())}})
+    apps.sort(key=lambda a: (-len(a["targets"]), (a["name"] or a["object_id"]).lower()))
+    if len(apps) > APPS_SHOWN:
+        targets = {}
+        for a in apps:
+            for t in a["targets"]:
+                targets.setdefault(t, set()).add(a["object_id"])
+        apps = [{"id": "app:many", "name": f"{len(apps)} apps hold roles here", "kind": "many",
+                 "kind_label": "Apps and managed identities", "count": len(apps), "resource_label": "",
+                 "names": sorted(a["name"] or a["object_id"] for a in apps),
+                 "targets": {t: [f"{len(who)} app{'s' if len(who) > 1 else ''}"] for t, who in sorted(targets.items())}}]
+    graph.apps = apps
+
+
+def scope_kind(scope):
     """"group", "subscription" or "management group" for a scope wider than one resource; "" otherwise."""
     parts = (scope or "").lower().strip("/").split("/")
     if len(parts) == 2 and parts[0] == "subscriptions":
@@ -194,7 +260,7 @@ def _scope_kind(scope):
     return ""
 
 
-def _subscription_names(client, subscription_ids):
+def subscription_names(client, subscription_ids):
     if not subscription_ids:
         return {}
     try:
@@ -246,7 +312,8 @@ def _expand(client, graph, frontier, hop, follow_leaves=False):
             if graph.add(node):
                 if is_new:
                     added.append(node.id)
-                graph.link(source_id, node.id, label, kind)
+                source, target = (node.id, source_id) if kind == OWNER else (source_id, node.id)
+                graph.link(source, target, label, "" if kind == OWNER else kind)  # _dedupe drops a repeat
     return added
 
 
@@ -285,11 +352,27 @@ def _add_inbound(client, graph, root, options):
         )
 
 
+OWNER = "owner"  # an _extra_relations kind: the row owns the node, so the link is drawn from the row
+
+
 def _extra_relations(client, node):
     """Links that aren't a resource ID in properties, as (row, label, kind); kind "part" means the row is part of
-    the node (an AKS cluster's node pools), so the graph can fold it in. Add new type rules here."""
+    the node (an AKS cluster's load balancer), so the graph can fold it in; OWNER, that the row owns the node (a
+    node pool's cluster). Add new type rules here."""
     if not node.readable:
         return []
+    if node.type == "microsoft.compute/virtualmachinescalesets":  # an AKS node pool: its cluster names this group
+        group = node.id.split("/")[4] if node.id.count("/") >= 4 else ""
+        try:
+            rows = client.query(
+                "Resources | where type =~ 'microsoft.containerservice/managedclusters'"
+                f" | where tostring(properties.nodeResourceGroup) =~ {json.dumps(group)}"
+                f" | project {RESOURCE_COLUMNS}",
+                subscriptions=[node.subscription_id],
+            ) if group else []
+        except ArmError:
+            return []
+        return [(row, "node pool", OWNER) for row in rows]
     if node.type == "microsoft.containerservice/managedclusters":
         node_rg = (node.properties.get("properties") or {}).get("nodeResourceGroup")
         if not node_rg:
@@ -306,7 +389,9 @@ def _extra_relations(client, node):
             return []
         labels = {"microsoft.compute/virtualmachinescalesets": "node pool",
                   "microsoft.network/loadbalancers": "load balancer"}
-        return [(row, labels.get(row.get("type"), "uses"), "part") for row in rows]
+        # Node pools are drawn (a scale set is where nodes run); a load balancer folds into the cluster.
+        return [(row, labels.get(row.get("type"), "uses"), "" if row.get("type", "").lower().endswith("scalesets") else "part")
+                for row in rows]
     return []
 
 
@@ -378,6 +463,12 @@ def _referenced_ids(row):
 # --------------------------------------------------------------------- nodes
 
 
+def _group_name(row):
+    """Resource Graph's resourceGroup is lower case; the ID keeps the group's name as Azure spells it (MC_…)."""
+    listed, spelled = row.get("resourceGroup") or "", ids.resource_group_of(row.get("id"))
+    return spelled if spelled.lower() == listed.lower() or not listed else listed
+
+
 def _node(row, hop, direction):
     resource_id = ids.normalise(row.get("id"))
     resource_type = (row.get("type") or ids.resource_type_of(resource_id)).lower()
@@ -391,7 +482,7 @@ def _node(row, hop, direction):
         kind=row.get("kind") or "",
         location=row.get("location") or "",
         subscription_id=(row.get("subscriptionId") or ids.subscription_of(resource_id)).lower(),
-        resource_group=row.get("resourceGroup") or ids.resource_group_of(resource_id),
+        resource_group=_group_name(row),
         properties=row,
     )
 

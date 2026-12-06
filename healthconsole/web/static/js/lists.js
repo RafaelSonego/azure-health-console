@@ -172,3 +172,16 @@ document.addEventListener("input", (event) => {
   pageList(table);
 });
 
+
+// ------------------------------------------------------------------ drilling in (Investigate, What's wrong now)
+// Where you are as a trail of steps, `[{label, attr}]` (attr: the button's data-* that goes back there); the last is
+// the current step. A row you've opened gets FOLLOWED_HTML and, while you're on it, the came-from tint.
+function trailHtml(crumbs) {
+  return crumbs.map(({ label, attr = "" }, i) => `${i ? '<span class="sep" aria-hidden="true">›</span>' : ""}<button type="button"
+    ${attr} title="${esc(label)}" ${i === crumbs.length - 1 ? 'aria-current="step"' : ""}>${esc(label)}</button>`).join("");
+}
+const FOLLOWED_HTML = '<span class="seen-mark">✓ followed</span>';
+function markCameFrom(root, row) {
+  root.querySelectorAll("tr.came-from").forEach((r) => r.classList.remove("came-from"));
+  if (row) row.classList.add("came-from");
+}

@@ -171,3 +171,40 @@ def test_redirect_loops_stop():
     with pytest.raises(guarded.WriteBlocked, match="more than"):
         OnlyGood().send(session, "GET", "https://good.example/a", 5)
     assert len(session.asked) == guarded.MAX_REDIRECTS + 1
+
+
+def test_three_redirects_are_followed_and_a_fourth_is_not():
+    hops = {f"https://good.example/{i}": Redirecting(302, f"/{i + 1}") for i in range(4)}
+    hops["https://good.example/3"] = Redirecting(200)
+    assert OnlyGood().send(Routes(hops), "GET", "https://good.example/0", 5).status_code == 200  # 0 → 1 → 2 → 3
+    hops["https://good.example/3"] = Redirecting(302, "/4")
+    session = Routes({**hops, "https://good.example/4": Redirecting(200)})
+    with pytest.raises(guarded.WriteBlocked, match="more than 3 times"):
+        OnlyGood().send(session, "GET", "https://good.example/0", 5)
+    assert len(session.asked) == 4
+
+
+@pytest.mark.parametrize("status,followed", [(299, False), (300, True), (399, True), (400, False)])
+def test_only_a_3xx_with_a_location_is_a_redirect(status, followed):
+    session = Routes({"https://good.example/a": Redirecting(status, "/b"), "https://good.example/b": Redirecting(200)})
+    OnlyGood().send(session, "GET", "https://good.example/a", 5)
+    assert len(session.asked) == (2 if followed else 1)
+
+
+@pytest.mark.parametrize("address,local", [
+    ("fe80::1%en0", True), ("[fe80::1%25en0]", True), ("::ffff:169.254.169.254", True), ("::ffff:127.0.0.1", True),
+    ("::ffff:10.0.0.1", False), ("10.0.0.1", False), ("::", True), ("2606:4700::1", False),
+    ("224.0.0.1", True), ("not an address", False), ("", False),
+])
+def test_what_counts_as_a_local_address(address, local):
+    assert guarded.local_address(address) is local
+
+
+@pytest.mark.parametrize("host", ["[::1]:443", "[::ffff:169.254.169.254]:8443", "127.0.0.1:443"])
+def test_a_local_host_with_a_port_is_refused(host):
+    with pytest.raises(guarded.WriteBlocked):
+        guarded.refuse_local_host("X", host)
+
+
+def test_a_public_ipv6_host_with_a_port_is_allowed():
+    guarded.refuse_local_host("X", "[2606:4700::1]:443")

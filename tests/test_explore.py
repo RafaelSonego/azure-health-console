@@ -27,6 +27,10 @@ def test_new_read_posts_allowed(path):
     f"{AKS}/runCommand",
     f"{AKS}/resetServicePrincipalProfile",
     "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/a/listsecrets",
+    # a logs-shaped path Azure would decode or resolve into another action
+    "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/a/%2E%2E/%2E%2E/providers/microsoft.insights/logs",
+    "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/a/../../providers/microsoft.insights/logs",
+    "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/providers/microsoft.insights/logs",
 ])
 def test_other_posts_still_blocked(path):
     with pytest.raises(WriteBlocked):
@@ -138,6 +142,26 @@ def test_unreadable_kubernetes_lists_are_reported(monkeypatch):
     notes = {n["list"]: n for n in result["unreadable"]}
     assert set(notes) == {"nodes"}
     assert "NotReady" in notes["nodes"]["effect"] and "HTTP 403" in notes["nodes"]["reason"]
+
+
+def test_kubernetes_carries_each_pool_s_workloads_for_workloads_capacity(monkeypatch):
+    """Workloads → Capacity says why a pool is flagged from the same read as the rest of Workloads."""
+    from healthconsole.core.explore import aks
+
+    class Lists:
+        server, source = "https://api", "kubeconfig"
+
+        def get(self, path, params=None, raw=False):
+            return {"gitVersion": "v1.30"}
+
+        def items(self, path, params=None):
+            return []
+
+    seen = []
+    monkeypatch.setattr(kube, "client_for", lambda *a, **k: Lists())
+    monkeypatch.setattr(aks, "pool_workloads", lambda nodes, pods, metrics: seen.append((nodes, pods, metrics)) or {"user": "x"})
+    result = aks.kubernetes(None, "/subscriptions/s/resourceGroups/r/providers/Microsoft.ContainerService/managedClusters/c")
+    assert result["pool_workloads"] == {"user": "x"} and seen == [([], [], [])]
 
 
 def test_kubernetes_lists_workload_names_for_the_dependencies_picker(monkeypatch):
@@ -597,3 +621,25 @@ def test_a_detector_answer_is_read_once_for_the_check_the_tab_and_its_count(monk
     fail.append(True)
     assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 3  # Refresh asks again
     assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 4  # and a failed read isn't kept
+
+
+def test_a_pod_pending_for_a_moment_is_not_a_pending_pod(monkeypatch):
+    """kube_pod_status_phase is a 5-minute average: 0.2 Pending rounds to none, so no "warning · 0 · 0 pending:"."""
+    from healthconsole.core import health
+    from healthconsole.core.explore import aks
+
+    def series(namespace, phase, average):
+        return {"metadatavalues": [{"name": {"value": "namespace"}, "value": namespace},
+                                   {"name": {"value": "phase"}, "value": phase}], "data": [{"average": average}]}
+
+    class Client:
+        def get(self, path, api_version, params=None, tolerate=()):
+            return {"value": [{"timeseries": [series("shop", "Pending", 0.2), series("shop", "Running", 12),
+                                              series("jobs", "Pending", 1.6)]}]}
+
+    assert aks.pod_phases(Client(), "/c") == [{"namespace": "jobs", "phase": "Pending", "pods": 2},
+                                              {"namespace": "shop", "phase": "Running", "pods": 12}]
+    monkeypatch.setattr(aks, "pod_phases", lambda client, cluster: [{"namespace": "shop", "phase": "Running", "pods": 12}])
+    monkeypatch.setattr(aks, "failed_split", lambda *a: [])
+    (signal,) = health._aks_signals(None, types.SimpleNamespace(id="/c"))
+    assert signal.status == HEALTHY and signal.value == 12

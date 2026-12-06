@@ -9,10 +9,7 @@ The first fill runs in the background, in the order that serves the page soonest
 included (the Cost view compares with its same days), then the last 30 days for every other subscription, then the
 rest of last month, then this month by resource. A read the page is waiting
 on goes first (`Gate`)."""
-import gzip
 import json
-import os
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -21,12 +18,13 @@ from pathlib import Path
 from .arm import AccessDenied, ArmError, Cancelled
 from .cache import on_forget_access
 from .credentials import CredentialError
-from .localfiles import check_file, private_dir
+from .localfiles import read_private_json, write_private_gzip
 
 FORMAT = 2                   # 2: days also keep their booked part (ChargeType); older files are read again
 BOOKED_CHARGES = ("purchase", "refund")  # ChargeType values that are payments, not usage
 FRESH_SECONDS = 6 * 3600     # older than this, the next view rereads the last SETTLE_DAYS
 SETTLE_DAYS = 3              # Azure can still change a day's cost this long after it
+OUTDATED_DAYS = 1            # a stored entry whose last day is older than this isn't shown until reread
 RECENT_DAYS = 30
 REFUSED_SECONDS = 6 * 3600   # a subscription whose costs were refused is asked again after this (or Refresh access)
 PARALLEL = 4                 # Cost Management throttles by data read; more at once only meets 429s sooner
@@ -100,30 +98,14 @@ class Store:
     # ---- disk
 
     def _load(self):
-        try:
-            check_file(self.path, "Cost cache")  # one another account could swap isn't read
-            with gzip.open(self.path, "rt", encoding="utf-8") as handle:
-                data = json.load(handle)
-            if data.get("format") == FORMAT:
-                return data
-        except (OSError, ValueError):
-            pass
-        return {"format": FORMAT, "subs": {}, "refused": {}, "failed": {}}
+        data = read_private_json(self.path, "Cost cache")
+        return data if data and data.get("format") == FORMAT else {"format": FORMAT, "subs": {}, "refused": {}, "failed": {}}
 
     def save(self):
         with self._lock:
             text = json.dumps(self._data, separators=(",", ":"))
             self._dirty = 0
-        private_dir(self.path.parent)
-        handle, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".costs-", suffix=".tmp")
-        try:
-            os.chmod(temp, 0o600)
-            with os.fdopen(handle, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as out:
-                out.write(text.encode("utf-8"))
-            os.replace(temp, self.path)
-        except BaseException:
-            Path(temp).unlink(missing_ok=True)
-            raise
+        write_private_gzip(self.path, text)
 
     def clear(self):
         """Forget everything, in memory and on disk (the account menu's Clear cached data)."""
@@ -175,8 +157,11 @@ class Store:
         return out
 
     def has_recent(self, sub):
+        """Stored and current enough to show: its days reach yesterday. An older entry (Cost not opened for days) waits
+        for its reread, a few days' query, so last 7 days and this month are never measured against missing days."""
         entry = self.entry(sub)
-        return bool(entry and "recent_read" in entry)
+        return bool(entry and "recent_read" in entry
+                    and entry.get("to", "") >= (self._today() - timedelta(days=OUTDATED_DAYS)).isoformat())
 
     # ---- reading Azure
 

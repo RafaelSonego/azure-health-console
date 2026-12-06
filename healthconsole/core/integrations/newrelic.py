@@ -18,6 +18,7 @@ SECRET_FIELDS = ("api_key",)
 _COMMENT = re.compile(r"#[^\n]*")
 _STRING = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"')
 _OPERATION = re.compile(r"(?:^|[},\s])(mutation|subscription)\b")  # GraphQL reads a comma as a space
+_READ_START = re.compile(r"\s*(query\b|\{)")  # a document that opens with anything else is refused
 
 
 class NewRelicError(ProviderError):
@@ -35,8 +36,8 @@ def check_read_only(method, url, body):
     query = (body or {}).get("query")
     if not isinstance(query, str) or not query.strip():
         raise WriteBlocked("A NerdGraph request needs a query.")
-    code = _STRING.sub('""', _COMMENT.sub("", query))  # names inside strings don't count
-    if _OPERATION.search(code):
+    code = _STRING.sub('""', _COMMENT.sub("", query)).replace("\ufeff", " ")  # GraphQL ignores a BOM like a space
+    if not _READ_START.match(code) or _OPERATION.search(code):
         raise WriteBlocked("Only NerdGraph queries are allowed; mutations and subscriptions are refused.")
 
 

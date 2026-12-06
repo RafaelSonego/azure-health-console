@@ -424,24 +424,28 @@ def _normalise_region(name):
 
 def _service_health(client, nodes, warnings):
     subscriptions = sorted({node.subscription_id for node in nodes if node.subscription_id})
-    regions = {_normalise_region(node.location) for node in nodes}
-    if not subscriptions:
-        return []
     try:
-        rows = client.query(
-            "ServiceHealthResources"
-            " | where type =~ 'microsoft.resourcehealth/events'"
-            " | where tostring(properties.Status) =~ 'Active'"
-            " | where tostring(properties.EventType) in ('ServiceIssue', 'PlannedMaintenance')"
-            " | project trackingId=tostring(properties.TrackingId), title=tostring(properties.Title),"
-            " eventType=tostring(properties.EventType), impact=properties.Impact,"
-            " lastUpdate=tostring(properties.LastUpdateTime)",
-            subscriptions=subscriptions,
-        )
+        return service_health_events(client, subscriptions, {_normalise_region(node.location) for node in nodes})
     except ArmError as error:
         warnings.append(f"Couldn't read Service Health: {str(error)[:200]}")
         return []
 
+
+def service_health_events(client, subscriptions, regions=None):
+    """Active service issues and planned maintenance in `subscriptions`, one per title; `regions` keeps only those
+    touching one of them (or global). Raises ArmError when Service Health can't be read."""
+    if not subscriptions:
+        return []
+    rows = client.query(
+        "ServiceHealthResources"
+        " | where type =~ 'microsoft.resourcehealth/events'"
+        " | where tostring(properties.Status) =~ 'Active'"
+        " | where tostring(properties.EventType) in ('ServiceIssue', 'PlannedMaintenance')"
+        " | project trackingId=tostring(properties.TrackingId), title=tostring(properties.Title),"
+        " eventType=tostring(properties.EventType), impact=properties.Impact,"
+        " lastUpdate=tostring(properties.LastUpdateTime)",
+        subscriptions=sorted(subscriptions),
+    )
     events = {}
     for row in rows:
         services, impacted = set(), set()
@@ -449,7 +453,7 @@ def _service_health(client, nodes, warnings):
             services.add(impact.get("ImpactedService") or "")
             for region in impact.get("ImpactedRegions") or []:
                 impacted.add(region.get("ImpactedRegion") or "")
-        relevant = {r for r in impacted if _normalise_region(r) in regions or r.lower() == "global"}
+        relevant = {r for r in impacted if regions is None or _normalise_region(r) in regions or r.lower() == "global"}
         if impacted and not relevant:
             continue
         # Azure often raises several events (tracking IDs) with one title; show them as one.
@@ -505,6 +509,8 @@ def _metric_signals(client, node, options, profile, rules):
     for check in checks:
         definition = definitions.get(check.spec.name.lower())
         if not definition:
+            if check.spec.when_present:
+                continue
             signals.append(Signal(check.source, check.spec.name, INFO,
                                   "Metric isn't available on this resource."))
             continue
@@ -526,6 +532,7 @@ def _metric_signals(client, node, options, profile, rules):
         definition = definitions[check.spec.name.lower()]
         signal = _evaluate(check, current.get(key), baseline.get(key), definition["unit"], options)
         signal.label = definition.get("label") or ""
+        signal.aggregation, signal.window_minutes = check.spec.aggregation, options.window_minutes
         signals.append(signal)
     return signals
 

@@ -88,12 +88,12 @@ def http():
     return app.test_client()
 
 
-def test_the_route_returns_the_svg_or_a_page_and_refuses_a_bad_body():
+def test_the_route_returns_only_the_svg_and_refuses_a_bad_body():
     client = http()
     reply = client.post("/api/diagram", json={"snapshot": snapshot()})
     assert reply.status_code == 200 and reply.mimetype == "image/svg+xml" and b"dg-node" in reply.data
-    page = client.post("/api/diagram", json={"snapshot": snapshot(), "page": True, "title": "rg"})
-    assert page.mimetype == "text/html" and b"<svg" in page.data and b"Fit" in page.data
+    old_tab = client.post("/api/diagram", json={"snapshot": snapshot(), "page": True, "title": "rg"})
+    assert old_tab.mimetype == "image/svg+xml"  # the view-only page of its own is gone: the full screen button replaces it
     assert client.post("/api/diagram", json={"snapshot": {"nodes": "x"}}).status_code == 400
     assert client.post("/api/diagram", json={"snapshot": {"nodes": [{"id": 1}], "edges": []}}).status_code == 400
 
@@ -122,10 +122,9 @@ def test_a_shared_identity_keeps_its_own_box():
     assert ID not in folded["hidden"] and folded["via"] == {}
 
 
-def test_the_registry_sits_with_hosting_and_the_new_tab_can_focus():
+def test_the_registry_sits_with_hosting():
     from healthconsole.core import taxonomy
     assert taxonomy.tier("Microsoft.ContainerRegistry/registries") == "platform"
-    assert "function diagramFocus" in diagram.page("<svg></svg>", "t")
 
 
 def test_browse_rows_say_their_band_and_whether_they_are_plumbing():
@@ -133,7 +132,7 @@ def test_browse_rows_say_their_band_and_whether_they_are_plumbing():
     aks = inventory._resource({"id": AKS, "name": "aks", "type": "microsoft.containerservice/managedclusters"})
     nic = inventory._resource({"id": NIC, "name": "nic", "type": "microsoft.network/networkinterfaces"})
     acr = inventory._resource({"id": ACR, "name": "acr", "type": "microsoft.containerregistry/registries"})
-    assert (aks["tier_rank"], aks["plumbing"]) == (1, False) and acr["tier_rank"] == 2 and nic["plumbing"] is True
+    assert (aks["tier_rank"], aks["plumbing"]) == (2, False) and acr["tier_rank"] == 3 and nic["plumbing"] is True
 
 
 def _segments(path):
@@ -213,10 +212,9 @@ def test_the_printable_report_and_the_new_tab_use_the_diagram():
                     edges=[Edge(ACR, KV, "uses vault")])
     html = report.to_html(snap, printable=True)
     assert 'class="dg"' in html and f'data-id="{KV}"' in html
-    assert "data-p=" in diagram.page("<svg></svg>", "t")  # the Problems button
 
 
-def test_report_and_diagram_tabs_run_only_their_own_script():
+def test_the_printable_report_runs_only_its_own_script():
     import base64
     import hashlib
     from healthconsole.core import report
@@ -229,23 +227,20 @@ def test_report_and_diagram_tabs_run_only_their_own_script():
     def digest(script):
         return base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
 
-    page = diagram.page('<svg><text>&lt;script&gt;</text></svg>', "t")
-    hashes, csp = allowed(page)
-    scripts = re.findall(r"<script>([\s\S]*?)</script>", page)
-    assert len(scripts) == 1 and hashes == {digest(scripts[0])} and "default-src 'none'" in csp
     snap = Snapshot(root_id="/subscriptions/s", tenant_id="t", taken_by="me", taken_at="now", depth=1, kind="group",
                     title="t", nodes=[], edges=[])
     printable = report.to_html(snap, printable=True)
-    assert allowed(printable)[0] == {digest(report.PRINT_JS)} and "onclick" not in printable
+    hashes, csp = allowed(printable)
+    scripts = re.findall(r"<script>([\s\S]*?)</script>", printable)
+    assert scripts == [report.PRINT_JS] and hashes == {digest(report.PRINT_JS)} and "default-src 'none'" in csp
+    assert "onclick" not in printable
     assert "script-src 'none'" in allowed(report.to_html(snap))[1]
 
 
 def test_colours_come_only_from_the_consoles_theme():
     css = (diagram.STATIC / "style.css").read_text()
     assert not re.search(r"#[0-9a-fA-F]{3,6}\b", diagram.STYLE)  # the diagram has no colours of its own
-    page = diagram.page("<svg></svg>", "t")
-    assert "--tier-compute" in page and "prefers-color-scheme: dark" in page  # the page carries the theme, both modes
-    light = diagram.theme_css(light_only=True)
+    light = diagram.theme_css()
     assert light.startswith(":root {") and "--tier-compute" in light and "prefers-color-scheme" not in light
     assert light in css  # read from style.css, not a copy
 
@@ -254,8 +249,6 @@ def test_each_box_says_what_a_filter_can_match_including_what_people_call_its_ty
     svg = diagram.render_svg(snapshot())
     aks = re.search(r'data-id="' + re.escape(AKS) + r'" data-search="([^"]+)"', svg).group(1)
     assert "aks" in aks and "kubernetes" in aks and "k8s" in aks  # name, label, and the alias from taxonomy
-    page = diagram.page(svg, "t")
-    assert "data-f" in page and "focus.filter" in page
 
 
 def test_the_console_search_and_the_diagram_filter_share_the_type_names():

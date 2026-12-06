@@ -48,6 +48,7 @@ const SETTING_LABELS = {
   "triage.scope": "When the page opens", "triage.auto_refresh_minutes": "Refresh Triage by itself", "triage.changes_hours": "Changes shown on problems, looking back (hours)",
   "triage.include_system_changes": "Include changes made by Azure itself", "triage.secret_scan_max_vaults": "Scan Key Vaults automatically up to (vaults)",
   "triage.azure_status_feed": "Read the public Azure status feed", "updates.check": "Tell me when a new version is out",
+  "page.remember_views": "Open where I left off",
   "graph.auto": "Draw dependencies on every click", "graph.depth": "Hops to follow", "graph.max_nodes": "Stop drawing at (resources)",
   "graph.inbound": "Also find what points at a resource", "graph.inbound_limit": "At most this many inbound resources",
   "graph.inbound_scope": "Where to look for inbound references", "graph.refresh_minutes": "Check the graph again by itself",
@@ -64,7 +65,7 @@ const SETTING_LABELS = {
   "aks.hpa_overshoot_percent": "HPA metric far over its target at (% of the target)", "aks.pool_requests_percent": "Node pool nearly full at (% of allocatable requested)",
   "aks.restarts_warning": "Restarts turn yellow from", "aks.leftover_hours": "Failed pods are left over after (hours)",
   "aks.rollout_hours": "A rollout is recent within (hours)", "aks.node_image_warning_days": "Node image turns yellow at (days old)",
-  "aks.node_image_critical_days": "Node image turns red at (days old)",
+  "aks.node_image_critical_days": "Node image turns red at (days old)", "aks.host_events_days": "Azure host events on Nodes, read back (days)",
   "aks.restarts_look_back_hours": "Look back's default for restarts", "aks.oom_look_back_hours": "Look back's default for OOM kills",
   "aks.events_look_back_hours": "Look back's default for warning events",
   "aks.oom_near_limit_percent": "OOM kill: probably its own limit at (% of the limit)", "aks.oom_node_full_percent": "OOM kill: probably the node at (% of node memory)",
@@ -95,7 +96,7 @@ const OPTION_LABELS = {
     { 1: "1 hour", 6: "6 hours", 24: "24 hours", 72: "3 days", 168: "7 days", 336: "14 days", 720: "30 days" }])),
   persona: { "": "ask on first run" },
 };
-const PANE_OF = { updates: "general", triage: "general", summary: "general", alerts: "general", audit: "general", health: "thresholds", network: "thresholds", alert_check: "thresholds", cost: "thresholds", vulnerabilities: "thresholds",
+const PANE_OF = { updates: "general", page: "general", triage: "general", summary: "general", alerts: "general", audit: "general", app_roles: "general", secrets: "general", health: "thresholds", network: "thresholds", alert_check: "thresholds", cost: "thresholds", vulnerabilities: "thresholds",
   appinsights: "thresholds", security: "thresholds", graph: "graph", aks: "aks", files: "files", persona: "persona", logs: "files" };
 
 function settingRows(fields) {
@@ -206,7 +207,9 @@ function renderSettings() {
       <h3>Triage</h3>${settingRows(bySection("general", "triage"))}
       <h3>Summary</h3>${settingRows(bySection("general", "summary"))}
       <h3>Alerts</h3>${settingRows(bySection("general", "alerts"))}
-      <h3>Access audit</h3>${settingRows(bySection("general", "audit"))}
+      <h3>Secrets</h3>${settingRows(bySection("general", "secrets"))}
+      <h3>Access audit</h3>${settingRows(bySection("general", "audit"))}${settingRows(bySection("general", "app_roles"))}
+      <h3>Page</h3>${settingRows(bySection("general", "page"))}
       <h3>Updates</h3>${settingRows(bySection("general", "updates"))}
     </div>
     <div class="settings-section" data-pane="thresholds">${THRESHOLD_SECTIONS.map(([section, title]) =>
@@ -307,6 +310,7 @@ $("settings-save").addEventListener("click", async () => {
   try {
     const result = await api("api/settings", { method: "POST", body: { values } });
     state.settings = result.settings;
+    if ("page.remember_views" in values) state.rememberViews = values["page.remember_views"] === true;  // applies now (a reset is off)
     await loadPersonas();  // a new Open as applies now, not only at the next start
     renderSettings();
     $("settings-message").innerHTML = `<p class="message">Saved and applied. The previous file is kept as ${esc(result.backup)}.</p>`;

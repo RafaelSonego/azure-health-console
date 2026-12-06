@@ -1,0 +1,148 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storefront-web
+  namespace: shop-demo
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: storefront-web}
+  template:
+    metadata:
+      labels: {app: storefront-web}
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      containers:
+        - name: web
+          image: nginx:1.29-alpine
+          ports: [{containerPort: 80}]
+          readinessProbe: {httpGet: {path: /, port: 80}}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 64Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: image-resizer
+  namespace: shop-demo
+spec:
+  replicas: 6
+  selector:
+    matchLabels: {app: image-resizer}
+  template:
+    metadata:
+      labels: {app: image-resizer}
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      containers:
+        - name: resizer
+          image: busybox:1.37
+          command: ["sh", "-c", "sleep 20; tail /dev/zero"]
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 128Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart-api
+  namespace: shop-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: cart-api}
+  template:
+    metadata:
+      labels: {app: cart-api}
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      containers:
+        - name: api
+          image: busybox:1.37
+          command: ["sh", "-c", "echo 'connecting to cart-db:5432'; sleep 5; echo 'FATAL: connection refused' >&2; exit 1"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 32Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-api
+  namespace: shop-demo
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: payments-api}
+  template:
+    metadata:
+      labels: {app: payments-api}
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      containers:
+        - name: api
+          image: nginx:1.29-alpine
+          readinessProbe: {httpGet: {path: /healthz, port: 80}, periodSeconds: 10}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 64Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics-worker
+  namespace: shop-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: analytics-worker}
+  template:
+    metadata:
+      labels: {app: analytics-worker}
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      containers:
+        - name: worker
+          image: busybox:1.37
+          command: ["sleep", "infinity"]
+          resources:
+            requests: {cpu: "64", memory: 1Gi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nightly-import
+  namespace: shop-demo
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      restartPolicy: Never
+      containers:
+        - name: import
+          image: busybox:1.37
+          command: ["sh", "-c", "echo 'reading feed'; echo 'ERROR: feed file missing' >&2; exit 2"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cache-warmer
+  namespace: shop-demo
+spec:
+  schedule: "*/10 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          nodeSelector: {kubernetes.azure.com/agentpool: apps}
+          restartPolicy: OnFailure
+          containers:
+            - name: warm
+              image: busybox:1.37
+              command: ["sh", "-c", "echo warmed"]

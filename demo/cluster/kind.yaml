@@ -1,0 +1,12 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: healthconsole-demo
+nodes:
+  - role: control-plane
+  - role: worker
+    labels:
+      kubernetes.azure.com/agentpool: apps
+      kubernetes.azure.com/mode: user
+      node.kubernetes.io/instance-type: Standard_D4ds_v5
+      topology.kubernetes.io/zone: canadacentral-1
+      kubernetes.azure.com/node-image-version: AKSUbuntu-2404gen2containerd-202611.10.0

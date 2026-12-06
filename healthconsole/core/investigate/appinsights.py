@@ -10,6 +10,31 @@ from .source import (MAX_LINES, MAX_OPERATIONS, MAX_SAMPLES, MAX_SPANS, SEVERITI
 
 STACK_CHARS = 8000
 
+
+def _frame(f):
+    where = f"{f.get('fileName')}:{f.get('line')}" if f.get("fileName") and f.get("line") else f.get("fileName") or ""
+    return f"  at {f.get('method') or '?'}{f' ({where})' if where else ''}"
+
+
+def exception_parts(row):
+    """An exception span's cause (the innermost exception: a host's wrapper such as Functions' RpcException only says
+    a call failed), its chain outer to inner, and a readable stack instead of `parsedStack` JSON. Other spans: stack only."""
+    try:
+        details = json.loads(row.get("exc_details") or "[]")
+    except ValueError:
+        details = []
+    if not isinstance(details, list) or not details:
+        return {"stack": (row.get("stack") or "")[:STACK_CHARS]}
+    parts = [d for d in details if isinstance(d, dict)]
+    chain = [f"{d.get('type') or '?'}: {d.get('message') or ''}".strip() for d in parts]
+    stack = []
+    for d in parts:
+        frames = d.get("rawStack") or "\n".join(_frame(f) for f in d.get("parsedStack") or [] if isinstance(f, dict))
+        if frames:
+            stack.append(f"{d.get('type') or '?'}: {d.get('message') or ''}\n{frames}")
+    return {"cause": chain[-1] if len(chain) > 1 else "", "chain": chain, "stack": "\n\n".join(stack)[:STACK_CHARS]}
+
+
 # Counts are sum(itemCount), not count(): a sampled row stands for itemCount requests.
 OPERATIONS = ("requests | summarize total=sum(itemCount), failed=sumif(itemCount, success == false), "
               "codes=make_set_if(resultCode, success == false, 5), last_seen=maxif(timestamp, success == false), "
@@ -87,7 +112,7 @@ SPAN_TABLES = {
                  "role=cloud_RoleName, instance=cloud_RoleInstance, success='False', duration_ms=real(null), code='', "
                  "target=method, message=coalesce(outerMessage, innermostMessage), "
                  "stack=coalesce(tostring(details[0].rawStack), tostring(details[0].parsedStack)), "
-                 "severity=severityLevel, id=itemId, parent=operation_ParentId",
+                 "severity=severityLevel, id=itemId, parent=operation_ParentId, exc_details=tostring(details)",
     "trace": "traces | where operation_Id == {id} | project timestamp, span_kind='trace', name='', role=cloud_RoleName, "
              "instance=cloud_RoleInstance, success='', duration_ms=real(null), code='', target='', message, stack='', "
              "severity=severityLevel, id=itemId, parent=operation_ParentId",
@@ -258,8 +283,8 @@ class AppInsightsSource(TraceSource):
         spans, errors = [], []
         for query, rows, error in parts:
             errors += [error] if error else []
-            spans += [{**r, "source": query["label"], "gateway": query["component_id"] != self.component_id,
-                       "stack": (r.get("stack") or "")[:STACK_CHARS],
+            spans += [{**{k: v for k, v in r.items() if k != "exc_details"}, **exception_parts(r),
+                       "source": query["label"], "gateway": query["component_id"] != self.component_id,
                        "severity": SEVERITIES.get(r.get("severity"), r.get("severity"))} for r in rows]
         return {"rows": tree(spans), "truncated": any(len(r) >= MAX_SPANS for _, r, _ in parts),
                 "queries": _public(queries), "errors": errors}

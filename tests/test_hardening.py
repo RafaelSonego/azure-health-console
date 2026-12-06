@@ -319,11 +319,12 @@ def test_a_profile_whose_critical_comes_before_its_warning_is_refused(operator, 
                                                   "warn": warn, "crit": crit}]})
 
 
-def test_cost_and_audit_caches_another_account_could_swap_are_ignored(tmp_path, monkeypatch):
+def test_stored_caches_another_account_could_swap_are_ignored(tmp_path, monkeypatch):
+    """The cost store, the audit's and the app roles' all read through read_private_json."""
     from healthconsole.core import audit_store
     path = audit_store.path_for(tmp_path, "t", "o")
-    audit_store._save(path, {"format": audit_store.FORMAT, "scopes": {"x": {}}})
-    assert audit_store._load(path)["scopes"] == {"x": {}}
+    localfiles.write_private_json(path, {"format": audit_store.FORMAT, "scopes": {"x": {}}})
+    assert audit_store._load(path)["scopes"] == {"x": {}} and oct(path.stat().st_mode & 0o777) == "0o600"
     monkeypatch.setattr(localfiles, "_mine", lambda: os.getuid() + 1)
     assert audit_store._load(path)["scopes"] == {}
 
@@ -443,3 +444,35 @@ def test_the_release_key_file_is_committed_not_ignored():
         pytest.skip("not a git checkout")
     ignored = subprocess.run(["git", "check-ignore", "-q", "healthconsole/release-signing.pem"], cwd=root)
     assert ignored.returncode == 1  # *.pem is ignored; this public key is the exception, or the export would lack it
+
+
+def test_a_profile_may_be_256_kib_and_not_a_byte_more(tmp_path):
+    folder = tmp_path / "profiles"
+    folder.mkdir()
+    head = "type: microsoft.compute/virtualmachines\nmetrics: []\n#"
+    (folder / "vm.yaml").write_text(head + "x" * (256 * 1024 - len(head)))
+    assert "microsoft.compute/virtualmachines" in profiles.load(folder)
+    (folder / "vm.yaml").write_text(head + "x" * (256 * 1024 - len(head) + 1))
+    with pytest.raises(profiles.ProfileError, match="over the 262,144 "):
+        profiles.load(folder)
+
+
+@pytest.mark.parametrize("metric", [{"aggregation": "Average"}, {"name": "", "aggregation": "Average"},
+                                    {"name": "m", "aggregation": "Mean"}, {"name": "m"}])
+def test_a_metric_needs_a_name_and_a_known_aggregation(metric):
+    with pytest.raises(profiles.ProfileError, match="needs `name` and `aggregation`"):
+        profiles.parse({"type": "t", "metrics": [metric]})
+
+
+@pytest.mark.parametrize("operator", ["GreaterThan", "LessThan"])
+def test_warn_and_crit_may_be_equal(operator):
+    parsed = profiles.parse({"type": "T", "metrics": [{"name": "m", "aggregation": "Average", "operator": operator,
+                                                      "warn": 50, "crit": 50}]})
+    assert (parsed.type, parsed.metrics[0].warn, parsed.metrics[0].crit) == ("t", 50, 50)
+
+
+def test_state_values_are_compared_in_lower_case():
+    parsed = profiles.parse({"type": "t", "states": [{"path": "properties.state", "healthy": ["Running", 1],
+                                                     "warning": ["Starting"], "critical": ["Failed"]}]})
+    rule = parsed.states[0]
+    assert (rule.healthy, rule.warning, rule.critical) == (["running", "1"], ["starting"], ["failed"])

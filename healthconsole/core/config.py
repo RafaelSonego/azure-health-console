@@ -33,7 +33,7 @@ DEFAULTS = {
     "aks": {"kubeconfig_paths": [], "fetch_credentials": True, "memory_near_limit_percent": 85, "cpu_near_limit_percent": 80,
             "cpu_above_request_percent": 90, "cpu_idle_percent": 30, "hpa_target_high_percent": 85, "hpa_near_max_percent": 80,
             "hpa_overshoot_percent": 150, "pool_requests_percent": 80, "restarts_warning": 5, "leftover_hours": 24,
-            "rollout_hours": 24, "node_image_warning_days": 60, "node_image_critical_days": 180,
+            "rollout_hours": 24, "node_image_warning_days": 60, "node_image_critical_days": 180, "host_events_days": 30,
             "restarts_look_back_hours": 1, "oom_look_back_hours": 24, "events_look_back_hours": 1,
             "oom_near_limit_percent": 90, "oom_node_full_percent": 95},
     # When an App Insights component's last hour counts as worse than the same hour last week (Triage, Investigate,
@@ -53,6 +53,9 @@ DEFAULTS = {
     "personas": {},
     "persona": "",
     "updates": {"check": True},
+    "page": {"remember_views": False},
+    "app_roles": {"refresh_hours": 12},
+    "secrets": {"refresh_hours": 3},
     # Access audit: actions and data actions that don't count (config.example.yaml says why each).
     "audit": {"keep_days": 7, "ignore_actions": [
         "Microsoft.Support/*", "*/*download*/action", "Microsoft.Insights/alertRules/*", "Microsoft.Resources/deployments/*",
@@ -67,7 +70,7 @@ DEFAULTS = {
 # One ServiceNow connection's settings; `servicenow` is a list of these, each with a unique name.
 SERVICENOW_DEFAULTS = {"name": "ServiceNow", "enabled": False, "instance": "", "auth": "basic", "username": "",
                        "client_id": "", "tables": ["incident", "change_request", "task_ci", "change_task", "em_alert", "em_event"],
-                       "incident_filter": "active=true^state!=6",
+                       "incident_filter": "active=true", "include_resolved": False,
                        "match_fields": ["short_description", "description", "cmdb_ci.name"], "max_records": 500,
                        "change_history_days": 30, "change_ahead_days": 14, "change_max_records": 5000,
                        "incident_max_records": 2000,
@@ -77,6 +80,9 @@ SERVICENOW_DEFAULTS = {"name": "ServiceNow", "enabled": False, "instance": "", "
 SERVICENOW_TABLES = {"incident": "Incidents", "change_request": "Change requests",
                      "task_ci": "Change requests' affected CIs", "change_task": "Change tasks",
                      "em_alert": "Event Management alerts", "em_event": "Event Management events"}
+# How Settings groups them; in each group after the first table, the rest only add to it.
+SERVICENOW_TABLE_GROUPS = [["Incidents", ["incident"]], ["Changes", ["change_request", "change_task", "task_ci"]],
+                           ["Event Management", ["em_alert", "em_event"]]]
 SERVICENOW_AUTH = ("basic", "oauth_browser", "oauth_client")
 MONITOR_TYPES = ("newrelic", "datadog", "grafana")
 # Each monitoring tool's settings (secrets live in the OS keychain, never here).
@@ -189,6 +195,14 @@ SCHEMA = [
     ("audit", "keep_days", "int",
      "Access audit: keep its last result per scope on this machine this many days, so it opens at once with its age "
      "shown; Refresh reads it again. 0 keeps nothing. Readable only by you; Clear cached data removes it."),
+    ("secrets", "refresh_hours", "int",
+     "Secrets → Key Vaults: each vault's list (names and expiry dates, never values) is kept on this machine and read "
+     "again when Secrets opens once older than this many hours (1 to 168); Refresh reads them all at once. Readable "
+     "only by you; Clear cached data removes them."),
+    ("app_roles", "refresh_hours", "int",
+     "Apps' roles across the tenant (Secrets → all in the tenant, Access audit → whole tenant, an app's check): kept on "
+     "this machine and read again in the background once older than this many hours (1 to 168); Refresh reads them "
+     "at once. Readable only by you; Clear cached data removes them."),
     ("alerts", "history_hours", "int",
      "How long the Alerts bar keeps the console's own alerts, in hours (1 to 168). Kept in memory, at most 500 per "
      "sign-in: a restart clears them."),
@@ -215,6 +229,8 @@ SCHEMA = [
     ("aks", "rollout_hours", "int", "A rollout within this many hours shows on its workload as recent."),
     ("aks", "node_image_warning_days", "int", "A node pool's OS image this many days old turns yellow (Nodes and Security)."),
     ("aks", "node_image_critical_days", "int", "...and red at this age."),
+    ("aks", "host_events_days", "int", "Nodes: how many days of Azure's own events about each node's VM to read "
+     "(1 to 90; Azure keeps 90). A failing host is announced about 30 days ahead."),
     ("aks", "restarts_look_back_hours", LOOK_BACK_HOURS, "Workloads' Look back on *default*: restarts are counted over this many hours."),
     ("aks", "oom_look_back_hours", LOOK_BACK_HOURS, "...OOM kills are listed over this many hours (Container Insights and the monitoring tool)."),
     ("aks", "events_look_back_hours", LOOK_BACK_HOURS, "...warning events are listed over this many hours."),
@@ -237,6 +253,10 @@ SCHEMA = [
     ("summary", "compare_hours", "int",
      "Summary's What changed compares with the summary from at least this many hours ago (24 = since yesterday)."),
     ("summary", "keep_days", "int", "Summary: how many days of summaries are kept on this machine for What changed."),
+    ("page", "remember_views", "bool",
+     "Open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security "
+     "pages, kept in this browser. Off: each opens on its first view (What's wrong now, Overview, problems open), and a "
+     "place is kept only while you stay on that resource. Your theme, layout, sorting and time windows are kept either way."),
     ("updates", "check", "bool",
      "Ask PyPI, once every 6 hours while the page is open, whether a newer version is out, and say so in the account "
      "menu. Nothing about you is sent; off for machines that can't reach PyPI or teams that pin a version."),
@@ -274,8 +294,14 @@ def _check_types(settings, where):
             raise ConfigError(f"{where}: {label} must be one of {list(kind)} (got {value!r}).")
     if not 1 <= settings["logs"]["keep_days"] <= 365:
         raise ConfigError(f"{where}: logs.keep_days must be 1 to 365 (got {settings['logs']['keep_days']}).")
+    if not 1 <= settings["secrets"]["refresh_hours"] <= 168:
+        raise ConfigError(f"{where}: secrets.refresh_hours must be 1 to 168 (got {settings['secrets']['refresh_hours']}).")
+    if not 1 <= settings["app_roles"]["refresh_hours"] <= 168:
+        raise ConfigError(f"{where}: app_roles.refresh_hours must be 1 to 168 (got {settings['app_roles']['refresh_hours']}).")
     if not 1 <= settings["alerts"]["history_hours"] <= 168:
         raise ConfigError(f"{where}: alerts.history_hours must be 1 to 168 (got {settings['alerts']['history_hours']}).")
+    if not 1 <= settings["aks"]["host_events_days"] <= 90:
+        raise ConfigError(f"{where}: aks.host_events_days must be 1 to 90 (got {settings['aks']['host_events_days']}).")
     check = settings["alert_check"]
     if not 1 <= check["days"] <= 30:
         raise ConfigError(f"{where}: alert_check.days must be 1 to 30 (got {check['days']}).")
@@ -392,7 +418,7 @@ def _check_integrations(integrations, where):
     for index, sn in enumerate(integrations["servicenow"]):
         label = f"integrations.servicenow[{index}]"
         for key, kind in (("name", str), ("enabled", bool), ("instance", str), ("username", str), ("client_id", str),
-                          ("incident_filter", str), ("max_records", int), ("change_history_days", int),
+                          ("incident_filter", str), ("include_resolved", bool), ("max_records", int), ("change_history_days", int),
                           ("change_ahead_days", int), ("change_max_records", int), ("incident_max_records", int)):
             if not isinstance(sn.get(key), kind) or (kind is int and isinstance(sn.get(key), bool)):
                 raise ConfigError(f"{where}: {label}.{key} has the wrong type (got {sn.get(key)!r}).")
@@ -553,6 +579,11 @@ def entry_keys(settings, tenant, wildcard=False):
     """The `tenants` keys this tenant's settings are under, best first: its ID, domain, display name (then "*")."""
     names = (tenant.get("id"), tenant.get("domain"), tenant.get("name")) + (("*",) if wildcard else ())
     return [n.lower() for n in names if n and n.lower() in settings["tenants"]]
+
+
+def tenants_with_scopes(settings):
+    """The `tenants` keys (ID, domain or name) holding saved scopes: the page offers them when a tenant has no subscription."""
+    return sorted(k.lower() for k, entry in settings["tenants"].items() if k != "*" and (entry or {}).get("saved_scopes"))
 
 
 def tenant_integrations(settings, tenant):
