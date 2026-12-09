@@ -94,6 +94,8 @@ function renderWatchlist() {
   const items = state.watchItems || [];
   $("watchlist-meta").textContent = `${items.length} item(s) · saved in ${state.watchlistPath || "your watchlist file"}`;
   renderWatchRuleLine();
+  $("watch-check").disabled = !items.length;  // nothing to check yet: say so, not a button that does nothing
+  $("watch-check").title = items.length ? "Check everything on the Watchlist now" : "Add something to the Watchlist first";
   if (!items.length) {
     $("watchlist-body").innerHTML = `<p class="muted">Nothing on the Watchlist yet. Search above, or click
       <strong>+ Watch</strong> next to any resource or resource group: in Triage, search results, Browse, Secrets or a resource's details.</p>`;
@@ -147,7 +149,7 @@ $("watchlist-body").addEventListener("click", async (event) => {
     return;
   }
   const row = event.target.closest("tr[data-open]");
-  if (row) startSnapshot(JSON.parse(row.dataset.open));
+  if (row) openResource(JSON.parse(row.dataset.open));
 });
 $("watch").addEventListener("click", () => state.target && toggleWatch(currentTargetItem()));
 

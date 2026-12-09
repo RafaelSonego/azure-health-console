@@ -319,8 +319,10 @@ def _detector_signals(client, node):
             text = next((i["text"] for i in item["insights"] if i["status"] == item["status"]), item["title"])
             where = f"Azure 'Diagnose and solve problems' > {item['category'] or 'detectors'}, last 24 h"
             rated = " Azure rates it critical." if item["status"] == CRITICAL else ""
+            times = item.get("times") or []
             # Detectors look back 24 h and mix in best practices, so they never colour a resource red alone.
-            signals.append(Signal("detector", item["title"], WARNING, f"{text[:200]} ({where}).{rated}"))
+            signals.append(Signal("detector", item["title"], WARNING, f"{text[:200]} ({where}).{rated}",
+                                  at=times[-1] if times else ""))
     return signals
 
 

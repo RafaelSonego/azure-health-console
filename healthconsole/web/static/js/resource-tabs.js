@@ -4,16 +4,30 @@ function noticesHtml(texts) {
   return (texts || []).map(noticeHtml).join("");
 }
 
+// Keyed by the lower-case ID: Triage's matches and a check's resource can spell the same ID differently.
 async function exploreGet(view, node, params = {}) {
-  const key = `${node.id}|${view}|${JSON.stringify(params)}`;
+  const key = `${node.id.toLowerCase()}|${view}|${JSON.stringify(params)}`;
   if (!exploreCache.has(key)) {
+    exploreAt.set(key, Date.now());
     exploreCache.set(key, api(`api/explore/${view}`, { params: { id: node.id, ...params } })
       .catch((error) => { exploreCache.delete(key); throw error; }));
   }
   return exploreCache.get(key);
 }
 
-function showDetail(nodeId, tab = "overview", { push = false } = {}) {
+// A new check reads again, except detector answers under 10 minutes old: the server keeps them as long, and asking
+// again would only wait on the ones that failed. The tab's Refresh still asks Azure.
+const DIAG_KEEP_MS = 10 * 60000;
+const exploreAt = new Map();
+function clearExploreCache() {
+  for (const key of [...exploreCache.keys()]) {
+    if (key.split("|")[1] === "diagnostics" && Date.now() - (exploreAt.get(key) || 0) < DIAG_KEEP_MS) continue;
+    exploreCache.delete(key);
+    exploreAt.delete(key);
+  }
+}
+
+function showDetail(nodeId, tab = "overview", { push = false, sub = {} } = {}) {
   const node = state.snapshot.nodes.find((n) => n.id === nodeId);
   if (!node) return;
   state.exploreNode = node;
@@ -23,26 +37,33 @@ function showDetail(nodeId, tab = "overview", { push = false } = {}) {
   if (!tabs.some(([key]) => key === tab)) tab = "overview";
   const visible = node.readable ? tabs.filter(([, , when]) => !when || when(node)) : [TABS[0]];
   if (!visible.some(([key]) => key === tab)) tab = "overview";
-  $("detail").innerHTML = `
+  if (state.detailNode !== node.id) {  // a resource opens unfiltered, and on its first views unless page.remember_views
+    Object.assign(state, { aksNsPick: null, aksSystem: false, aksCiHours: "" });
+    forgetViews();
+  }
+  state.detailNode = node.id;
+  state.detailTab = tab;
+  state.subPage = { ...sub };
+  state.subTitle = "";
+  navRecord(push);
+  const checked = state.target && state.target.kind !== "group" && sameId(node.id, state.snapshot.root_id);
+  pageResource(checked ? node : null);
+  $("detail").innerHTML = `${checked ? "" : `
     <div class="explore-head">
-      <div><h3>${esc(node.name)} ${pill(node.status, whyStatus(node))}</h3>
-        <div class="muted">${esc(node.display_type)} · ${esc(node.resource_group)} · ${esc(node.location)}</div></div>
-      <div class="explore-links">${wayBackHtml()}<button type="button" class="link" id="tab-refresh" title="Read this tab again from Azure">Refresh</button>
+      <div>${resourceTitleHtml(node)}</div>
+      <div class="explore-links"><button type="button" class="link" data-tab-refresh title="Read this tab again from Azure">Refresh</button>
         · <a href="${safeHref(portal)}" target="_blank" rel="noopener">Open in portal</a>
-        ${node.id !== state.snapshot.root_id && node.readable ? ' · <a href="#" id="focus-node">Check from here</a>' : ""}
+        ${node.readable ? ' · <a href="#" id="focus-node">Check from here</a>' : ""}
         ${watchButton({ id: node.id, name: node.name, kind: "resource" })}</div>
-    </div>
+    </div>`}
     <nav class="tabs">${tabGroupsHtml(visible, tab)}</nav>
     <div id="tab-body" class="tab-body"></div>`;
   $("detail").classList.remove("hidden");
+  pinUnder($("detail").querySelector(".tabs"), $("detail"), "--tabs-h");
   const focus = $("focus-node");
   if (focus) focus.addEventListener("click", (event) => {
     event.preventDefault();
     startSnapshot({ kind: "resource", id: node.id, name: node.name });
-  });
-  $("tab-refresh").addEventListener("click", () => {
-    for (const key of [...exploreCache.keys()]) if (key.startsWith(`${node.id}|`)) exploreCache.delete(key);
-    freshly(() => renderTab(node, state.detailTab));
   });
   $("detail").querySelector(".tabs").addEventListener("click", (event) => {
     const key = event.target.closest("[data-tab]")?.dataset.tab;
@@ -52,16 +73,26 @@ function showDetail(nodeId, tab = "overview", { push = false } = {}) {
     const button = $("detail").querySelector(`.tabs [data-tab="${key}"]`);
     if (button) button.insertAdjacentHTML("beforeend", tabBadgeHtml(badge));
   }
-  if (state.detailNode !== node.id) {  // a resource opens unfiltered, and on its first views unless page.remember_views
-    Object.assign(state, { aksNsPick: null, aksSystem: false, aksCiHours: "" });
-    forgetViews();
-  }
-  state.detailNode = node.id;
-  state.detailTab = tab;
-  navRecord(push);
   renderTab(node, tab);
   checkDiagnostics(node);
 }
+
+const resourceTitleHtml = (node, { group = true } = {}) => `<h3>${esc(node.name)} ${pill(node.status, whyStatus(node))}</h3>
+  <div class="muted">${esc([node.display_type, group && node.resource_group, node.location].filter(Boolean).join(" · "))}</div>`;
+
+// The checked resource's name and actions join the page's header (D11); anything else open keeps its own header.
+function pageResource(node) {
+  $("res-title").innerHTML = node ? resourceTitleHtml(node, { group: false }) : "";
+  for (const id of ["res-title", "res-refresh", "res-portal"]) $(id).classList.toggle("hidden", !node);
+  if (node) $("res-portal").href = portalUrl({ resource: node.id });
+}
+
+document.addEventListener("click", (event) => {
+  const node = state.exploreNode;
+  if (!event.target.closest("[data-tab-refresh]") || !node) return;
+  for (const key of [...exploreCache.keys()]) if (key.startsWith(`${node.id.toLowerCase()}|`)) exploreCache.delete(key);
+  freshly(() => renderTab(node, state.detailTab));
+});
 
 async function renderTab(node, tab) {
   const body = $("tab-body");
@@ -74,6 +105,7 @@ async function renderTab(node, tab) {
   try {
     await (tab.startsWith("tool-") ? tabTool(node, body, tab.slice(5)) : renderers[tab](node, body));
     fillPimHints(body);
+    landOnTab(node, body);
   } catch (error) {
     const refused = error.payload && error.payload.kind === "access";
     if (refused) noteBlocked(node.id, node.name, error.payload.required);
@@ -98,7 +130,8 @@ function portalUrl(link) {
 }
 
 // Rows and cards open only from a control in them, never from a stray click (selecting text, misclicks).
-const browseButtonHtml = (label = "Open in Browse") => `<button type="button" class="link open-browse" data-go>${esc(label)}</button>`;
+const browseButtonHtml = (label = "Open", { title = "Open its page in Browse" } = {}) => `<button type="button" class="link open-browse" data-go${
+  title ? ` title="${esc(title)}"` : ""}>${esc(label)}</button>`;
 document.addEventListener("click", (event) => {
   if (event.target.closest("tr[data-open], li[data-open], li[data-show-view]")
     && !event.target.closest("button, a, input, select, label, summary")) event.stopPropagation();
@@ -129,6 +162,9 @@ function dayTime(iso) {
   if (days === 1) return `Yesterday ${clockText}`;
   return `${when.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} ${clockText}`;
 }
+
+// dayTime inside a sentence: "since yesterday 11:58 AM".
+const midSentence = (text) => text.replace(/^(Today|Yesterday)\b/, (word) => word.toLowerCase());
 
 const SIGNAL_ORDER = { critical: 0, warning: 1, healthy: 2, info: 3, unknown: 4 };
 
@@ -247,7 +283,9 @@ function tabOverview(node, body) {
   // Detectors look back 24 h and mix in best practices, so they get their own folded line, not Needs attention.
   const attention = node.signals.filter((sig) => PROBLEM.has(sig.status) && sig.source !== "detector")
     .sort((a, b) => (SIGNAL_ORDER[a.status] ?? 5) - (SIGNAL_ORDER[b.status] ?? 5));
-  const diagnosed = node.signals.filter((sig) => sig.source === "detector" && PROBLEM.has(sig.status));
+  const diagnosed = node.signals.filter((sig) => sig.source === "detector" && PROBLEM.has(sig.status))
+    .sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  const diagTimed = diagnosed.filter((sig) => sig.at);
   const slots = '<div id="ov-cluster"></div><div id="ov-under"></div><div id="ov-external"></div>';
   body.innerHTML = `${node.readable ? "" : pimSlot(node.id, (node.signals[0] || {}).detail)}
     ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-glance" id="aks-glance">${loading("Reading the nodes and the pods on them…")}</div>` : ""}
@@ -258,7 +296,8 @@ function tabOverview(node, body) {
           : attention.length ? slots + attention.map(attentionRow).join("")
           : `${slots}<p class="ok" id="ov-ok">✓ Nothing needs attention${node.signals.length ? ` · ${node.signals.length} signal(s) checked, all below` : ": no signals for this type"}.</p>`}
         ${diagnosed.length ? `<details class="ov-diag"><summary>Azure's diagnostics found ${diagnosed.length} thing${diagnosed.length === 1 ? "" : "s"}
-          <span class="muted">· last 24 h, problems and best practices mixed</span></summary>${diagnosed.map(attentionRow).join("")}
+          <span class="muted">· last 24 h: ${diagTimed.length} happened${diagTimed.length ? `, latest ${esc(dayTime(diagTimed[0].at))}` : ""},
+          ${diagnosed.length - diagTimed.length} without a time (settings, best practices)</span></summary>${diagnosed.map(attentionRow).join("")}
           <button type="button" class="link" data-goto-tab="diagnostics">All of Azure's diagnostics ›</button></details>` : ""}
         ${node.readable && [AI_TYPE, SITE_TYPE, APIM_TYPE].includes(node.type) ? `<div id="ov-ai-now">${loading("Reading the last hour from Application Insights…")}</div>` : ""}
         <h5 class="ov-sub">${esc(activityTitle())} <span class="muted">last 24 hours, newest first</span></h5>
@@ -291,6 +330,8 @@ function tabOverview(node, body) {
 }
 
 const PROBLEM = new Set(["critical", "warning"]);
+// A badge's colour: red only when something it counts is critical.
+const badgeTone = (items) => (items.some((i) => i.status === "critical") ? "critical" : "warning");
 // Once something else fills Needs attention (an open incident, the cluster now), "Nothing needs attention" can't stay.
 function signalsNoneNote() {
   const ok = $("ov-ok");
@@ -326,12 +367,14 @@ async function renderOverviewEvents(node) {
   if (!state.exploreNode || state.exploreNode.id !== node.id) return;
   // What ServiceNow and the monitoring tools have open for it, each with the key its timeline event carries.
   const open = [];
+  const badgeOpen = (key, from) => { const items = open.slice(from); setTabBadge(key, items.length, badgeTone(items)); };
   for (const r of results) {
+    const from = open.length;
     if (r.kind === "servicenow" && r.raw) {
       for (const i of r.raw.incidents) open.push({ key: snKey(i), status: snStatus(i.priority), badge: snPill(i),
         tool: "ServiceNow", what: `ServiceNow incident · ${[i.priority_label, i.state, i.group].filter(Boolean).join(" · ")}`,
         text: `${i.number} ${i.title}`, url: i.url });
-      setTabBadge("servicenow", r.raw.incidents.length);
+      badgeOpen("servicenow", from);
     } else if (r.raw && r.kind !== "azure") {
       for (const i of r.raw.issues) open.push({ key: toolKey(r.kind, i), status: i.priority === "critical" ? "critical" : i.priority === "warning" ? "warning" : "info",
         tool: r.name, what: `${r.name} issue`, text: i.title || i.id, url: i.url,
@@ -344,7 +387,7 @@ async function renderOverviewEvents(node) {
         && !(e.ids || [e.id]).some((id) => covered.has(id)));
       for (const e of alerting) open.push({ key: `${r.kind}:entity:${e.id}`, status: e.severity, tool: r.name,
         what: `${r.name} entity in ${e.severity}${e.type ? ` · ${e.type}` : ""}`, text: e.name, url: e.url });
-      setTabBadge(`tool-${r.kind}`, r.raw.issues.length + alerting.length);
+      badgeOpen(`tool-${r.kind}`, from);
     }
   }
   // Each item is shown once: whatever another tool has open for it goes in Needs attention, whatever its priority (the
@@ -365,12 +408,11 @@ async function renderOverviewEvents(node) {
     const access = others.filter((e) => e.access && e.status !== "critical");
     const recent = others.filter((e) => !access.includes(e));
     const callers = [...new Set(access.map((e) => e.caller).filter(Boolean))];
-    if (access.length) recent.push({ at: access[0].at, status: "info", source: "Access", folded: true,
+    if (access.length) recent.push({ at: access[0].at, status: "info", source: "Access",
       title: `${access.length} role assignment and PIM operation${access.length === 1 ? "" : "s"}${callers.length === 1 ? ` by ${callers[0]}` : callers.length ? ` by ${callers.length} people` : ""}` });
     recent.sort((a, b) => new Date(b.at) - new Date(a.at));
     box.innerHTML = recent.length ? `${recent.slice(0, 6).map((e) => `<div class="ov-row"><span class="ov-time" title="${esc(new Date(e.at).toLocaleString())}">${esc(dayTime(e.at))}</span>
-        ${pill(e.status)} <span class="ov-text"><span class="muted">${esc(e.source)}</span> ${e.url ? monLink(e.url, e.title) : esc(e.title)}${e.folded
-          ? ` <button type="button" class="link" data-goto-tab="timeline">each on the timeline ›</button>` : ""}</span></div>`).join("")}
+        ${pill(e.status)} <span class="ov-text"><span class="muted">${esc(e.source)}</span> ${e.url ? monLink(e.url, e.title) : esc(e.title)}</span></div>`).join("")}
         <button type="button" class="link ov-more" data-goto-tab="timeline">Open the timeline (${all.length})</button>`
       : `<p class="muted">${all.length ? "Nothing else in the last 24 hours." : "Nothing in the last 24 hours."}</p>${all.length ? `<button type="button" class="link ov-more" data-goto-tab="timeline">Open the timeline (${all.length})</button>` : ""}`;
   }
@@ -385,12 +427,15 @@ async function renderOverviewEvents(node) {
       : above ? '<p class="ok">✓ Nothing else open that names this resource.</p>' : '<p class="ok">✓ Nothing open that names this resource.</p>')
       + unavailable.map((r) => `<p class="muted">${esc(r.name)}: ${esc(r.unavailable)}</p>`).join("");
   }
-  setTabBadge("timeline", all.filter((e) => PROBLEM.has(e.status)).length);
+  const problems = all.filter((e) => PROBLEM.has(e.status));
+  const critical = problems.filter((e) => e.status === "critical").length;
+  setTabBadge("timeline", problems.length, badgeTone(problems), { title: `${problems.length} warning or critical event(s) in the last 24 hours`
+    + `${critical ? `, ${critical} of them critical` : ", none critical"}` });
 }
 
 $("detail").addEventListener("click", (event) => {
   const go = event.target.closest("[data-goto-tab]");
-  if (go && state.exploreNode) { event.preventDefault(); showDetail(state.exploreNode.id, go.dataset.gotoTab); }
+  if (go && state.exploreNode) { event.preventDefault(); openSub(go.dataset.gotoTab); }  // a step in the history, as a tab is
 });
 
 // Key Vaults lead with the list people open them for: every secret and key, expired first.
@@ -658,11 +703,45 @@ async function helpGuides(node, box, portalLink) {
 const DETECTORS_AT_ONCE = 6;
 const FLAGGED = new Set(["critical", "warning"]);
 
-// The Diagnostics tab's count: what Azure's detectors flag (critical or warning, last 24 h).
+// A flagged detector "happened" when Azure gave its finding a time; one without is a setting, a best practice or no data.
+const diagHappened = (r) => FLAGGED.has(r.status) && (r.times || []).length > 0;
+const diagUntimed = (r) => FLAGGED.has(r.status) && !(r.times || []).length;
+// What counts: what happened, plus what Azure rates critical without a time (a duplicate connection, 4xx over 24 h).
+const diagCounted = (r) => diagHappened(r) || (diagUntimed(r) && r.status === "critical");
+const diagLatest = (r) => (r.times || []).at(-1) || "";
+const byLatest = (a, b) => diagLatest(b).localeCompare(diagLatest(a));
+function diagTimesHtml(times) {
+  const shown = [...times].reverse().slice(0, 3).map((t) => `<span title="${esc(new Date(t).toLocaleString())}">${esc(dayTime(t))}</span>`);
+  return shown.join(", ") + (times.length > 3 ? ` <span class="muted">+${times.length - 3} earlier</span>` : "");
+}
+
+// The Diagnostics tab's count: what happened in the last 24 h and critical findings without a time; not untimed warnings.
 function diagnosticsBadge(nodeId, results) {
-  const flagged = results.filter((r) => FLAGGED.has(r.status));
-  setTabBadge("diagnostics", flagged.length, flagged.some((r) => r.status === "critical") ? "critical" : "warning",
-    { nodeId, title: `${flagged.length} of Azure's detectors report a warning or critical finding in the last 24 hours` });
+  const counted = results.filter(diagCounted);
+  const happened = results.filter(diagHappened).length;
+  const untimed = results.filter((r) => diagUntimed(r) && !diagCounted(r)).length;
+  setTabBadge("diagnostics", counted.length, badgeTone(counted),
+    { nodeId, title: `${happened} of Azure's detectors found something that happened in the last 24 hours`
+      + `${counted.length - happened ? `, ${counted.length - happened} a critical finding without a time` : ""}`
+      + `${untimed ? `; not counted: ${untimed} warning(s) without a time (settings, best practices, missing data)` : ""}` });
+}
+
+// One resource's default detectors, `atOnce` at a time, through the tab's own reads (kept, so the tab then opens at once).
+// Returns {supported, why, results}; `progress(done, total)` after each answer.
+async function runDetectors(node, atOnce, progress = () => {}) {
+  const plan = await exploreGet("diagnostics", node, { plan: "1" });
+  if (plan.error) throw new Error(plan.error);
+  if (!plan.supported) return { supported: false, why: plan.unavailable || "", results: [] };
+  const queue = [...plan.detectors], results = [];
+  const worker = async () => {
+    while (queue.length) {
+      const d = queue.shift();
+      results.push(await exploreGet("diagnostics", node, { detector: d.name }).catch(() => ({ ...d, status: "unknown" })));
+      progress(results.length, plan.detectors.length);
+    }
+  };
+  await Promise.all(Array.from({ length: atOnce }, worker));
+  return { supported: true, results };
 }
 
 // Opening a resource runs its default detectors in the background (the tab's own reads, so the tab then opens at once)
@@ -672,16 +751,9 @@ async function checkDiagnostics(node) {
   if (state.diagChecked.has(node.id) || !$("detail").querySelector('.tabs [data-tab="diagnostics"]')) return;
   state.diagChecked.add(node.id);
   try {
-    const plan = await exploreGet("diagnostics", node, { plan: "1" });
-    if (plan.error || !plan.supported) return;
-    const queue = [...plan.detectors], results = [];
-    const worker = async () => {
-      while (queue.length) {
-        const d = queue.shift();
-        results.push(await exploreGet("diagnostics", node, { detector: d.name }).catch(() => ({ status: "unknown" })));
-      }
-    };
-    await Promise.all(Array.from({ length: 3 }, worker));  // fewer at once than the tab: it runs behind what you're reading
+    // fewer at once than the tab: it runs behind what you're reading
+    const { supported, results } = await runDetectors(node, 3);
+    if (!supported) return;
     diagnosticsBadge(node.id, results);
   } catch (error) {
     state.diagChecked.delete(node.id);  // a failed list is tried again on the next visit
@@ -715,17 +787,20 @@ async function tabDiagnostics(node, body, all = false) {
     ${table(t.columns, t.rows.map((r) => r.map((v) => v ?? "")))}
     ${t.total > t.rows.length ? `<p class="muted">First ${t.rows.length} of ${t.total}; the portal has the rest.</p>` : ""}</details>`;
   const item = (r, open) => `<details class="detector" data-detector="${esc(r.name)}" ${open ? "open" : ""}>
-    <summary>${pill(r.status)} ${esc(r.title)} <span class="muted">${esc(r.category)}</span></summary>
+    <summary>${pill(r.status)} ${esc(r.title)} <span class="muted">${esc(r.category)}</span>${(r.times || []).length ? ` <span class="diag-times">· ${diagTimesHtml(r.times)}</span>` : ""}</summary>
     ${r.description ? `<p class="muted">${esc(r.description)}</p>` : ""}
     ${(r.insights || []).length ? r.insights.map(insight).join("") : '<p class="muted">No findings text.</p>'}
     ${(r.notes || []).map((n) => `${n.title ? `<h5>${esc(n.title)}</h5>` : ""}<div class="md">${azureText(n.value)}</div>`).join("")}
     ${(r.tables || []).map(dataTable).join("")}
-    ${r.error ? `<p class="muted">${esc(r.error)}</p>` : ""}</details>`;
+    ${r.error ? `<p class="muted">${r.failed_at ? `Azure didn't answer at ${esc(dayTime(r.failed_at))}: ` : ""}${esc(r.error)}
+      ${r.failed_at ? " Kept for 5 minutes; the tab's Refresh asks again." : ""}</p>` : ""}</details>`;
   const draw = () => {
     if (!body.isConnected) return;
     const opened = new Set([...body.querySelectorAll("details[data-detector][open]")].map((d) => d.dataset.detector));
     const done = [...results.values()].sort((a, b) => (ORDER[a.status] ?? 5) - (ORDER[b.status] ?? 5) || (a.title || "").localeCompare(b.title || ""));
-    const flagged = done.filter((r) => FLAGGED.has(r.status));
+    const happened = done.filter(diagHappened).sort(byLatest);
+    const critical = done.filter((r) => diagUntimed(r) && r.status === "critical");
+    const untimed = done.filter((r) => diagUntimed(r) && r.status !== "critical");
     const quiet = done.filter((r) => !FLAGGED.has(r.status));
     const waiting = plan.detectors.length - results.size;
     if (!waiting) diagnosticsBadge(node.id, done);
@@ -735,7 +810,12 @@ async function tabDiagnostics(node, body, all = false) {
       <p class="muted">${results.size} of ${plan.detectors.length} detectors answered${plan.total > plan.detectors.length ? ` (of ${plan.total} Azure offers${all ? "" : ": health, availability, performance and risk"})` : ""}.
         ${all ? "" : '<button type="button" id="run-all-detectors">Run all</button>'}</p>
       ${waiting ? loading(`${waiting} still answering (Azure's detectors take up to half a minute each)`) : ""}
-      ${flagged.length ? flagged.map((r) => item(r, true)).join("") : results.size ? '<p>No detector reports a warning or critical finding so far.</p>' : ""}
+      <h4 class="diag-head">Happened in the last 24 hours <span class="muted">· newest first, times from Azure's findings</span></h4>
+      ${happened.length ? happened.map((r) => item(r, true)).join("") : results.size ? `<p class="ok">✓ No detector found something that happened${waiting ? " so far" : ""}.</p>` : ""}
+      ${critical.length ? `<h4 class="diag-head">Critical, without a time <span class="muted">· Azure gave no time: a setting, or a count over the 24 hours</span></h4>
+        ${critical.map((r) => item(r, true)).join("")}` : ""}
+      ${untimed.length ? `<details ${opened.has("__untimed") ? "open" : ""} data-detector="__untimed"><summary class="muted">${untimed.length} warning(s) without a time:
+        settings, best practices and missing data (not counted on the tab)</summary>${untimed.map((r) => item(r, opened.has(r.name))).join("")}</details>` : ""}
       ${quiet.length ? `<details ${opened.has("__quiet") ? "open" : ""} data-detector="__quiet"><summary class="muted">${quiet.length} other detector(s)</summary>${quiet.map((r) => item(r, opened.has(r.name))).join("")}</details>` : ""}`;
     const runAll = $("run-all-detectors");
     if (runAll) runAll.addEventListener("click", () => tabDiagnostics(node, body, true).catch((e) => { body.innerHTML = errorHtml(e); }));

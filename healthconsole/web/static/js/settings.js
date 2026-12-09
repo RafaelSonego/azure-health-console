@@ -47,7 +47,7 @@ function readField(field) {
 const SETTING_LABELS = {
   "triage.scope": "When the page opens", "triage.auto_refresh_minutes": "Refresh Triage by itself", "triage.changes_hours": "Changes shown on problems, looking back (hours)",
   "triage.include_system_changes": "Include changes made by Azure itself", "triage.secret_scan_max_vaults": "Scan Key Vaults automatically up to (vaults)",
-  "triage.azure_status_feed": "Read the public Azure status feed", "updates.check": "Tell me when a new version is out",
+  "triage.azure_status_feed": "Read the public Azure status feed", "triage.aks_pod_check": "Check AKS pods whenever Triage loads", "updates.check": "Tell me when a new version is out",
   "page.remember_views": "Open where I left off",
   "graph.auto": "Draw dependencies on every click", "graph.depth": "Hops to follow", "graph.max_nodes": "Stop drawing at (resources)",
   "graph.inbound": "Also find what points at a resource", "graph.inbound_limit": "At most this many inbound resources",
@@ -69,15 +69,15 @@ const SETTING_LABELS = {
   "aks.restarts_look_back_hours": "Look back's default for restarts", "aks.oom_look_back_hours": "Look back's default for OOM kills",
   "aks.events_look_back_hours": "Look back's default for warning events",
   "aks.oom_near_limit_percent": "OOM kill: probably its own limit at (% of the limit)", "aks.oom_node_full_percent": "OOM kill: probably the node at (% of node memory)",
-  "appinsights.failed_min": "Spike: failed requests at least", "appinsights.failed_rate_points": "Spike: failure rate up by (points)",
-  "appinsights.exceptions_min": "Spike: exceptions at least", "appinsights.exceptions_percent": "Spike: exceptions at (% of last week)",
-  "appinsights.critical_rate_percent": "Spike turns red at (% failure rate)", "appinsights.critical_failed_min": "...with failed requests at least",
+  "appinsights.failed_min": "Listed at failed requests (last hour)", "appinsights.exceptions_min": "Listed at exceptions (last hour)",
+  "appinsights.critical_rate_percent": "Red at failure rate (%)", "appinsights.critical_failed_min": "Red at failure rate, with failed requests at least",
+  "appinsights.failed_rate_points": "Red when the failure rate is up by (points)", "appinsights.exceptions_percent": "Red when exceptions reach (% of last week)",
   "security.risky_ports": "Ports that are a warning when open to the internet",
   "triage.capacity_near_max_percent": "Autoscale near its maximum at (% of the maximum)", "triage.resolved_hours": "Show resolved Service Health issues for (hours)",
   "health.baseline_change_percent": "Moved against last week at (% of last week)", "cost.spike_percent": "Cost spike at (% of a usual day)",
   "vulnerabilities.eol_warning_days": "Runtime end of support turns yellow (days before)",
   "summary.top_items": "Items listed per card", "summary.readiness_quick": "Run Readiness's quick checks on open",
-  "summary.budget_warn_percent": "Budget turns yellow at (% spent)", "summary.compare_hours": "What changed compares with (hours ago)",
+  "summary.budget_warn_percent": "Budget turns yellow at (% spent)", "summary.compare_hours": "New and resolved compares with (hours ago)",
   "logs.dir": "Log folder", "logs.keep_days": "Days the log keeps",
   "summary.keep_days": "Keep summaries for (days)",
   "audit.keep_days": "Keep the last result for (days, 0 = never)",
@@ -181,8 +181,12 @@ document.addEventListener("click", (event) => {
   if (event.target.closest("#triage-notice [data-move-legacy], #saved-panel [data-move-legacy]")) moveLegacyScope();
 });
 
-// The Thresholds pane's sections, in order; one mapped in PANE_OF but missing here would never be drawn (tested).
-const THRESHOLD_SECTIONS = [["health", "Health"], ["network", "Network"], ["appinsights", "App Insights: failure spikes"],
+// The Thresholds pane's sections, in order, with an optional line on how their settings combine; one mapped in
+// PANE_OF but missing here would never be drawn (tested).
+const THRESHOLD_SECTIONS = [["health", "Health"], ["network", "Network"], ["appinsights", "App Insights: failing now",
+  `A component is listed (Triage, Summary, Investigate) when its last hour reaches either "Listed at" minimum, whatever
+  last week did. It's red when it fails a lot (the failure rate and its count) or more than the same hour last week
+  (either "Red when" setting); otherwise yellow.`],
   ["path", "Path of a workload"], ["cost", "Cost"], ["security", "Security"], ["vulnerabilities", "Vulnerabilities"],
   ["alert_check", "Is this alert right?"]];
 
@@ -212,8 +216,9 @@ function renderSettings() {
       <h3>Page</h3>${settingRows(bySection("general", "page"))}
       <h3>Updates</h3>${settingRows(bySection("general", "updates"))}
     </div>
-    <div class="settings-section" data-pane="thresholds">${THRESHOLD_SECTIONS.map(([section, title]) =>
-      bySection("thresholds", section).length ? `<h3>${esc(title)}</h3>${settingRows(bySection("thresholds", section))}` : "").join("")}
+    <div class="settings-section" data-pane="thresholds">${THRESHOLD_SECTIONS.map(([section, title, intro]) =>
+      bySection("thresholds", section).length ? `<h3>${esc(title)}</h3>${intro ? `<p class="muted">${esc(intro)}</p>` : ""}${
+        settingRows(bySection("thresholds", section))}` : "").join("")}
     </div>
     <div class="settings-section" data-pane="graph"><h3>Dependency graph</h3>${settingRows(panes.graph)}</div>
     <div class="settings-section" data-pane="aks"><h3>AKS</h3>${settingRows(panes.aks)}

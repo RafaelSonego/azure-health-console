@@ -16,7 +16,7 @@ const TABS = [
   ["instances", "Instances", (n) => n.type === SCALE_SET_TYPE],
   ["appinsights", "Application Insights", (n) => [AI_TYPE, SITE_TYPE, APIM_TYPE].includes(n.type)],
 ];
-// A cluster has no Scaling tab: its pools' sizes and autoscaler ranges are under Nodes → Pools.
+// A cluster has no Scaling tab: its pools' sizes and autoscaler ranges are under Nodes → Node pools.
 const CONFIG_TABS = [["details", "Details"], ["scaling", "Scaling"], ["diagnostics", "Diagnostics"], ["vulnerabilities", "Vulnerabilities"],
   ["recommendations", "Recommendations"], ["cost", "Cost"]];
 // Plus ServiceNow and one tab per monitoring tool, when this tenant has a turned-on connection of them.

@@ -41,9 +41,11 @@ async function loadTriage(options = {}) {
   const token = (state.triageToken || 0) + 1;
   state.triageToken = token;
   state.triageLoaded = true;
+  if (state.triageScopeKey !== scopeKey) {  // a new scope makes an earlier pod check meaningless; Refresh keeps it, dated
+    state.aksSweep = null;
+    state.aksSweepToken = (state.aksSweepToken || 0) + 1;
+  }
   state.triageScopeKey = scopeKey;
-  state.aksSweep = null;  // a new scope (or Refresh) makes an earlier sweep out of date
-  state.aksSweepToken = (state.aksSweepToken || 0) + 1;
   $("triage-notice").innerHTML = scopeNotices();
   if (!scope.subscriptions.length) {
     $("triage-cards").innerHTML = pickScopeHtml("Triage checks the subscriptions in scope for problems.");
@@ -62,17 +64,15 @@ async function loadTriage(options = {}) {
     const when = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     state.triageMetaText = `${data.subscriptions} subscription(s) in ${scope.label} · checked ${when}`;
     state.triageChecked = `${data.subscriptions} subscription(s)`;
-    const problems = data.cards.flatMap((c) => c.items.filter((i) => ["critical", "warning"].includes(i.status)));
-    const critical = problems.filter((i) => i.status === "critical").length;
-    $("triage-summary").textContent = problems.length
-      ? `${problems.length} problem(s) need attention${critical ? `, ${critical} critical` : ""}, in ${data.cards.filter((c) => c.status).length} of ${data.cards.length} areas below. More cards (App Insights, ServiceNow, monitoring tools) may add to it as they load.`
-      : `No problems in ${data.subscriptions} subscription(s) across ${data.cards.length} areas; cards still loading may add some.`;
+    state.triageData = data;
     const marks = triageMarks(previous, data.cards);
     state.triageLast = { at: Date.now(), when, items: triageItemKeys(data.cards), status: Object.fromEntries(data.cards.map((c) => [c.key, c.status])) };
-    const cards = [...data.cards].sort((a, b) =>
-      (TRIAGE_ORDER[a.status] ?? (a.items.length ? 2 : 3)) - (TRIAGE_ORDER[b.status] ?? (b.items.length ? 2 : 3)));
+    renderTriageSummary();
+    const cards = [...data.cards].sort((a, b) => triageRank(a) - triageRank(b));
     $("triage-cards").innerHTML = (data.changes_error ? noticeHtml(data.changes_error) : "") + cards.map((card) => renderCard(card, marks)).join("");
     renderTriageMeta();
+    const aks = data.cards.find((c) => c.key === "aks");
+    if (state.triagePodCheck && aks && aks.clusters && !(state.aksSweep || {}).running) runAksSweep();
     loadServiceNowCards(scope);
     loadMonitorCards(scope);
     loadAppInsightsCard(scope);
@@ -131,29 +131,96 @@ $("triage-auto").addEventListener("change", (event) => {
   triageAutoTick();
 });
 
-const SUMMARY_ITEMS = 3;  // a summary-level persona sees the first few, then "Show N more"
+// A card shows its worst few rows, then "Show all N" (style.css hides the rest by these counts).
+const CARD_ITEMS = 5;
+const SUMMARY_ITEMS = 3;  // a summary-level persona sees fewer
+function cardListHtml(rows) {
+  if (!rows.length) return "";
+  const more = rows.length > SUMMARY_ITEMS ? `<button type="button" class="link show-all ${rows.length > CARD_ITEMS ? "past-card" : ""}"
+    data-show-all>Show all ${rows.length}</button>` : "";
+  return `<ul class="card-list">${rows.join("")}</ul>${more}`;
+}
+
+// One row, the same in every Triage card: severity and name, where it is, what's wrong, then one line of actions.
+function cardRowHtml({ pill, title, links = "", where = "", body = "", actions = [], after = "", cls = "static", attrs = "" }) {
+  const acts = actions.filter(Boolean);
+  return `<li class="${cls}" ${attrs}><div class="row-head">${pill} ${title}${links}</div>${where ? `<div class="where">${where}</div>` : ""}
+    ${body}${acts.length ? `<div class="row-actions">${acts.join("")}</div>` : ""}${after}</li>`;
+}
+// "↗" to a page outside the console (the record in the tool it came from, a status post); never opens its row.
+const externalIcon = (url, title) => (url ? `<a class="portal-link" href="${safeHref(url)}" target="_blank" rel="noopener" title="${esc(title)}">↗</a>` : "");
+const toolLinkIcon = (url, label) => externalIcon(url, `Open in ${label}`);
+
+// An alerting resource's alert names, folded when there are several.
+function alertNamesHtml(names) {
+  if (!(names || []).length) return "";
+  if (names.length === 1) return `<div class="muted">Alert: ${esc(names[0])}</div>`;
+  return `<details class="alert-names"><summary>Show ${names.length} alert names</summary>${names.map((n) => `<div>${esc(n)}</div>`).join("")}</details>`;
+}
 
 // "↗" on a card item that isn't a resource: a Service Health page in the portal, or a public status post.
 function itemLinkHtml(link) {
   const url = portalUrl(link);
-  if (!url.startsWith("https://")) return "";
-  return `<a class="portal-link" href="${safeHref(url)}" target="_blank" rel="noopener" title="${link.health ? "Open in Service Health" : "Open the status post"}">↗</a>`;
+  return url.startsWith("https://") ? externalIcon(url, link.health ? "Open in Service Health" : "Open the status post") : "";
+}
+
+// A card with nothing to show sorts last, except AKS clusters whose pods are still to check.
+function triageRank(card) {
+  return TRIAGE_ORDER[card.status] ?? (card.items.length ? 2 : aksCardState(card)?.tone === "unknown" ? 2.5 : 3);
+}
+
+// The AKS card's colour counts the pod check: grey until it runs, then the worse of settings and pods.
+// A check older than the cards (Refresh without the setting) still counts if it found problems, never as all clear.
+function aksCardState(card) {
+  if (card.key !== "aks" || !card.clusters || card.error) return null;
+  const done = lastAksSweep();
+  if (!done) return { tone: card.status || "unknown", line: card.items.length ? "" : `<p class="unchecked">Settings look fine, but pods and
+    node machines aren't checked yet. Use <strong>Check pods and detectors</strong> below to know whether the clusters are healthy.</p>` };
+  const found = done.result.rows.map((r) => r.status);
+  const worst = ["critical", "warning"].find((s) => s === card.status || found.includes(s));
+  const settings = card.items.length ? "" : '<p class="ok">✓ No problem in the clusters\' settings</p>';
+  if (!aksSweepStale(done)) return { tone: worst || "clear", line: settings };
+  const when = `${esc(clock(done.at))}, ${esc(ago(new Date(done.at).toISOString()))}`;
+  return worst ? { tone: worst, line: `${settings}<p class="muted">Pods as checked at ${when}.</p>` }
+    : { tone: card.status || "unknown", line: `${settings}<p class="unchecked">Pods had no problem when checked at ${when},
+      but they may have changed since. Use <strong>Check again</strong> below to see them now.</p>` };
+}
+
+// The last finished pod check, kept while the next one runs.
+function lastAksSweep() {
+  const sweep = state.aksSweep || {};
+  return sweep.result ? sweep : sweep.last || null;
+}
+const aksSweepStale = (done) => !!state.triageLast && done.at < state.triageLast.at;
+
+
+function paintAksCard() {
+  const el = document.querySelector('[data-card="aks"]');
+  const card = state.triageData && state.triageData.cards.find((c) => c.key === "aks");
+  const aks = card && aksCardState(card);
+  if (!el || !aks) return;
+  el.classList.remove("critical", "warning", "clear", "healthy", "unknown");
+  el.classList.add(aks.tone);
+  const line = el.querySelector(".aks-state");
+  if (line) line.innerHTML = aks.line;
 }
 
 function renderCard(card, marks = null) {
-  const tone = card.status || (card.items.length ? "" : "clear");
-  const items = card.items.map((item, index) => {
+  const aks = aksCardState(card);
+  const tone = aks ? aks.tone : card.status || (card.items.length ? "" : "clear");
+  const rows = card.items.map((item) => {
     const where = [item.display_type, item.resource_group, item.subscription_id ? subName(item.subscription_id) : ""].filter(Boolean).join(" · ");
     const open = item.id ? `data-open="${esc(JSON.stringify({ kind: "resource", id: item.id, name: item.name }))}"` : "";
     const fresh = marks && marks.isNew(card, item);
-    return `<li class="${item.id ? "" : "static"} ${fresh ? "is-new" : ""} ${index >= SUMMARY_ITEMS ? "beyond" : ""}" ${open}>${itemPill(item)} <strong>${esc(item.name)}</strong> ${portalLinkHtml(item.id)}${item.link ? itemLinkHtml(item.link) : ""}
-      ${item.id ? browseButtonHtml() : ""}
-      ${item.id ? `<button type="button" class="link next-step" data-open-tab="timeline" title="Open it on its Timeline: alerts, changes and health, newest first">Timeline</button>` : ""}
-      ${fresh ? `<span class="new-chip" title="Not listed at the previous refresh (${esc(marks.since)})">new</span>` : ""}
-      ${item.id ? watchButton({ id: item.id, name: item.name, kind: "resource" }) : ""}
-      <div class="where">${esc(where)}</div><div>${escTimes(item.detail)}</div>
-      ${item.changed ? `<div class="changed" title="${esc(new Date(item.changed.at).toLocaleString())}">↻ ${esc(item.changed.text)} · ${esc(dayTime(item.changed.at))}</div>` : ""}</li>`;
-  }).join("");
+    const diag = item.id && card.key === "alerts" ? diagQuickFor([{ id: item.id, name: item.name }]) : { button: "", box: "" };
+    return cardRowHtml({ cls: `${item.id ? "" : "static"} ${fresh ? "is-new" : ""}`, attrs: open,
+      pill: itemPill(item), title: `<strong>${esc(item.name)}</strong>`, where: esc(where),
+      links: ` ${portalLinkHtml(item.id)}${item.link ? itemLinkHtml(item.link) : ""}${fresh ? ` <span class="new-chip" title="Not listed at the previous refresh (${esc(marks.since)})">new</span>` : ""}`,
+      body: `<div>${escTimes(item.detail)}</div>${alertNamesHtml(item.names)}
+        ${item.changed ? `<div class="changed" title="${esc(new Date(item.changed.at).toLocaleString())}">↻ ${esc(item.changed.text)} · ${esc(dayTime(item.changed.at))}</div>` : ""}`,
+      actions: item.id ? [browseButtonHtml(), diag.button, watchButton({ id: item.id, name: item.name, kind: "resource" })] : [],
+      after: diag.box });
+  });
   const worse = marks && marks.worse(card);
   const fresh = marks ? card.items.filter((item) => marks.isNew(card, item)).length : 0;
   return `<div class="card ${tone} ${worse ? "got-worse" : ""}" data-card="${esc(card.key || "")}">
@@ -161,34 +228,139 @@ function renderCard(card, marks = null) {
     <p class="desc">${esc(card.description)}${CARD_SETTINGS[card.key] ? ` <span class="rule">· ${settingLink(CARD_SETTINGS[card.key], "set in Settings")}</span>` : ""}</p>
     ${card.error ? noticeHtml(card.error) : ""}
     ${card.note ? `<p class="muted card-note">${escTimes(card.note)}</p>` : ""}
-    ${!card.error && !card.items.length ? `<p class="ok">✓ Nothing found${state.triageChecked ? ` in ${esc(state.triageChecked)}` : ""}</p>` : ""}
-    ${items ? `<ul>${items}</ul>` : ""}
-    ${card.items.length > SUMMARY_ITEMS ? `<button type="button" class="link show-all" data-show-all>Show ${card.items.length - SUMMARY_ITEMS} more</button>` : ""}
+    ${aks ? `<div class="aks-state">${aks.line}</div>` : ""}
+    ${!aks && !card.error && !card.items.length ? `<p class="ok">✓ Nothing found${state.triageChecked ? ` in ${esc(state.triageChecked)}` : ""}</p>` : ""}
+    ${cardListHtml(rows)}
     ${(card.links || []).length ? `<p class="card-links muted">${card.links.filter((l) => (l.url || "").startsWith("https://")).map((l) =>
       `<a href="${safeHref(l.url)}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join(" · ")}</p>` : ""}
     ${card.key === "aks" ? `<div class="card-actions" id="aks-sweep">${aksSweepHtml()}</div>` : ""}</div>`;
 }
 
+// "Azure's diagnostics" on an alerting item: that one resource's detectors, run on click, never on load or a timer.
+// The answers are the Diagnostics tab's own reads, so the tab opens at once afterwards.
+const diagQuickTarget = (id, name) => esc(JSON.stringify({ id, name }));
+// A resource ID's type, nested ones included (microsoft.web/sites/slots).
+function diagTypeOf(id) {
+  const parts = String(id).toLowerCase().split("/providers/").pop().split("/");
+  return [parts[0], ...parts.slice(1).filter((_, i) => i % 2 === 0)].join("/");
+}
+// Types that answered "no detectors" this session: their buttons are hidden after that first click.
+const diagNoDetectors = (id) => (state.diagNoTypes || new Set()).has(diagTypeOf(id));
+function diagQuickButton(id, name, label = "Run Azure's diagnostics") {
+  if (diagNoDetectors(id)) return "";
+  return `<button type="button" class="link diag-run" data-diag-quick="${diagQuickTarget(id, name)}"
+    title="Run Azure's Diagnose and solve problems checks for ${esc(name)} now (up to a minute): what happened in the last 24 hours, with times">${esc(label)}</button>`;
+}
+// For a row (an alert, a tool's entity, an incident): its exact matches (the green chips: an Azure ID in the record or
+// its tags), up to DIAG_QUICK_MAX, picked from one action; with none, the first name match. Never a group or subscription.
+const DIAG_QUICK_MAX = 3;
+function diagQuickFor(matches) {
+  const resources = (matches || []).filter((m) => m.id && !["Resource group", "Subscription"].includes(m.display_type)
+    && !diagNoDetectors(m.id));
+  const exact = resources.filter((m) => m.confidence === "exact");
+  const picked = exact.length ? exact : resources.slice(0, 1);
+  const shown = picked.slice(0, DIAG_QUICK_MAX);
+  const box = shown.map((m) => diagQuickBox(m.id)).join("");
+  if (shown.length < 2) return { button: shown.length ? diagQuickButton(shown[0].id, shown[0].name) : "", box };
+  const more = picked.length - shown.length;
+  return { button: `<details class="diag-pick"><summary title="Pick which resource to check">Run Azure's diagnostics on… (${picked.length}) ▾</summary>
+    <div class="diag-pick-list">${shown.map((m) => diagQuickButton(m.id, m.name, m.name)).join("")}${more > 0
+      ? `<p class="muted">+${more} more: open them from the chips, each on its Diagnostics tab.</p>` : ""}</div></details>`, box };
+}
+const diagQuickBox = (id) =>`<div class="diag-quick" data-diag-for="${esc(id.toLowerCase())}">${diagQuickHtml(id.toLowerCase())}</div>`;
+
+function diagQuickHtml(key) {
+  const run = (state.diagQuick || {})[key];
+  if (!run) return "";
+  const open = `<button type="button" class="link" data-diag-open="${diagQuickTarget(run.id, run.name)}">Open its Diagnostics tab ›</button>`;
+  if (run.running) return loading(`Azure's diagnostics for ${run.name}: ${run.running}…`);
+  const what = `Azure's diagnostics for <strong>${esc(run.name)}</strong>`;
+  if (run.error) return `<p class="muted">${what}:</p>${noticeHtml(run.error)}`;
+  if (!run.supported) return `<p class="muted">${what}: ${run.why ? `couldn't be read for this resource type (${esc(run.why)})`
+    : `none, Azure has no diagnostics for this resource type (${esc(diagTypeOf(run.id))})`}.</p>`;
+  const found = (r) => esc(((r.insights || []).find((i) => i.status === r.status) || {}).text || r.title);
+  const happened = run.results.filter(diagHappened).sort(byLatest);
+  const critical = run.results.filter((r) => diagUntimed(r) && r.status === "critical");
+  const untimed = run.results.filter((r) => diagUntimed(r) && r.status !== "critical").length;
+  const rows = [
+    ...happened.map((r) => `<li class="static">${pill(r.status)} <strong>${esc(r.title)}</strong> · ${diagTimesHtml(r.times)}<div class="muted">${found(r)}</div></li>`),
+    ...critical.map((r) => `<li class="static">${pill(r.status)} <strong>${esc(r.title)}</strong> <span class="muted">· Azure gave no time</span><div class="muted">${found(r)}</div></li>`)];
+  return `<p class="muted">${what}, last 24 hours, checked ${esc(clock(run.at))}${happened.length ? " · newest first" : ""}:</p>
+    ${rows.length ? `<ul>${rows.join("")}</ul>` : '<p class="ok">✓ No detector found something that happened, or anything critical</p>'}
+    <p class="muted">${untimed ? `+${untimed} warning(s) without a time (settings, best practices, missing data) · ` : ""}${open}</p>`;
+}
+
+function paintDiagQuick(key) {
+  for (const box of document.querySelectorAll(`.diag-quick[data-diag-for="${CSS.escape(key)}"]`)) box.innerHTML = diagQuickHtml(key);
+}
+
+async function runDiagQuick(target) {
+  const key = target.id.toLowerCase();
+  state.diagQuick = state.diagQuick || {};
+  if ((state.diagQuick[key] || {}).running) return;
+  const run = state.diagQuick[key] = { id: target.id, name: target.name, running: "listing Azure's detectors" };
+  paintDiagQuick(key);
+  try {
+    const out = await runDetectors({ id: target.id }, DETECTORS_AT_ONCE, (done, total) => {
+      run.running = `${done} of ${total} detectors answered`;
+      paintDiagQuick(key);
+    });
+    state.diagQuick[key] = { ...run, ...out, running: "", at: Date.now() };
+    if (out.supported) {
+      diagnosticsBadge(target.id, out.results);
+      (state.diagChecked = state.diagChecked || new Set()).add(target.id);
+    } else if (!out.why) {  // none offered; a refusal or an outage is tried again
+      (state.diagNoTypes = state.diagNoTypes || new Set()).add(diagTypeOf(target.id));
+      for (const button of document.querySelectorAll("[data-diag-quick]")) {
+        if (!diagNoDetectors(JSON.parse(button.dataset.diagQuick).id)) continue;
+        const pick = button.closest(".diag-pick");
+        button.remove();
+        if (pick && !pick.querySelector("[data-diag-quick]")) pick.remove();
+      }
+    }
+  } catch (error) {
+    state.diagQuick[key] = { ...run, running: "", error: error.message };
+  }
+  paintDiagQuick(key);
+}
+
+// Capture phase: these sit inside rows that open the resource on click.
+document.addEventListener("click", (event) => {
+  const quick = event.target.closest("[data-diag-quick]");
+  const open = event.target.closest("[data-diag-open]");
+  if (!quick && !open) return;
+  event.stopPropagation();
+  event.preventDefault();
+  if (quick) {
+    quick.closest(".diag-pick")?.removeAttribute("open");
+    runDiagQuick(JSON.parse(quick.dataset.diagQuick));
+  }
+  else openResource({ kind: "resource", ...JSON.parse(open.dataset.diagOpen) }, { tab: "diagnostics" });
+}, true);
+
 // The AKS card's deeper sweep: one request per cluster for pods by phase, optionally Azure's detectors.
 function aksSweepHtml() {
   const sweep = state.aksSweep;
-  const controls = `<button type="button" id="aks-sweep-run">${sweep && sweep.result ? "Check again" : "Check pods and detectors"}</button>
+  const done = lastAksSweep();
+  const controls = `<button type="button" id="aks-sweep-run" class="${done && !aksSweepStale(done) ? "" : "primary"}">${done ? "Check again" : "Check pods and detectors"}</button>
     <label class="inline"><input type="checkbox" id="aks-sweep-detectors" ${sweep && sweep.detectors ? "checked" : ""}> include Azure's detectors (slower)</label>
-    <p class="muted">The card above is one quick query. This asks every cluster in scope for pending, failed or unknown pods,
-      and optionally Azure's "Diagnose and solve problems" findings.</p>`;
+    <p class="muted">The card above is one quick query about each cluster's settings. This asks every cluster in scope for
+      its pods that aren't ready (crash-looping, failing their checks, not started) and Azure's own events about its node
+      machines, and optionally Azure's "Diagnose and solve problems" findings.</p>`;
   if (!sweep) return controls;
   if (sweep.running) return loading(`${sweep.running}…`, "aks-sweep-phase");
   if (sweep.error) return controls + noticeHtml(sweep.error);
   const r = sweep.result;
   const c = r.counts;
   const problems = r.rows.filter((row) => row.status !== "healthy");
-  return `<p><strong>${r.clusters} cluster(s) checked:</strong> ${pill("critical")} ${c.critical} · ${pill("warning")} ${c.warning}
+  return `<p><strong>${r.clusters} cluster(s) checked at ${esc(clock(sweep.at))}:</strong> ${pill("critical")} ${c.critical} · ${pill("warning")} ${c.warning}
       · ${pill("unknown")} ${c.unknown} · ${pill("healthy")} ${c.healthy}</p>
-    ${problems.length ? `<ul>${problems.map((row) => `<li data-open="${esc(JSON.stringify({ kind: "resource", id: row.id, name: row.name }))}">
-      ${pill(row.status)} <strong>${esc(row.name)}</strong> ${browseButtonHtml()} ${watchButton({ id: row.id, name: row.name, kind: "resource" })}
-      <div class="where">${esc(row.resource_group)} · Kubernetes ${esc(row.version || "?")} · ${esc(row.power || "?")}</div>
-      <div>${row.problems.map(esc).join("<br>")}</div></li>`).join("")}</ul>`
-      : r.clusters ? '<p class="ok">✓ No pending or newly failed pods' + (sweep.detectors ? " and no detector findings" : "") + "</p>" : ""}
+    ${problems.length ? cardListHtml(problems.map((row) => cardRowHtml({ cls: "", pill: pill(row.status), title: `<strong>${esc(row.name)}</strong>`,
+      attrs: `data-open="${esc(JSON.stringify({ kind: "resource", id: row.id, name: row.name }))}"`,
+      where: `${esc(row.resource_group)} · Kubernetes ${esc(row.version || "?")} · ${esc(row.power || "?")}`,
+      body: `<div>${row.problems.map(esc).join("<br>")}</div>`,
+      actions: [browseButtonHtml(), watchButton({ id: row.id, name: row.name, kind: "resource" })] })))
+      : r.clusters ? '<p class="ok">✓ Every pod ready and no problem from Azure with the node machines' + (sweep.detectors ? ", and no detector findings" : "") + "</p>" : ""}
     ${controls}`;
 }
 
@@ -242,13 +414,34 @@ document.addEventListener("click", (event) => {
 function renderAksSweep() {
   const box = $("aks-sweep");
   if (box) box.innerHTML = aksSweepHtml();
+  paintAksCard();
+  renderTriageSummary();
+}
+
+// The line above the cards. Pods are read only by "Check pods and detectors", so until then it says they weren't.
+function renderTriageSummary() {
+  const data = state.triageData;
+  if (!data || !$("triage-summary")) return;
+  const problems = data.cards.flatMap((c) => c.items.filter((i) => ["critical", "warning"].includes(i.status)));
+  const critical = problems.filter((i) => i.status === "critical").length;
+  const clusters = (data.cards.find((c) => c.key === "aks") || {}).clusters || 0, done = lastAksSweep();
+  const found = done ? done.result.rows.filter((r) => r.status === "critical" || r.status === "warning").length : 0;
+  const at = done && aksSweepStale(done) ? ` at ${clock(done.at)}` : "";
+  const pods = !clusters ? ""
+    : !done ? ` Pods in ${clusters} AKS cluster(s) aren't checked yet: Check pods and detectors on the AKS clusters card.`
+    : found ? ` The pod check${at} found problems in ${found} of ${clusters} cluster(s) (AKS clusters card).`
+    : at ? ` The pod check${at} found no problem in ${clusters} cluster(s); pods may have changed since: Check again on the AKS clusters card.`
+    : ` The pod check found no problem in ${clusters} cluster(s).`;
+  $("triage-summary").textContent = (problems.length
+    ? `${problems.length} problem(s) need attention${critical ? `, ${critical} critical` : ""}, in ${data.cards.filter((c) => c.status).length} of ${data.cards.length} areas below. More cards (App Insights, ServiceNow, monitoring tools) may add to it as they load.`
+    : `No problems in ${data.subscriptions} subscription(s) across ${data.cards.length} areas${clusters && (!done || at) ? " that were read" : ""}; cards still loading may add some.`) + pods;
 }
 
 async function runAksSweep() {
   const scope = currentScope();
   const token = state.aksSweepToken;
   const detectors = !!($("aks-sweep-detectors") && $("aks-sweep-detectors").checked);
-  state.aksSweep = { running: "Starting", detectors };
+  state.aksSweep = { running: "Starting", detectors, last: lastAksSweep() };
   renderAksSweep();
   try {
     const body = { check: "aks", subscriptions: scope.subscriptions, detectors };
@@ -262,10 +455,10 @@ async function runAksSweep() {
         if (phase) phase.textContent = `${j.phase}…`; else renderAksSweep();
       } });
     if (!job || job.status === "cancelled") return;
-    state.aksSweep = { result: job.result, detectors };
+    state.aksSweep = { result: job.result, detectors, at: Date.now() };
     renderAksSweep();
   } catch (error) {
-    if (token === state.aksSweepToken) { state.aksSweep = { error: error.message, detectors }; renderAksSweep(); }
+    if (token === state.aksSweepToken) { state.aksSweep = { error: error.message, detectors, last: lastAksSweep() }; renderAksSweep(); }
   }
 }
 
@@ -273,15 +466,32 @@ $("triage-cards").addEventListener("click", (event) => {
   if (event.target.id === "aks-sweep-run") { runAksSweep(); return; }
   const all = event.target.closest("[data-show-all]");
   if (all) { all.closest(".card").classList.add("show-all"); all.remove(); return; }
-  const next = event.target.closest("[data-open-tab]");
-  if (next) {
-    const target = JSON.parse(next.closest("li[data-open]").dataset.open);
-    state.pendingDetail = { node: target.id, tab: next.dataset.openTab };
-    startSnapshot(target);
-    return;
-  }
   const item = event.target.closest("li[data-open]");
-  if (item) startSnapshot(JSON.parse(item.dataset.open));
+  if (item && !event.target.closest("details")) openResource(JSON.parse(item.dataset.open));
 });
 $("triage-refresh").addEventListener("click", () => freshly(() => loadTriage({ inPlace: true })));
 
+
+// Triage's bar: a chip per card in page order, its colour and count, kept in step as cards load or change.
+const cardKey = (card) => card.dataset.card || card.id;
+function triageChips() {
+  const cards = [...$("triage-cards").children].filter((c) => c.classList.contains("card") && cardKey(c));
+  $("triage-chips").innerHTML = cardChipsHtml(cards.map((c) => {
+    const tone = ["critical", "warning", "unknown"].find((t) => c.classList.contains(t))
+      || (c.classList.contains("clear") || c.classList.contains("healthy") ? "healthy" : "info");
+    return { key: cardKey(c), title: sectionTitle(c.querySelector("h3")), tone, pressed: state.triageSpot === cardKey(c),
+      count: (c.querySelector("h3 .count") || {}).textContent || "", word: STATUS_WORD[tone] || "for information" };
+  }));
+}
+let triageChipsDue = false;
+new MutationObserver(() => {
+  if (triageChipsDue) return;
+  triageChipsDue = true;
+  requestAnimationFrame(() => { triageChipsDue = false; triageChips(); });
+}).observe($("triage-cards"), { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+$("triage-chips").addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-card-jump]");
+  if (!chip) return;
+  state.triageSpot = chip.dataset.cardJump;
+  spotlightCard([...$("triage-cards").children].find((c) => cardKey(c) === state.triageSpot), $("triage-chips"), state.triageSpot);
+});

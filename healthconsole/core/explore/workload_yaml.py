@@ -6,10 +6,10 @@ import difflib
 from concurrent.futures import ThreadPoolExecutor
 
 from ..yamlio import dump
-from . import aks, aks_checks, kube
+from . import aks_checks, kube
 from .dependencies import _references
 from .kube_yaml import HIDDEN, hide_annotations, hide_arguments, yaml_of
-from .workload_detail import read_lists
+from .workload_detail import read_lists, workload
 
 CHANGED = "‹hidden: changed›"
 MAX_DIFF_LINES = 400
@@ -130,15 +130,9 @@ def _container_defaults(limit_ranges):
 
 
 def read(client, cluster_id, namespace, kind, name, kube_settings=None):
-    k, why = aks._connect(client, cluster_id, kube_settings)
-    if k is None:
+    k, obj, why = workload(client, cluster_id, namespace, kind, name, kube_settings)
+    if why:
         return {"available": False, "reason": why}
-    try:
-        obj = k.get(f"/apis/apps/v1/namespaces/{namespace}/{kind.lower()}s/{name}")
-    except kube.KubeUnavailable as error:
-        return {"available": False, "reason": str(error)}
-    if obj is None:
-        return {"available": False, "reason": f"There's no {kind} {name} in {namespace} now."}
     ns = f"/api/v1/namespaces/{namespace}"
     lists = {"hpas": (f"/apis/autoscaling/v2/namespaces/{namespace}/horizontalpodautoscalers", None),
              "pdbs": (f"/apis/policy/v1/namespaces/{namespace}/poddisruptionbudgets", None),

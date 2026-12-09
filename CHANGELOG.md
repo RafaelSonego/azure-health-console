@@ -4,6 +4,188 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-06
+
+### Added
+
+- **Triage has a row of chips, one per card,** with each card's colour and count, like Summary's status line: click
+  one to go to its card. In Panes it stays pinned under the header.
+- **Every page has its own address.** The address bar names the page you're on (`#/triage`,
+  `#/resource?id=…&tab=nodes&pool=web`, `#/group?rg=…`), so a reload or a bookmark opens that page again: the
+  resource is checked again and opens on the same tab and sub-page. Links from 1.x (`?id=`, `?rg=`, `?view=`) still
+  work.
+- **Back and Forward go page by page**, through tabs, a pool's or node's page and a workload's page, not only
+  between views. The breadcrumb at the top of a resource starts with **← Back to …** and the name of the page you
+  came from before it (Triage, Summary, another resource), and goes straight there past the tabs you opened.
+- **Going back to a resource checked in the last 5 minutes shows that check** instead of checking it again; an older
+  one is checked again, as before.
+- **Nodes (AKS) in pages you drill into:** the tab shows how the nodes are, Azure's events about them, the pools,
+  then only **the nodes to look at**, with a link to **all nodes** (filter included). A pool opens **its page** (the
+  pool and its nodes), a node opens **its page** (what runs on it, its events, Azure's events, conditions), each with
+  a trail (*Nodes › Pool - web › aks-web-…*) back up. A node named anywhere else (Workloads, *The cluster now*) opens
+  its page. Back on a list, the node you opened is marked **✓ followed**.
+- **A workload's page has an address too**: Back returns to the list you opened it from, where you were in it.
+- **Where a click lands is outlined for a moment**, like Summary's cards: a pool's own node list, a stop on a tab's
+  jump bar, the row you come back to (Nodes, Workloads, Investigate) and a setting opened from a link. A pool's or
+  node's page opens at its top, not where the page before was scrolled to. Back to a resource outlines the link you left it
+  by; a
+  search result or a Cost group is outlined in the Browse list; a workload opened from a row naming pods opens on
+  Pods & events with those pods outlined.
+- **`triage.aks_pod_check`** (Settings → Check AKS pods whenever Triage loads, off by default): Triage runs the pod
+  check itself on opening, Refresh and each auto-refresh, so a problem that starts while it's open shows up.
+- **Every view opens a resource the same way:** Triage, Summary, Cost, Security, Secrets, Readiness, the Watchlist,
+  ServiceNow, the alert history, search and Browse's list reuse a check from the last 5 minutes, and the resource
+  says **← Back to <the view>**. Back returns to the view with the row you opened outlined.
+- **A resource group's page, a subscription's page, Security's, Cost's and Access's sub-tabs and Investigate's steps
+  have addresses** (`#/resource-group?rg=…`, `#/security?part=audit`,
+  `#/subscription?id=…`, `#/investigate?app=…&op=…&req=…&pod=…`). Back closes an Investigate step without reading the
+  steps above it again; a reload reads them again in order. A workload page's view (Pods & events, Memory…) is in
+  its address too.
+- **Settings opened from a rule's *change* link says ← Back to …** the page it came from, and Back outlines the link.
+- **Investigate's pod step links to the pod's workload and node pages** on its cluster.
+- **Azure's diagnostics from a Triage alert.** A fired alert, a monitoring tool's alerting entity (New Relic) and a
+  ServiceNow incident have a **▶ Check Azure's diagnostics** button under the row: it runs that resource's "Diagnose and solve problems"
+  checks on click and lists, under the row, what happened in the last 24 hours with its time (an app crash at 08:42,
+  a trigger lock failure at 08:35), then critical findings without a time. Nothing runs until it's clicked, and the
+  resource's Diagnostics tab then opens with the same answers.
+
+### Changed
+
+- **A scale set's Instances tab starts with its health now** (Resource Health's state, since when and its message),
+  then the instances running now. **Removed since** is one row per instance, folded under a count, instead of a
+  block each ahead of everything else; the 30 days' history moved down to Day by day.
+- **Triage's App Insights card shows what's failing now.** *App Insights: failing now* (was *failure spikes*) lists
+  every component with failed requests or exceptions in the last hour, whatever last week did, with the same hour
+  last week beside it; red when it fails a lot or more than last week. Before, a component that failed as much as
+  last week was left out and the card read "Nothing found". Investigate's step 1 lists by the same rule (5xx alone no
+  longer lists a component), and Settings explains the six thresholds and how they combine.
+- **My access opens folded.** *Azure roles you have now*, *Azure roles you can activate* and *Groups* are one row
+  each until you click them, with how many in a blue badge. Subscription headings that fold (Access, the access
+  audit, Cost) show their count the same way.
+- **Diagnostics separates what happened from how it's set up.** Findings Azure gave a time come first, newest
+  first, with their times; critical findings without a time follow; warnings without a time (Health Check off,
+  sampling on, no data in the last 3 hours) are folded. The tab's count leaves those warnings out, so a Function App
+  that counted 13 now counts the 4 that matter. The Overview's diagnostics line says how many happened and when the
+  latest was.
+- **Diagnostics opens at once when you come back within 10 minutes** (from Triage's button, Back or another check),
+  instead of asking the server for every detector again. A detector Azure didn't answer in 30 s is kept as failed
+  for 5 minutes, with its time, so each visit no longer waits 30 s for it; the tab's Refresh asks again.
+- **Triage's Check pods and detectors finds what the cluster's page finds**: pods that aren't ready (crash-looping,
+  failing their readiness check, not started) by the same rule, from the Kubernetes API, instead of only Pending,
+  Failed or Unknown pods, which missed every crash-looping pod. It also reads Azure's own events about the node
+  machines: a node Azure moves off a failing server by a date is critical. Without the Kubernetes API it still counts
+  pods by phase, and says so.
+- **Triage doesn't call AKS clusters healthy before their pods are checked**: the AKS clusters card is grey, listed
+  first among the cards with nothing found, and says to run **Check pods and detectors** (now the highlighted button)
+  until the check runs; then it's red, amber or green by what the check found. The line above the cards says the same:
+  "Pods in N AKS cluster(s) aren't checked yet", then what it found. Refresh and auto-refresh keep the last check
+  with its time instead of dropping it: a problem it found still counts, but "no problem" from before the cards'
+  last refresh turns the card grey again ("may have changed since"), so Triage left open never shows a stale green.
+- **What's wrong now counts workloads and rows the same:** Pending pods show on their workloads' rows ("not running:
+  Pending", with the FailedScheduling events), no longer again on a "cluster" row the headline didn't count.
+- **"N pod(s) are Pending" names the pods** (up to 10, then "+N more") on Workloads → Capacity;
+  each opens the pod, whose events say why it can't be placed. The severity shows once, as its pill.
+- **Top consumers say which share is which**: "reserves 14% of the cluster's CPU for pods · uses under 1%", not a
+  bare "1%" under a 160-core reservation. A workload using less of its CPU reservation than Settings → AKS → *CPU
+  unused below* (the rule its containers are already checked by) is amber, with the cores reserved and unused.
+- **Times more than two days away read in days** ("in about 10 days", not "in 239 h 53 min"); the date and time stay
+  beside them.
+- A node's **Reserved** share is no longer amber past the reserve threshold: the scheduler fills nodes on purpose, so
+  the rule stays where it means something, on the pool. *Used now* past the threshold is still amber.
+- A node whose own state is healthy but has pods on it not ready says so under its state (*2 pods on it not ready*),
+  and the Nodes summary says *every node Ready* without a green ✓ while pods on them aren't.
+- On Nodes, **Pools** is now **Node pools**, with *What Reserved and Used mean* folded under it.
+- **A resource opened from another view starts at its top, with nothing outlined**, on Overview, or on the tab the
+  row is about (a vulnerability opens Vulnerabilities). A card a link lands on stays just under the pinned header
+  while the cards above it fill in (until you scroll, click or type).
+- **Back from a tab's own page** (Nodes › a pool or a node) returns to the link you opened it by, in view and
+  outlined, not to the top of the tab.
+- **A pod's workload on a node's page opens the workload's page** (on Workloads, the node's pods outlined) instead of a
+  panel inside the node's page; its **← back** returns to the node.
+- **The Overview counts Pending pods no node holds yet**, so its "N of total pods not ready" and Pending count agree
+  with Triage's pod check.
+- **Classic layout: a long list's column headers stay in view under the tab's pinned toolbar** (Workloads' lists on a
+  large cluster); the list scrolls with the page, as in Panes, instead of in a box whose header hid under the toolbar.
+- **OOM kills on Workloads › Pods & events are one line per workload** (how many, the last, on how many nodes, the
+  workload's page one click away), each kill folded under it, instead of one row per kill.
+- **Triage's cards are easier to read.** Every row has the same layout in every card (severity and name, where it
+  is, what's wrong, then one line of actions: Open, Azure's diagnostics, Watch). **Open** replaces Open in Browse
+  and Timeline, which went to the same page. The rows under **Check pods and detectors** look the same. A card shows its
+  worst 5 rows and **Show all N** opens the rest in place, instead of a list that scrolled inside the card (Classic)
+  or ran the full length of the page (Panes). A fired-alerts row gives the count, worst severity and latest time,
+  with the alert names folded under **Show N alert names**. **Run Azure's diagnostics** is a small action in the row, and its result names the resource it checked;
+  for an entity or incident naming several resources it's one action that asks which. A type without detectors
+  says so in one line. Severity badges start with a capital everywhere. Each card is as tall as its own rows, and the
+  card below a short one moves up under it, still in order left to right.
+
+- **One label, Open, for every button that opens a resource's page** (Triage, Summary, Readiness, Secrets, the
+  Watchlist, the alert history, Access, Security's vulnerabilities) instead of *Open in Browse* or *Open <name>*.
+  A name that is itself the link (Cost, Security's lists) stays as it is.
+- **A resource's Overview links to its Timeline once**: the folded role assignment line no longer has its own
+  *each on the timeline* link beside the card's **Open the timeline (N)**.
+
+- **Summary's cards (and Security's platform cards) pack the same way as Triage's**: each card is as tall as its
+  content, and the card below a short one moves up under it.
+- Summary's **What changed** card is now **New and resolved**, and starts with what it compares against, written as
+  the rest of the console writes times ("Compared with yesterday 11:58 AM: nothing new or resolved."), not
+  "2026-12-07, 11:58:50 AM (30 h 33 min ago)". Every Summary card title says on hover what the card holds.
+- **How Summary works** is folded under Summary's header, as in the other views, instead of at the end of the page.
+- **A resource's header says everything once:** the breadcrumb with **← Back to …**, then its name, status and type,
+  then one row of actions (Check again, Refresh this tab, Dependencies, Export, Watch, Portal ↗). Its name, its
+  Refresh and Portal links and a second Watch button no longer repeat in a box under it. A resource opened from a
+  resource group's check keeps its own header, as the row above acts on the group. The header is two rows: the
+  breadcrumb with when it was checked on its right, then the name with the actions on its right. In the Panes
+  layout a resource's tabs stay pinned under it, so the page scrolls under the tabs instead of hiding them.
+
+### Removed
+
+- The Nodes tab's own "← back to Overview / Workloads" links and the resource header's trail of resources: the
+  browser's history and **← Back to …** cover both.
+
+### Fixed
+
+- **Triage's AKS card missed a node pool with no machine up:** the cluster's own record said Running, and only the
+  resource's page read the pool's scale set from Resource Health. The card now reads it too: a pool whose machines
+  are Unavailable makes the cluster critical, Degraded a warning, with the pool's name and since when.
+- **Updating a saved scope didn't restart its alert rule:** alerts about the old subscriptions stayed in the Alerts
+  bar, and the next check called what left the scope recovered and every red in the new one new. The rule now
+  starts again when its saved scope changes: the old alerts close and the new scope gets a fresh starting point.
+- **Panes layout: the whole window could scroll**, taking the Azure Service Health banner and the top bars off
+  the top or cutting them off on the left, on a short window or after the console jumped to a row. Now only the panes scroll.
+- **A saved scope without connections showed as unchanged** while ServiceNow or a monitoring tool was picked in the
+  Scope bar, so its alert rule said "no ServiceNow connection" with no way to see why. It now reads **(changed)**,
+  and Saved scopes offers **Update** to save the connections into it.
+- Triage's **AKS** check called a cluster healthy ("every pod ready") when its Kubernetes API couldn't be reached,
+  a private cluster off VPN, though only Azure's counts of failed and pending pods were read. It's **Unknown** now,
+  saying why; failed or pending pods still show.
+- In the Panes layout, a table's pinned column headers sat partly under the page's header, hiding about 20 px
+  under it: the header's height was measured before Panes added its padding.
+- In the Panes layout, the **Azure Service Health** banner cut the bottom of every page off by its own height, so
+  the last rows couldn't be scrolled into view. The page now ends at the bottom of the window with the banner open
+  or closed.
+- **Readiness** opened from Summary showed HPAs and Certificates green with 0, though Summary's quick checks never
+  ran them, and told you to tick a box that was already ticked. A section that didn't run is grey with "–", and says
+  to press **Run again** (or to tick the box first when it isn't).
+- A resource's **Timeline**, **ServiceNow** and **New Relic** tab counts were always red. They are now yellow unless
+  something they count is critical, and the Timeline's count says on hover what it counts (warning or critical
+  events in the last 24 hours, and how many are critical).
+- The search box's results open over the whole page: in the Panes layout a view's pinned header (Summary's, for one)
+  covered part of the list, and in Classic so did Settings' header.
+- **Check now** on the Watchlist is greyed out while the list is empty, instead of a button that did nothing.
+
+### Internal
+
+- The web layer is split by feature: `web/routes/<feature>.py`, one `register(blueprint, shared)` each, instead of
+  one 2,365-line `create_blueprint` (the URL map is unchanged, route for route). One `required_scope()` replaces 16
+  copies of the scope check; Workloads' tab is drawn by one function per part.
+- Repeated helpers merged: one private atomic writer (`localfiles.write_private_atomic`), one UTC time format
+  (`core/times.py`), one workload read (`workload_detail.workload`), one tool-page wiring (`wireToolView`).
+- What the routes share is one `Console` (`web/console.py`) instead of closures inside `create_blueprint` (443 lines
+  to 40); alert rules' ServiceNow and monitoring reads and the access audit's export have modules of their own.
+  A resource's tab reads are a table in `routes/explore.py`. No function is over 80 lines any more, in Python or the
+  page (Nodes, Kubectl, Secrets, the ServiceNow read, the access audit, the diagram, the PDF, the command line): the
+  diagram, the PDF and every command's help come out byte for byte as before.
+
 ## [1.7.0] - 2026-12-06
 
 ### Added

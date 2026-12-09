@@ -149,7 +149,8 @@ def diff_triage(before, items, events, failed, signals):
     fired = []
     for key, item in items.items():
         prev = before["items"].get(key)
-        where = f"{item['card']}: {item['detail']}"
+        names = ", ".join(item.get("names") or [])
+        where = f"{item['card']}: {item['detail']}" + (f": {names}" if names else "")
         if prev is None and item["status"] == CRITICAL and "new_red" in signals:
             fired.append(_fired("new_red", CRITICAL, f"New red: {item['name']}", where, item["id"], item["name"],
                                 key, HEALTHY))
@@ -283,8 +284,13 @@ class _Session:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-def _fingerprint(rule):
-    return json.dumps([rule["kind"], rule["scope"], sorted(rule["signals"])])
+SCOPE_CONTENTS = ("subscriptions", "resource_groups", "tag_filters", "connections")
+
+
+def _fingerprint(rule, scope=None):
+    """What a check depends on: the rule, and what its saved scope covers (an updated scope starts again)."""
+    covers = {key: scope.get(key) for key in SCOPE_CONTENTS} if scope else None
+    return json.dumps([rule["kind"], rule["scope"], sorted(rule["signals"]), covers], sort_keys=True)
 
 
 class AlertRunner:
@@ -357,10 +363,13 @@ class AlertRunner:
         current = {}
         for rule in rules:
             st = session.rules.get(rule["name"])
-            if st is None or st.fingerprint != _fingerprint(rule):
+            scope = session.source.saved_scope(rule["scope"]) if rule["kind"] == "scope" else None
+            fingerprint = _fingerprint(rule, scope)
+            if st is None or st.fingerprint != fingerprint:
                 if st is not None:
-                    self._close_all(session, st, "the rule changed")
-                st = _RuleState(_fingerprint(rule))
+                    same_rule = json.loads(st.fingerprint)[:3] == json.loads(fingerprint)[:3]
+                    self._close_all(session, st, "the saved scope changed" if same_rule else "the rule changed")
+                st = _RuleState(fingerprint)
             elif st.last_check and st.next_due:  # 0 means Check now was asked for
                 st.next_due = st.last_check + rule["interval_minutes"] * 60
             st.cant_run = self._cant_run(session.source, rule)

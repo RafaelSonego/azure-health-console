@@ -1,6 +1,7 @@
 """Azure's own "Diagnose and solve problems" detectors, where a resource type offers them
 (App Service, AKS, Redis, Logic Apps at the time of writing). Read-only GETs."""
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -8,6 +9,7 @@ from .. import ids
 from ..arm import AccessDenied, ArmError, ArmTimeout
 from ..cache import TtlCache
 from ..model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, red_or_yellow
+from ..times import iso_z
 
 logger = logging.getLogger(__name__)
 
@@ -25,12 +27,20 @@ _without_detectors = TtlCache("types without detectors", NO_DETECTORS_TTL_SECOND
 _NOT_OFFERED = "not offered"
 MAX_PARALLEL = 8
 RESULTS_TTL_SECONDS = 600
+# A failed or timed-out read is kept this long, so each visit doesn't wait ~30 s again; a Refresh asks again.
+FAILED_TTL_SECONDS = 300
 # Each detector's answer per viewer, resource and look-back: the health check, the Diagnostics tab and its count read the
-# same answers, so a resource's detectors run once per 10 minutes whichever asks first. A failed read isn't kept.
+# same answers, so a resource's detectors run once per 10 minutes whichever asks first.
 _results = TtlCache("detector results", RESULTS_TTL_SECONDS)
 INSIGHT_TYPES = {7, 26}  # rendering types that carry Status/Message rows
 _STATUS_IDS = {0: CRITICAL, 1: WARNING, 2: INFO, 3: HEALTHY}
 _STATUS_NAMES = {"critical": CRITICAL, "warning": WARNING, "info": INFO, "success": HEALTHY}
+# A finding happened when it carries its own time: in its detail text, or in a short event list (AppCrashed 08:40).
+# Metric series have a row every few minutes, so a table longer than this is a series, not events.
+EVENT_TABLE_MAX_ROWS = 20
+MAX_EVENT_TIMES = 20
+_ISO_TIME = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)[ T](\d\d):(\d\d)(?::(\d\d))?")
+_US_TIME = re.compile(r"\b(\d\d)/(\d\d)/(20\d\d) (\d\d):(\d\d)(?::(\d\d))?")  # Azure's log lines: month/day/year
 
 # Chosen by category, never by detector name, so it holds for every provider.
 _HEALTH_WORDS = ("availability", "performance", "health", "risk")
@@ -138,6 +148,51 @@ def _extras(dataset):
     return tables, notes
 
 
+def _times_in(text):
+    found = [datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0), tzinfo=timezone.utc)
+             for y, mo, d, h, mi, s in _ISO_TIME.findall(text)]
+    for mo, d, y, h, mi, s in _US_TIME.findall(text):
+        try:
+            found.append(datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0), tzinfo=timezone.utc))
+        except ValueError:
+            continue
+    return found
+
+
+def _happened(values):
+    """An event row counts when a count in it is above zero (a zero count is a quiet interval), or, with no
+    counts, when it has text."""
+    numbers = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if numbers:
+        return any(v > 0 for v in numbers)
+    return any(str(v).strip() for v in values if v is not None)
+
+
+def _event_times(dataset, insights, params):
+    """When a flagged detector's findings happened (UTC, oldest first), inside the window asked for. A finding's
+    Message is left out: it carries the window's own end ("As of …"), not an event."""
+    try:
+        start = datetime.fromisoformat(params["startTime"].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(params["endTime"].replace("Z", "+00:00"))
+    except (KeyError, ValueError):
+        return []
+    found = [t for i in insights if i["status"] in (CRITICAL, WARNING) for d in i["details"] for t in _times_in(d["value"])]
+    for table in dataset or []:
+        if (table.get("renderingProperties") or {}).get("type") not in TABLE_TYPES:
+            continue
+        tab = table.get("table") or {}
+        rows = tab.get("rows") or []
+        kinds = [str(c.get("dataType") or "").lower() for c in tab.get("columns") or []]
+        if not rows or len(rows) > EVENT_TABLE_MAX_ROWS or "datetime" not in kinds:
+            continue
+        for row in rows:
+            cells = list(zip(kinds, row))
+            if _happened([v for k, v in cells if k != "datetime"]):
+                found += [t for k, v in cells if k == "datetime" for t in _times_in(str(v))]
+    inside = sorted({t for t in found if start <= t < end})
+    return [t.strftime("%Y-%m-%dT%H:%M:%SZ") for t in inside][-MAX_EVENT_TIMES:]
+
+
 def plan(client, resource_id, only_health=True, words=_HEALTH_WORDS):
     """The detectors `run` would run, without running them (one list read): the page runs each one itself and shows it
     as it answers, since one detector can take 25 s."""
@@ -163,8 +218,7 @@ def run_one(client, resource_id, name, hours=24):
 
 def _window(hours):
     end = datetime.now(timezone.utc).replace(microsecond=0)
-    return {"startTime": (end - timedelta(hours=hours)).isoformat().replace("+00:00", "Z"),
-            "endTime": end.isoformat().replace("+00:00", "Z")}
+    return {"startTime": iso_z(end - timedelta(hours=hours)), "endTime": iso_z(end)}
 
 
 def run(client, resource_id, hours=24, only_health=True, words=_HEALTH_WORDS):
@@ -182,7 +236,7 @@ def run(client, resource_id, hours=24, only_health=True, words=_HEALTH_WORDS):
 
 
 def _run_detector(client, resource_id, version, detector, params, hours=24):
-    """One detector, read and judged; kept in `_results` unless the read failed (a Refresh reads it again)."""
+    """One detector, read and judged; kept in `_results` (a failed read for less long; a Refresh reads it again)."""
     viewer = getattr(client, "identity", None)
     key = (f"{getattr(viewer, 'tenant_id', '')}/{getattr(viewer, 'object_id', '')}", resource_id.lower(), detector["name"], hours)
     if not getattr(client, "is_fresh", False):
@@ -190,7 +244,10 @@ def _run_detector(client, resource_id, version, detector, params, hours=24):
         if kept is not None:
             return kept
     result = _read_detector(client, resource_id, version, detector, params)
-    return result if result.get("error") else _results.put(key, result)
+    if result.get("error"):
+        result["failed_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return _results.put(key, result, ttl=FAILED_TTL_SECONDS)
+    return _results.put(key, result)
 
 
 def _read_detector(client, resource_id, version, detector, params):
@@ -208,5 +265,6 @@ def _read_detector(client, resource_id, version, detector, params):
         # statusId 4 ("none") means the detector only lists sub-results; judge by its insights.
         ranked = [i["status"] for i in insights]
         status = red_or_yellow(ranked, HEALTHY if HEALTHY in ranked else INFO)
-    return {**detector, "status": status, "insights": insights, "tables": tables, "notes": notes,
+    times = _event_times(props.get("dataset"), insights, params) if status in (CRITICAL, WARNING) else []
+    return {**detector, "status": status, "insights": insights, "tables": tables, "notes": notes, "times": times,
             "description": ((props.get("metadata") or {}).get("description") or "")[:300]}

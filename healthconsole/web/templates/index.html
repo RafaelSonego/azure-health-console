@@ -173,7 +173,8 @@
   </div>
   <div id="triage-notice"></div>
   <p id="triage-summary" class="summary-line"></p>
-  <div id="triage-cards" class="cards"></div>
+  <nav id="triage-chips" class="summary-status card-chips" aria-label="Go to a card"></nav>
+  <div id="triage-cards" class="cards packed"></div>
 </section>
 
 <section id="view-summary" class="view hidden">
@@ -184,9 +185,6 @@
     <button id="summary-copy" type="button" title="Copy these lines as plain text, for a status update or a message">Copy summary</button>
     <button id="summary-refresh" type="button">Refresh</button>
   </div>
-  <div id="summary-status" class="summary-status" aria-label="Status by area"></div>
-  <p id="summary-line" class="summary-line"></p>
-  <div id="summary-cards" class="summary-cards"></div>
   <details class="how-it-works"><summary>How Summary works</summary>
     <p>Each card is the headline of one view, read with your own access for the scope in use. Your persona picks the
       cards and their order (<code>personas:</code> → <code>summary</code>); Settings → Summary sets how many items each
@@ -202,9 +200,12 @@
       <li><strong>Security</strong> is Security's exposure and configuration checks plus Defender's vulnerability totals.</li>
       <li><strong>Readiness</strong> shows the last full report for this scope, or runs its quick checks (no Kubernetes or
         Key Vault reads) for the peak date last used on Readiness.</li>
-      <li><strong>What changed</strong> compares with the summary from at least a day ago (Settings → Summary). Each
+      <li><strong>New and resolved</strong> compares with the summary from at least a day ago (Settings → Summary). Each
         summary is kept on this machine, readable only by you, for a week by default; Clear cached data removes them.</li>
     </ul></details>
+  <div id="summary-status" class="summary-status" aria-label="Status by area"></div>
+  <p id="summary-line" class="summary-line"></p>
+  <div id="summary-cards" class="summary-cards packed"></div>
 </section>
 
 <section id="view-investigate" class="view hidden">
@@ -390,7 +391,7 @@
   <div id="vuln-search-note"></div>
   <div id="vuln-body"></div>
   <h3>Platform checks <span class="muted">(no Defender needed)</span></h3>
-  <div id="vuln-platform" class="cards"></div>
+  <div id="vuln-platform" class="cards packed"></div>
   <h3>Not scanned</h3>
   <div id="vuln-coverage"></div>
   </div>
@@ -503,9 +504,15 @@
   <main>
     <div id="group-summary" class="group-summary hidden"></div>
     <div class="pane-head">
+    <div class="head-row">
     <nav id="crumbs" class="crumbs hidden" aria-label="Where this is"></nav>
+    <div id="summary" class="summary hidden"></div>
+    </div>
+    <div class="head-row">
+    <div id="res-title" class="res-title hidden"></div>
     <div class="controls">
       <button id="rerun" disabled title="Run this check again, reading Azure afresh">Check again</button>
+      <button id="res-refresh" type="button" class="hidden" data-tab-refresh title="Read the tab you're on again from Azure">Refresh this tab</button>
       <span class="dropdown" id="deps-controls">
         <button id="deps-menu" type="button" aria-haspopup="true" disabled>Dependencies</button>
         <div id="deps-panel" class="panel menu-panel hidden">
@@ -528,9 +535,10 @@
         </div>
       </span>
       <button id="watch" disabled title="Add what's on screen to the Watchlist">Watch</button>
+      <a id="res-portal" class="button-link hidden" target="_blank" rel="noopener" title="Open this resource in the Azure portal">Portal ↗</a>
+    </div>
     </div>
     <div id="message" class="message hidden"></div>
-    <div id="summary" class="summary hidden"></div>
     </div>
     <div class="workspace">
       <div id="graph" class="graph"><p class="empty">Pick a resource, or click "check" next to a resource group, to see its health.
@@ -657,6 +665,7 @@
 
 <section id="view-settings" class="view hidden">
   <div class="view-head settings-head">
+    <span id="settings-back"></span>
     <h2>Settings</h2>
     <span id="settings-changes" role="status"></span>
     <span class="spacer"></span>
@@ -783,14 +792,14 @@
     <input id="pim-filter" type="search" placeholder="Filter by role, scope or group, e.g. reader prod">
     <label class="inline"><input id="pim-scope-only" type="checkbox" checked> only roles that cover the scope in use</label>
   </div>
-  <h3>Azure roles you have now <span id="current-count" class="muted"></span></h3>
+  <h3 data-fold>Azure roles you have now <span id="current-n" class="badge count"></span> <span id="current-count" class="muted"></span></h3>
   <p class="muted">Standing assignments and PIM roles you've activated, given to you directly or through a group.</p>
   <div id="current-body"></div>
-  <h3>Azure roles you can activate <span id="pim-count" class="muted"></span></h3>
+  <h3 data-fold>Azure roles you can activate <span id="pim-n" class="badge count"></span> <span id="pim-count" class="muted"></span></h3>
   <div id="pim-body"></div>
-  <h3>Groups</h3>
+  <h3 data-fold>Groups <span id="groups-count" class="badge count" title="Groups you're in now"></span></h3>
   <div class="ov-cards">
-    <div class="card ov-card"><h4>Groups you're in now <span id="groups-count" class="muted"></span></h4>
+    <div class="card ov-card"><h4>Groups you're in now</h4>
       <p class="muted">Includes PIM groups you've activated, so after activating one you can check it took effect. Permanent and
         PIM memberships look the same here.</p>
       <input id="groups-filter" type="search" placeholder="Filter groups">

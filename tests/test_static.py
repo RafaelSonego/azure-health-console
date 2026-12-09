@@ -84,7 +84,7 @@ def test_every_setting_section_is_drawn_on_the_settings_page():
     from healthconsole.core import config
     js = app_js()
     pane_of = dict(re.findall(r'(\w+): "(\w+)"', re.search(r"const PANE_OF = \{([^}]*)\}", js).group(1)))
-    drawn = set(re.findall(r'\["(\w+)", "[^"]*"\]', re.search(r"const THRESHOLD_SECTIONS = \[(.*?)\];", js, re.S).group(1)))
+    drawn = set(re.findall(r'\["(\w+)", "[^"]*"[,\]]', re.search(r"const THRESHOLD_SECTIONS = \[(.*?)\];", js, re.S).group(1)))
     sections = {section for section, _key, _kind, _help in config.SCHEMA if section}
     assert sections <= set(pane_of), f"no pane: {sections - set(pane_of)}"
     missing = {s for s in sections if pane_of[s] == "thresholds"} - drawn
@@ -164,7 +164,7 @@ def test_a_followed_sample_folds_its_list_and_the_way_back_is_on_both_steps():
 def test_step_one_lists_what_needs_a_look_and_finds_any_component_by_name():
     js, html = app_js(), (TEMPLATES / "index.html").read_text()
     assert 'id="inv-app-find"' in html and "Pick the app" in html and "Which app is failing?" not in html
-    assert "Boolean(c.status) || (c.server_errors || 0) > 0" in js  # 5xx counts even when the rate rule stays quiet
+    assert "const invNeedsLook = (c) => Boolean(c.status);" in js  # Triage's rule: the two pages list the same
     shown = re.search(r"^function invAppsShown\(all\) \{(.*?)^\}", js, re.S | re.M).group(1)
     assert "invReporters(c)" in shown and "inv.appsAll ? all" in shown
     assert 'list.dataset.nofilter = ""' in js  # one search box on that list, not two
@@ -174,7 +174,11 @@ def test_step_one_lists_what_needs_a_look_and_finds_any_component_by_name():
 def test_a_components_status_says_why_with_the_setting_behind_it():
     js = app_js()
     assert js.count("${aiWhyHtml(c)}") == 2  # Investigate's list and the resource page's App Insights panel
-    assert re.search(r"AI_CAUSE_SETTINGS = \{ failed: \"appinsights\.failed_rate_points\", exceptions: \"appinsights\.exceptions_percent\",\s*steady: \"appinsights\.critical_rate_percent\" \}", js)
+    from healthconsole.core.explore import appinsights
+    linked = re.search(r"AI_CAUSE_SETTINGS = \{(.*?)\};", js, re.S).group(1)
+    causes = dict(re.findall(r'(\w+): "appinsights\.(\w+)"', linked))
+    found = appinsights.verdict({"requests/count": (100, 100), "requests/failed": (30, 1), "exceptions/count": (40, 1)})
+    assert set(found[2]) <= set(causes) and set(causes.values()) == set(appinsights.RULES) - {"critical_failed_min"}  # its pair, critical_rate_percent, links
 
 
 def test_sign_in_offers_a_tenant_and_each_skipped_tenant_its_own_button():
@@ -208,6 +212,40 @@ def test_panes_turns_off_every_horizontal_scroll_box_around_tables():
     for box in (".md", ".section-body"):
         assert re.search(rf"\n{re.escape(box)} \{{[^}}]*overflow-x: auto", css), box
         assert box in turned_off, box
+
+
+def test_panes_never_scrolls_the_window():
+    """Scripts' scrollIntoView still scrolls an overflow: hidden window, and Browse's min-height made the page taller than
+    a short window: the Service Health banner scrolled off, or slid left. The body clips to the window instead."""
+    css = (STATIC / "style.css").read_text()
+    assert "html:has(> body.layout-panes) { overflow: hidden; }" in css
+    assert "body.layout-panes { overflow: clip; height: 100dvh; }" in css
+    assert re.search(r"\n\.layout \{[^}]*min-height: 420px", css)  # classic keeps it; panes drops it
+    assert "body.layout-panes .layout { min-height: 0; }" in css
+
+
+def test_a_resource_header_is_two_rows_and_its_tabs_pin_under_it_in_panes():
+    """The header took a quarter of the window and Panes slid the tabs under it: where you are and when it was checked
+    share a row, the name shares one with the actions, and the tabs stay pinned with lists' headers under them."""
+    html = (STATIC.parent / "templates" / "index.html").read_text()
+    rows = re.findall(r'<div class="head-row">(.*?)\n    </div>\n', html, re.S)
+    assert 'id="crumbs"' in rows[0] and 'id="summary"' in rows[0]
+    assert 'id="res-title"' in rows[1] and 'id="rerun"' in rows[1] and 'id="res-portal"' in rows[1]
+    css = (STATIC / "style.css").read_text()
+    assert re.search(r"body\.layout-panes #detail \.tabs \{ position: sticky; top: calc\(var\(--head-h", css)
+    for pinned in ("table thead th", ".tab-tools"):
+        assert f"body.layout-panes #detail {pinned} {{ top: calc(var(--head-h, 0px) + var(--tabs-h, 0px)); }}" in css
+    assert 'pinUnder($("detail").querySelector(".tabs"), $("detail"), "--tabs-h")' in (STATIC / "js" / "resource-tabs.js").read_text()
+
+
+def test_search_results_open_over_every_pinned_header():
+    """The search box's results drop over the page: a sticky header at the same z-index, later in the page, hid them."""
+    css = (STATIC / "style.css").read_text()
+    search = int(re.search(r"\n\.search-results \{[^}]*z-index: (\d+)", css).group(1))
+    sticky = [(rule, int(z)) for rule, z in re.findall(r"([^{}\n]*)\{[^}]*position: sticky;[^}]*z-index: (\d+)", css)]
+    assert sticky
+    for rule, z in sticky:
+        assert z < search, rule
 
 
 def test_the_alerts_history_scrolls_in_every_layout():
@@ -250,7 +288,7 @@ def test_a_cluster_shows_each_fact_once():
     assert "poolWhyHtml(k.pools || [], k.pool_workloads, k.pool_requests_warn)" in sections
     assert "poolWhyHtml(" not in nodes.split("function tabNodes")[1] and "topConsumersHtml" not in nodes
     assert 'JSON.stringify({ tab: "workloads", sub: "capacity" })' in nodes
-    assert workloads.count('...(by ? ["Seen by"] : [])') == 2 and 'list.innerHTML = merged.length ? oomTable(merged' in workloads
+    assert workloads.count('...(by ? ["Seen by"] : [])') == 2 and 'list.innerHTML = merged.length ? oomByWorkloadHtml(merged' in workloads
     assert 'list.innerHTML = merged.length ? warningEventsTable(merged, key)' in workloads
     assert '["scaling", "Scaling"]' in explore and "n.type !== AKS_TYPE" not in explore
 
@@ -290,8 +328,8 @@ def test_a_section_s_header_counts_what_later_reads_add():
     """OOM kills and warning events from a monitoring tool arrive after the page is drawn: the header must count them
     (it read "none" above New Relic's kills), and What's wrong now must count every kill, not the rows listed."""
     sections, workloads = (STATIC / "js" / "sections.js").read_text(), (STATIC / "js" / "aks-workloads.js").read_text()
-    assert 'setPartCount(body, "ev-oom", oomBase.length + extra.extra)' in sections
-    assert 'setPartCount(body, "ev-events", eventRows.length + extra.extra)' in sections
+    assert 'setPartCount(body, "ev-oom", ev.oomBase.length + extra.extra)' in sections
+    assert 'setPartCount(body, "ev-events", ev.eventRows.length + extra.extra)' in sections
     assert "mergeMonitorOom(problems, extra.rows, extra.label, extra.byWorkload)" in sections
     assert "for (const r of byWorkload || rows)" in workloads
 
@@ -414,7 +452,7 @@ def test_an_audit_role_opens_its_resource_or_group_in_browse():
     assert audit.count("${auditOpenHtml(it.scope)}") == 2  # People's and Apps' Show tables
     assert '{ kind: "resource", id: parts.slice(0, 9).join("/"), name: parts[8] }' in audit  # a sub-resource opens its parent
     assert '{ kind: "group", group: `${parts[2]}/${parts[4]}`, name: parts[4] }' in audit
-    assert 'if (browse) { startSnapshot(JSON.parse(browse.dataset.open)); return; }' in audit
+    assert 'if (browse) { openResource(JSON.parse(browse.dataset.open)); return; }' in audit
 
 
 def test_the_secrets_switch_counts_what_the_cards_count():
@@ -473,14 +511,13 @@ def test_who_can_act_on_it_leaves_the_roles_to_the_audit():
 def test_a_subscription_role_opens_its_page_and_show_lists_share_columns():
     audit = (STATIC / "js" / "audit.js").read_text()
     assert 'data-audit-sub-page="${esc(parts[2].toLowerCase())}"' in audit
-    assert 'if (subPage) { showView("browse"); showSubscriptionSummary(subPage.dataset.auditSubPage); return; }' in audit
+    assert 'if (subPage) { showSubscriptionSummary(subPage.dataset.auditSubPage); return; }' in audit
     assert '<table class="data-table audit-items apps">' in audit and '<table class="data-table audit-items people">' in audit
     assert ".audit-items { table-layout: fixed; width: 100%; }" in (STATIC / "style.css").read_text()
 
 
 def test_app_registrations_list_one_row_per_app_with_its_secrets_under_show():
     js = (STATIC / "js" / "secrets.js").read_text()
-    assert 'if (state.secretsView === "apps" && rows.length) {' in js and "function secretAppsHtml(heading, rows)" in js
     assert '<tr class="hidden" data-attached data-secrets-app-detail="${i}">' in js  # moves and sorts with its app row
     assert 'th class="num">Secrets and certificates</th>' in js and 'data-v="${list.length}"' in js  # sortable by how many
     assert "in ${appsText(new Set(visible.filter(" in js  # the card says how many apps its items belong to
@@ -618,8 +655,60 @@ def test_azures_host_events_are_read_only_after_the_nodes_list_and_the_cluster_n
     after drawing its list, then re-sorts; the cluster's Overview asks after its strip shows, so neither waits."""
     nodes = (STATIC / "js" / "aks-nodes.js").read_text()
     tab = nodes.split("async function tabNodes")[1].split("\nasync function ")[0]
-    assert tab.index("  render();\n") < tab.index('exploreGet("host-events", node)')
-    assert "rows.sort((a, b) => nodeRank(a) - nodeRank(b));\n    render();" in tab
+    assert tab.index("  draw();\n") < tab.index('exploreGet("host-events", node)')
+    assert "rows.sort((a, b) => nodeRank(a) - nodeRank(b));\n    draw();" in tab
     glance = nodes.split("async function renderAksGlance")[1].split("\nfunction ")[0]
     assert glance.index("box.innerHTML = aksGlanceHtml(data);") < glance.index('exploreGet("host-events", node)')
     assert '"aks.host_events_days": "' in (STATIC / "js" / "settings.js").read_text()
+
+
+def test_classic_list_headers_pin_under_a_tab_s_pinned_toolbar_not_inside_their_own_box():
+    css = (STATIC / "style.css").read_text()
+    assert ".tab-body:has(> .tab-tools) :is(.table-box, .section-body) { max-height: none; overflow: visible; }" in css
+    assert ".tab-body:has(> .tab-tools) table[data-list] > thead th { top: calc(var(--tools-h, 0px) - 10px); }" in css
+    sections = (STATIC / "js" / "sections.js").read_text()
+    assert 'pinUnder(body.querySelector(".tab-tools"), body, "--tools-h");' in sections  # the toolbar's height, measured
+
+
+def test_a_link_to_another_tab_is_a_step_in_the_history_so_back_returns_to_it():
+    """Open the timeline (1) on Overview replaced the Overview's history entry: Back skipped it (link check 2026-12-07)."""
+    tabs = (STATIC / "js" / "resource-tabs.js").read_text()
+    handler = tabs.split('const go = event.target.closest("[data-goto-tab]");')[1].split("\n")[1]
+    assert "openSub(go.dataset.gotoTab)" in handler and "showDetail(" not in handler
+
+
+def test_the_pods_a_workload_page_was_opened_for_stay_under_the_pinned_header():
+    """Centred once, they were pushed to 740 px of 900 by the cards filling above (link check 2026-12-07)."""
+    spot = (STATIC / "js" / "aks-workloads.js").read_text().split("function spotPods(box)")[1].split("\n}\n")[0]
+    assert "scrollUnderPinned(rows[0]);" in spot and "holdUnderPinned(rows[0], page);" in spot and "scrollIntoView" not in spot
+
+
+def test_the_nodes_list_marks_the_node_you_followed_without_outlining_it_off_screen():
+    """Arriving from Overview outlined the last node followed at 1917 px; Back's outline is the router's (link check)."""
+    nodes = (STATIC / "js" / "aks-nodes.js").read_text()
+    mark = next(line for line in nodes.splitlines() if "markCameFrom(box" in line)
+    assert "spot" not in mark and "spotBack" not in nodes
+
+
+def test_check_now_is_disabled_with_nothing_on_the_watchlist():
+    """With an empty Watchlist, Check now did nothing at all (link check 2026-12-07)."""
+    watch = (STATIC / "js" / "watchlist.js").read_text().split("function renderWatchlist()")[1].split("if (!items.length)")[0]
+    assert '$("watch-check").disabled = !items.length;' in watch and "Add something to the Watchlist first" in watch
+
+
+def test_how_it_works_sits_under_each_view_s_header_not_at_its_end():
+    html = (TEMPLATES / "index.html").read_text()
+    for view in re.findall(r'<section id="view-[^"]+".*?</section>', html, re.S):
+        if 'class="how-it-works"' in view:
+            first = view.index('class="how-it-works"')
+            assert first < len(view) // 2, view[:40]  # under the header, folded, as in Cost, Security and Readiness
+    summary = re.search(r'<section id="view-summary".*?</section>', html, re.S).group(0)
+    assert summary.index("How Summary works") < summary.index('id="summary-cards"')
+
+
+def test_my_access_opens_with_every_part_folded_and_its_count_as_a_badge():
+    html = (TEMPLATES / "index.html").read_text()
+    mine = html[html.index('<div id="access-mine">'):html.index("</section>", html.index('<div id="access-mine">'))]
+    heads = re.findall(r"<h3([^>]*)>([^<]+)(.*?)</h3>", mine)
+    assert [t.strip() for _, t, _ in heads] == ["Azure roles you have now", "Azure roles you can activate", "Groups"]
+    assert all("data-fold" in attrs and 'class="badge count"' in rest for attrs, _, rest in heads)

@@ -1,6 +1,7 @@
 """What the ServiceNow tab shows (incidents, changes now or soon, Event Management alerts and events), matched to
 Azure resources in scope. Works without a CMDB; a CMDB that doesn't map a matched resource is reported."""
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from urllib.parse import quote
 
 from .matching import _cache, cached, hits_resource, inventory, match, merge, name_index  # noqa: F401 (re-exported)
@@ -132,134 +133,22 @@ def _azure_ids(row, fields):
 
 def collect(cfg, resources, refresh=False):
     """Everything the ServiceNow tab shows, matched against `resources` (from `inventory`)."""
-    client = ServiceNowClient(cfg)
-    index, by_id = name_index(resources)
-    match_fields = [f for f in cfg["match_fields"] if f]
-    change_text = [f for f in cfg["change_match_fields"] if f and f not in match_fields]
-    limit = cfg["max_records"]
-
-    fields_extra = tuple(dict.fromkeys(list(CI_ID_FIELDS) + match_fields))
-    change_fields = CHANGE_FIELDS + fields_extra + tuple(change_text)
-    history = _sn_time(datetime.now(timezone.utc) - timedelta(days=cfg["change_history_days"]))
-
-    related_reads = (("task_ci", "task", TASK_CI_FIELDS),
-                     ("change_task", "change_request", CHANGE_TASK_FIELDS + tuple(change_text)))
-
-    def fetch_closed():
-        """Changes closed in the span (closed_at: every closed change has one, its planned start may be empty)."""
-        totals, denied = {}, set()
-        closed_query = f"active=false^closed_at>={history}^ORDERBYDESCclosed_at"
-        rows, note = _fetch_table(client, "change_request", closed_query,
-                                  change_fields, limit, cap=cfg["change_max_records"], totals=totals, key="closed", denied=denied)
-        related = {table: _related(client, table, parent, ["active=false", f"closed_at>={history}"], extra, limit,
-                                   cfg["change_max_records"] * RELATED_PER_CHANGE, denied)
-                   for table, parent, extra in related_reads}
-        return {"rows": rows, "note": note, "total": totals.get("closed"), "related": related, "denied": sorted(denied),
-                "query": closed_query}
-
-    def fetch():
-        now = datetime.now(timezone.utc)
-        out = {"notes": {}, "totals": {}}
-        denied = set()
-        query = "^".join(q for q in (cfg["incident_filter"], "" if cfg["include_resolved"] else NOT_RESOLVED,
-                                     "ORDERBYpriority", "ORDERBYDESCsys_updated_on") if q)
-        out["incident"], out["notes"]["incident"] = _fetch_table(
-            client, "incident", query, INCIDENT_FIELDS + fields_extra, limit, cap=cfg["incident_max_records"],
-            totals=out["totals"], key="incident", denied=denied)
-        # Open changes in the span: starting by `ahead` (or undated) and not finished before `history`, newest first
-        open_query = (f"active=true^start_date<={_sn_time(now + timedelta(days=cfg['change_ahead_days']))}^ORstart_dateISEMPTY"
-                      f"^end_date>={history}^ORend_dateISEMPTY^ORDERBYDESCstart_date")
-        out["change_request"], out["notes"]["change_request"] = _fetch_table(
-            client, "change_request", open_query, change_fields, limit, cap=cfg["change_max_records"], totals=out["totals"],
-            key="change_request", denied=denied)
-        closed = cached(key + ("closed",), CLOSED_CACHE_SECONDS, fetch_closed, refresh)
-        out["change_closed"], out["notes"]["change_closed"] = closed["rows"], closed["note"]
-        out["totals"]["change_closed"] = closed["total"]
-        for table, parent, extra in related_reads:  # open changes' now, closed ones' with them (kept 15 minutes)
-            now_open, note = _related(client, table, parent, ["active=true"], extra, limit,
-                                      cfg["change_max_records"] * RELATED_PER_CHANGE, denied)
-            done, closed_note = closed["related"][table]
-            out[table] = {**done, **now_open}
-            out["notes"][table] = note or closed_note
-        alert_query = "state!=Closed^ORDERBYDESCsys_updated_on"
-        out["em_alert"], out["notes"]["em_alert"] = _fetch_table(
-            client, "em_alert", alert_query, ALERT_FIELDS + CI_ID_FIELDS, limit, denied=denied)
-        since = (now - timedelta(hours=EVENT_WINDOW_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
-        event_query = f"time_of_event>={since}^ORDERBYDESCtime_of_event"
-        out["em_event"], out["notes"]["em_event"] = _fetch_table(
-            client, "em_event", event_query, EVENT_FIELDS + CI_ID_FIELDS, limit, denied=denied)
-        out["queries"] = {"incident": ("incident", query), "change_request": ("change_request", open_query),
-                          "change_closed": ("change_request", closed.get("query", "")),
-                          "em_alert": ("em_alert", alert_query), "em_event": ("em_event", event_query)}
-        out["denied"] = sorted(denied | set(closed["denied"]))
-        out["fetched_at"] = now.isoformat()
-        return out
-
-    key = ("servicenow", client.host, cfg["auth"], cfg["username"], cfg["incident_filter"], cfg["include_resolved"], tuple(cfg["tables"]),
-           tuple(match_fields), tuple(change_text), cfg["change_history_days"], cfg["change_ahead_days"],
-           cfg["change_max_records"], limit)
+    plan = _plan(cfg)
+    client, limit = plan.client, plan.limit
     caps = {"incident": cfg["incident_max_records"], "change_request": cfg["change_max_records"],
             "change_closed": cfg["change_max_records"]}
     if refresh:
         forget_hidden()
-    raw = cached(key, CACHE_SECONDS, fetch, refresh)
+    raw = cached(plan.key, CACHE_SECONDS, lambda: _fetch(plan, refresh), refresh)
     read = [t for t in READ_TABLES if t in client.tables]
     if read and set(raw.get("denied", [])) >= set(read):  # nothing readable: one message for the connection, not each table
         raise ServiceNowError(no_access(client.who, read), "access")
-    now = datetime.now(timezone.utc)
-
-    incidents = []
-    for row in raw["incident"]:
-        record = _record(row, client, "incident", "incident", match_fields, index, by_id)
-        record.update(priority=_priority(row), priority_label=_val(row, "priority"),
-                      opened_at=_when(row, "opened_at"), updated_at=_when(row, "sys_updated_on"))
-        incidents.append(record)
-
-    changes = []
-    horizon = now + timedelta(days=cfg["change_ahead_days"])
-    affected, tasks_of = raw.get("task_ci", {}), raw.get("change_task", {})
-    for row in [*raw["change_request"], *({**r, "_closed": True} for r in raw.get("change_closed", []))]:
-        start, end = _when(row, "start_date"), _when(row, "end_date")
-        start_at = datetime.fromisoformat(start) if start else None
-        end_at = datetime.fromisoformat(end) if end else None
-        if row.get("_closed"):
-            window = "closed"
-        elif start_at and start_at <= now and (not end_at or end_at >= now):
-            window = "in progress"
-        elif start_at and now < start_at <= horizon:
-            window = "scheduled"
-        elif start_at and end_at and end_at < now:
-            window = "past its window"  # still open after its planned end
-        elif not start_at:
-            window = "not scheduled"
-        else:
-            continue  # scheduled further ahead than change_ahead_days
-        record = _record(row, client, "change_request", "change", match_fields + change_text, index, by_id)
-        sys_id = _val(row, "sys_id", raw=True)
-        cis, tasks = affected.get(sys_id, []), tasks_of.get(sys_id, [])
-        record["matches"] = merge(
-            record["matches"],
-            match([_val(c, "ci_item") for c in cis], [i for c in cis for i in _azure_ids(c, TASK_CI_FIELDS[2:])],
-                  index, by_id, id_via="affected CI"),
-            match([_val(t, f) for t in tasks for f in ("short_description", "description", "cmdb_ci", *change_text)],
-                  [i for t in tasks for i in _azure_ids(t, CI_ID_FIELDS)], index, by_id, id_via="change task"))
-        record["cmdb_note"] = cmdb_note(record, record["matches"])
-        record.update(window=window, start=start, end=end, closed_at=_when(row, "closed_at"), risk=_val(row, "risk"), type=_val(row, "type"),
-                      outcome=_val(row, "close_code"), affected_cis=[_val(c, "ci_item") for c in cis][:20],
-                      tasks=[{"number": _val(t, "number"), "title": _val(t, "short_description"), "state": _val(t, "state")}
-                             for t in tasks][:20])
-        changes.append(record)
-    live = sorted((c for c in changes if c["window"] != "closed"), key=lambda c: (CHANGE_ORDER[c["window"]], c["start"]))
-    changes = live + sorted((c for c in changes if c["window"] == "closed"), key=lambda c: c["closed_at"] or c["start"], reverse=True)
-
-    alerts = [{**_record(row, client, "em_alert", "alert", [], index, by_id, "description"),
-               "severity": _val(row, "severity"), "source": _val(row, "source"), "updated_at": _when(row, "last_remote_time")}
-              for row in raw["em_alert"]]
-    events = [{**_record(row, client, "em_event", "event", [], index, by_id, "description"),
-               "severity": _val(row, "severity"), "source": _val(row, "source"), "updated_at": _when(row, "time_of_event")}
-              for row in raw["em_event"]]
-    return {"instance": client.instance, "fetched_at": raw["fetched_at"], "incidents": incidents, "changes": changes,
-            "alerts": alerts, "events": events, "notes": {k: v for k, v in raw["notes"].items() if v},
+    index, by_id = name_index(resources)
+    found = (plan, raw, index, by_id)
+    return {"instance": client.instance, "fetched_at": raw["fetched_at"], "incidents": _incidents(*found),
+            "changes": _changes(*found), "alerts": _em_records(*found, "em_alert", "alert", "last_remote_time"),
+            "events": _em_records(*found, "em_event", "event", "time_of_event"),
+            "notes": {k: v for k, v in raw["notes"].items() if v},
             "limit": limit, "change_history_days": cfg["change_history_days"], "change_ahead_days": cfg["change_ahead_days"],
             "change_max_records": cfg["change_max_records"],
             "lists": {k: list_url(client.instance, table, q) for k, (table, q) in raw.get("queries", {}).items() if q},
@@ -269,6 +158,140 @@ def collect(cfg, resources, refresh=False):
                        if total and len(raw.get(k, [])) < min(total, caps[k])},
             "truncated": {**{k: len(raw.get(k, [])) >= limit for k in ("em_alert", "em_event")},
                           **{k: (raw.get("totals", {}).get(k) or 0) > caps[k] for k in caps}}}
+
+
+def _plan(cfg):
+    """What to read and how: the client, the fields matched, the change span, and the cache key of it all."""
+    client = ServiceNowClient(cfg)
+    match_fields = [f for f in cfg["match_fields"] if f]
+    change_text = [f for f in cfg["change_match_fields"] if f and f not in match_fields]
+    limit = cfg["max_records"]
+    fields_extra = tuple(dict.fromkeys(list(CI_ID_FIELDS) + match_fields))
+    key = ("servicenow", client.host, cfg["auth"], cfg["username"], cfg["incident_filter"], cfg["include_resolved"], tuple(cfg["tables"]),
+           tuple(match_fields), tuple(change_text), cfg["change_history_days"], cfg["change_ahead_days"],
+           cfg["change_max_records"], limit)
+    return SimpleNamespace(
+        cfg=cfg, client=client, match_fields=match_fields, change_text=change_text, limit=limit, key=key,
+        fields_extra=fields_extra, change_fields=CHANGE_FIELDS + fields_extra + tuple(change_text),
+        history=_sn_time(datetime.now(timezone.utc) - timedelta(days=cfg["change_history_days"])),
+        related_cap=cfg["change_max_records"] * RELATED_PER_CHANGE,
+        related_reads=(("task_ci", "task", TASK_CI_FIELDS),
+                       ("change_task", "change_request", CHANGE_TASK_FIELDS + tuple(change_text))))
+
+
+def _fetch_closed(plan):
+    """Changes closed in the span (closed_at: every closed change has one, its planned start may be empty)."""
+    totals, denied = {}, set()
+    closed_query = f"active=false^closed_at>={plan.history}^ORDERBYDESCclosed_at"
+    rows, note = _fetch_table(plan.client, "change_request", closed_query, plan.change_fields, plan.limit,
+                              cap=plan.cfg["change_max_records"], totals=totals, key="closed", denied=denied)
+    related = {table: _related(plan.client, table, parent, ["active=false", f"closed_at>={plan.history}"], extra, plan.limit,
+                               plan.related_cap, denied)
+               for table, parent, extra in plan.related_reads}
+    return {"rows": rows, "note": note, "total": totals.get("closed"), "related": related, "denied": sorted(denied),
+            "query": closed_query}
+
+
+def _fetch(plan, refresh):
+    cfg, client, limit = plan.cfg, plan.client, plan.limit
+    now = datetime.now(timezone.utc)
+    out = {"notes": {}, "totals": {}}
+    denied = set()
+    query = "^".join(q for q in (cfg["incident_filter"], "" if cfg["include_resolved"] else NOT_RESOLVED,
+                                 "ORDERBYpriority", "ORDERBYDESCsys_updated_on") if q)
+    out["incident"], out["notes"]["incident"] = _fetch_table(
+        client, "incident", query, INCIDENT_FIELDS + plan.fields_extra, limit, cap=cfg["incident_max_records"],
+        totals=out["totals"], key="incident", denied=denied)
+    # Open changes in the span: starting by `ahead` (or undated) and not finished before `history`, newest first
+    open_query = (f"active=true^start_date<={_sn_time(now + timedelta(days=cfg['change_ahead_days']))}^ORstart_dateISEMPTY"
+                  f"^end_date>={plan.history}^ORend_dateISEMPTY^ORDERBYDESCstart_date")
+    out["change_request"], out["notes"]["change_request"] = _fetch_table(
+        client, "change_request", open_query, plan.change_fields, limit, cap=cfg["change_max_records"], totals=out["totals"],
+        key="change_request", denied=denied)
+    closed = cached(plan.key + ("closed",), CLOSED_CACHE_SECONDS, lambda: _fetch_closed(plan), refresh)
+    out["change_closed"], out["notes"]["change_closed"] = closed["rows"], closed["note"]
+    out["totals"]["change_closed"] = closed["total"]
+    for table, parent, extra in plan.related_reads:  # open changes' now, closed ones' with them (kept 15 minutes)
+        now_open, note = _related(client, table, parent, ["active=true"], extra, limit, plan.related_cap, denied)
+        done, closed_note = closed["related"][table]
+        out[table] = {**done, **now_open}
+        out["notes"][table] = note or closed_note
+    alert_query = "state!=Closed^ORDERBYDESCsys_updated_on"
+    out["em_alert"], out["notes"]["em_alert"] = _fetch_table(
+        client, "em_alert", alert_query, ALERT_FIELDS + CI_ID_FIELDS, limit, denied=denied)
+    since = (now - timedelta(hours=EVENT_WINDOW_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    event_query = f"time_of_event>={since}^ORDERBYDESCtime_of_event"
+    out["em_event"], out["notes"]["em_event"] = _fetch_table(
+        client, "em_event", event_query, EVENT_FIELDS + CI_ID_FIELDS, limit, denied=denied)
+    out["queries"] = {"incident": ("incident", query), "change_request": ("change_request", open_query),
+                      "change_closed": ("change_request", closed.get("query", "")),
+                      "em_alert": ("em_alert", alert_query), "em_event": ("em_event", event_query)}
+    out["denied"] = sorted(denied | set(closed["denied"]))
+    out["fetched_at"] = now.isoformat()
+    return out
+
+
+def _incidents(plan, raw, index, by_id):
+    incidents = []
+    for row in raw["incident"]:
+        record = _record(row, plan.client, "incident", "incident", plan.match_fields, index, by_id)
+        record.update(priority=_priority(row), priority_label=_val(row, "priority"),
+                      opened_at=_when(row, "opened_at"), updated_at=_when(row, "sys_updated_on"))
+        incidents.append(record)
+    return incidents
+
+
+def _em_records(plan, raw, index, by_id, table, kind, when):
+    """Event Management alerts or events, matched like any record."""
+    return [{**_record(row, plan.client, table, kind, [], index, by_id, "description"),
+             "severity": _val(row, "severity"), "source": _val(row, "source"), "updated_at": _when(row, when)} for row in raw[table]]
+
+
+def _change_window(row, now, horizon):
+    """Where a change stands now, or None when it's scheduled further ahead than change_ahead_days."""
+    if row.get("_closed"):
+        return "closed"
+    start, end = _when(row, "start_date"), _when(row, "end_date")
+    start_at = datetime.fromisoformat(start) if start else None
+    end_at = datetime.fromisoformat(end) if end else None
+    if start_at and start_at <= now and (not end_at or end_at >= now):
+        return "in progress"
+    if start_at and now < start_at <= horizon:
+        return "scheduled"
+    if start_at and end_at and end_at < now:
+        return "past its window"  # still open after its planned end
+    return None if start_at else "not scheduled"
+
+
+def _changes(plan, raw, index, by_id):
+    """Open changes in the span, in-progress first; then closed ones, newest first. Each matched on its own fields,
+    its affected CIs and its tasks."""
+    now = datetime.now(timezone.utc)
+    horizon = now + timedelta(days=plan.cfg["change_ahead_days"])
+    affected, tasks_of = raw.get("task_ci", {}), raw.get("change_task", {})
+    changes = []
+    for row in [*raw["change_request"], *({**r, "_closed": True} for r in raw.get("change_closed", []))]:
+        window = _change_window(row, now, horizon)
+        if window is None:
+            continue
+        record = _record(row, plan.client, "change_request", "change", plan.match_fields + plan.change_text, index, by_id)
+        sys_id = _val(row, "sys_id", raw=True)
+        cis, tasks = affected.get(sys_id, []), tasks_of.get(sys_id, [])
+        record["matches"] = merge(
+            record["matches"],
+            match([_val(c, "ci_item") for c in cis], [i for c in cis for i in _azure_ids(c, TASK_CI_FIELDS[2:])],
+                  index, by_id, id_via="affected CI"),
+            match([_val(t, f) for t in tasks for f in ("short_description", "description", "cmdb_ci", *plan.change_text)],
+                  [i for t in tasks for i in _azure_ids(t, CI_ID_FIELDS)], index, by_id, id_via="change task"))
+        record["cmdb_note"] = cmdb_note(record, record["matches"])
+        record.update(window=window, start=_when(row, "start_date"), end=_when(row, "end_date"), closed_at=_when(row, "closed_at"),
+                      risk=_val(row, "risk"), type=_val(row, "type"),
+                      outcome=_val(row, "close_code"), affected_cis=[_val(c, "ci_item") for c in cis][:20],
+                      tasks=[{"number": _val(t, "number"), "title": _val(t, "short_description"), "state": _val(t, "state")}
+                             for t in tasks][:20])
+        changes.append(record)
+    live = sorted((c for c in changes if c["window"] != "closed"), key=lambda c: (CHANGE_ORDER[c["window"]], c["start"]))
+    return live + sorted((c for c in changes if c["window"] == "closed"), key=lambda c: c["closed_at"] or c["start"], reverse=True)
 
 
 def for_resource(data, resource_id):

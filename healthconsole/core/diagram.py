@@ -360,8 +360,27 @@ def render_svg(snapshot, show_all=False, title=""):
     if not nodes:
         return '<svg class="dg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Nothing to draw"></svg>'
     shown = {n["id"] for n in nodes}
-    edges, seen = [], set()
-    for e in snapshot["edges"]:  # a folded identity's roles start at the resource that signs in as it
+    nodes, edges = _with_apps(snapshot, nodes, _shown_edges(snapshot["edges"], via, by_id, shown), shown)
+    links = {}
+    for e in edges:
+        links.setdefault(e["source"], []).append(e["target"])
+        links.setdefault(e["target"], []).append(e["source"])
+    placed, bands, width, height = layout(nodes, links, compact)
+    edge_parts, labels = _svg_edges(edges, placed, len(edges) <= MAX_LABELLED_EDGES)
+    root = snapshot.get("root_id", "")
+    return "".join([
+        *_svg_head(nodes, width, height, title, folded),
+        *(f'<text class="dg-band" x="{PAD}" y="{b["y"] + 14:.0f}">{escape(b["label"])}</text>' for b in bands),
+        '<g class="dg-edges">', *edge_parts, '</g><g class="dg-nodes">',
+        *(_node_svg(n, placed[n["id"]], folded, [by_id[i] for i, user in via.items() if user == n["id"]], n["id"] == root)
+          for n in nodes),
+        '</g><g class="dg-labels">', *_svg_labels(labels, width), '</g></g></svg>'])
+
+
+def _shown_edges(edges, via, by_id, shown):
+    """Edges between boxes shown, once each; a folded identity's roles start at the resource that signs in as it."""
+    out, seen = [], set()
+    for e in edges:
         source, label = via.get(e["source"], e["source"]), e.get("label") or ""
         caption = label  # on the canvas; the hover text says which identity it goes through
         if e["source"] in via and e.get("kind") == "role":
@@ -369,95 +388,92 @@ def render_svg(snapshot, show_all=False, title=""):
         key = (source, e["target"], e.get("kind") or "")
         if source in shown and e["target"] in shown and source != e["target"] and key not in seen:
             seen.add(key)
-            edges.append({**e, "source": source, "label": label, "caption": caption})
-    nodes, edges = _with_apps(snapshot, nodes, edges, shown)
-    links = {}
-    for e in edges:
-        links.setdefault(e["source"], []).append(e["target"])
-        links.setdefault(e["target"], []).append(e["source"])
-    placed, bands, width, height = layout(nodes, links, compact)
-    labelled = len(edges) <= MAX_LABELLED_EDGES
+            out.append({**e, "source": source, "label": label, "caption": caption})
+    return out
 
+
+def _svg_head(nodes, width, height, title, folded):
+    """The <svg> element, its style, arrow and the icons used (once each), the title and the legend."""
     icons = {}
     for n in nodes:
         slug, uri = _icon(n["display_type"])
         if slug:
             icons[slug] = uri
-    out = [f'<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0f} {height + TITLE_H:.0f}" '
-           f'width="{width:.0f}" height="{height + TITLE_H:.0f}" role="img" aria-label="{escape(title or "Diagram")}">',
-           STYLE, '<defs><marker id="dg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" '
-           'orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" class="dg-arrow"/></marker>',
-           "".join(f'<g id="dg-icon-{s}"><image href="{u}" width="{ICON}" height="{ICON}"/></g>' for s, u in sorted(icons.items())),
-           '</defs>', f'<text class="dg-title" x="{PAD}" y="26">{escape(title)}</text>', _legend(folded),
-           f'<g transform="translate(0 {TITLE_H})">']
-    out += [f'<text class="dg-band" x="{PAD}" y="{b["y"] + 14:.0f}">{escape(b["label"])}</text>' for b in bands]
+    return [f'<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0f} {height + TITLE_H:.0f}" '
+            f'width="{width:.0f}" height="{height + TITLE_H:.0f}" role="img" aria-label="{escape(title or "Diagram")}">',
+            STYLE, '<defs><marker id="dg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" '
+            'orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" class="dg-arrow"/></marker>',
+            "".join(f'<g id="dg-icon-{s}"><image href="{u}" width="{ICON}" height="{ICON}"/></g>' for s, u in sorted(icons.items())),
+            '</defs>', f'<text class="dg-title" x="{PAD}" y="26">{escape(title)}</text>', _legend(folded),
+            f'<g transform="translate(0 {TITLE_H})">']
 
-    router, labels = _Router(), []
-    out.append('<g class="dg-edges">')
+
+def _svg_edges(edges, placed, labelled):
+    """(each edge's <g>, the labels to place after the boxes): captions only when few enough, but always on roles."""
+    router, parts, labels = _Router(), [], []
     for e in sorted(edges, key=lambda e: (placed[e["source"]]["row"], placed[e["source"]]["col"], placed[e["target"]]["col"])):
         s, t = placed[e["source"]], placed[e["target"]]
         path, anchor = router.path(s, t)
         kind = e.get("kind") or "ref"
         ends = f'data-source="{escape(e["source"])}" data-target="{escape(e["target"])}"'
-        out.append(f'<g class="dg-edge dg-edge-{escape(kind)}" {ends}><title>{escape(s["node"]["name"])} {escape(e.get("label") or "")} '
-                   f'{escape(t["node"]["name"])}</title><path d="{path}" marker-end="url(#dg-arrow)"/></g>')
+        parts.append(f'<g class="dg-edge dg-edge-{escape(kind)}" {ends}><title>{escape(s["node"]["name"])} {escape(e.get("label") or "")} '
+                     f'{escape(t["node"]["name"])}</title><path d="{path}" marker-end="url(#dg-arrow)"/></g>')
         if anchor and e.get("caption") and (labelled or kind == "role"):
             labels.append((anchor, e["caption"] if len(e["caption"]) <= LABEL_CHARS else e["caption"][:LABEL_CHARS - 1] + "…",
                            kind, ends, e["target"]))
-    out.append('</g><g class="dg-nodes">')
-    root = snapshot.get("root_id", "")
-    for n in nodes:
-        p, (slug, _) = placed[n["id"]], _icon(n["display_type"])
-        x, y = p["x"], p["y"]
-        status = escape(n.get("status") or "unknown")
-        folded_in = [by_id[i] for i, user in via.items() if user == n["id"]]
-        roles = _wide_roles(n) + [r for ident in folded_in for r in _wide_roles(ident)]
-        reasons = _reason(n)
-        tip = "\n".join([f'{n["name"]} — {n["display_type"]} — {status}', *reasons[:3],
-                         *([f'Signs in as {", ".join(i["name"] for i in folded_in)}'] if folded_in else []),
-                         *([f'Also holds: {"; ".join(roles[:6])}' + (f" (+{len(roles) - 6} more)" if len(roles) > 6 else "")] if roles else [])])
-        cls = f'dg-node st-{status} tier-{taxonomy.tier(n["type"])}{" root" if n["id"] == root else ""}'
-        search = escape(f'{n["name"]} {n["display_type"]} {taxonomy.names_for(n["type"])}'.lower())
-        if n.get("_app"):
-            out.append(_app_box(n, x, y, cls, search))
-            continue
-        if p.get("small"):
-            out.append(f'<g class="{cls}" data-id="{escape(n["id"])}" data-search="{search}" tabindex="0" role="button"><title>{escape(tip)}</title>'
-                       f'<rect class="dg-box" x="{x:.0f}" y="{y:.0f}" width="{NODE_W}" height="{SMALL_H}" rx="8"/>'
-                       f'<rect class="dg-accent" x="{x:.0f}" y="{y:.0f}" width="4" height="{SMALL_H}" rx="2"/>'
-                       f'<circle class="dg-dot st-{status}" cx="{x + NODE_W - 12:.0f}" cy="{y + SMALL_H / 2:.0f}" r="4"/>'
-                       f'<text class="dg-type" x="{x + 14:.0f}" y="{y + 21:.0f}">{escape(short(n["name"], NAME_CHARS + 6))}</text></g>')
-            continue
-        text_x = x + (54 if slug else 18)
-        marks = (" · 🔒" if n["id"] in folded["locked"] else "") + \
-            (f" · +{folded['parts'][n['id']]}" if n["id"] in folded["parts"] else "") + (" · 🔑" if folded_in else "")
-        reason = (reasons or [""])[0]
-        reason = reason if len(reason) <= REASON_CHARS else reason[:REASON_CHARS - 1] + "…"
-        why = (f'<text class="dg-why st-{status}" x="{text_x:.0f}" y="{y + 62:.0f}">{escape(reason)}</text>'
-               if reasons and status in PROBLEM else "")
-        out.append(
-            f'<g class="{cls}" data-id="{escape(n["id"])}" data-search="{search}" tabindex="0" role="button"><title>{escape(tip)}</title>'
-            f'<rect class="dg-box" x="{x:.0f}" y="{y:.0f}" width="{NODE_W}" height="{NODE_H}" rx="10"/>'
-            f'<rect class="dg-accent" x="{x:.0f}" y="{y:.0f}" width="5" height="{NODE_H}" rx="2.5"/>'
-            + (f'<use href="#dg-icon-{slug}" x="{x + 16:.0f}" y="{y + 18:.0f}"/>' if slug else "")
-            + f'<circle class="dg-dot st-{status}" cx="{x + NODE_W - 12:.0f}" cy="{y + 12:.0f}" r="5"/>'
-            f'<text class="dg-name" x="{text_x:.0f}" y="{y + 25:.0f}">{escape(short(n["name"], NAME_CHARS if slug else NAME_CHARS + 4))}</text>'
-            f'<text class="dg-type" x="{text_x:.0f}" y="{y + 43:.0f}">{escape(short(n["display_type"], TYPE_CHARS - len(marks)) + marks)}</text>'
-            f'{why}</g>')
-    out.append('</g><g class="dg-labels">')
-    entering = {}
+    return parts, labels
+
+
+def _node_svg(n, p, folded, folded_in, is_root):
+    """One box: icon, name, type and marks, the worst reason when red or amber; its hover text says the rest."""
+    x, y, (slug, _) = p["x"], p["y"], _icon(n["display_type"])
+    status = escape(n.get("status") or "unknown")
+    roles = _wide_roles(n) + [r for ident in folded_in for r in _wide_roles(ident)]
+    reasons = _reason(n)
+    tip = "\n".join([f'{n["name"]} — {n["display_type"]} — {status}', *reasons[:3],
+                     *([f'Signs in as {", ".join(i["name"] for i in folded_in)}'] if folded_in else []),
+                     *([f'Also holds: {"; ".join(roles[:6])}' + (f" (+{len(roles) - 6} more)" if len(roles) > 6 else "")] if roles else [])])
+    cls = f'dg-node st-{status} tier-{taxonomy.tier(n["type"])}{" root" if is_root else ""}'
+    search = escape(f'{n["name"]} {n["display_type"]} {taxonomy.names_for(n["type"])}'.lower())
+    if n.get("_app"):
+        return _app_box(n, x, y, cls, search)
+    if p.get("small"):
+        return (f'<g class="{cls}" data-id="{escape(n["id"])}" data-search="{search}" tabindex="0" role="button"><title>{escape(tip)}</title>'
+                f'<rect class="dg-box" x="{x:.0f}" y="{y:.0f}" width="{NODE_W}" height="{SMALL_H}" rx="8"/>'
+                f'<rect class="dg-accent" x="{x:.0f}" y="{y:.0f}" width="4" height="{SMALL_H}" rx="2"/>'
+                f'<circle class="dg-dot st-{status}" cx="{x + NODE_W - 12:.0f}" cy="{y + SMALL_H / 2:.0f}" r="4"/>'
+                f'<text class="dg-type" x="{x + 14:.0f}" y="{y + 21:.0f}">{escape(short(n["name"], NAME_CHARS + 6))}</text></g>')
+    text_x = x + (54 if slug else 18)
+    marks = (" · 🔒" if n["id"] in folded["locked"] else "") + \
+        (f" · +{folded['parts'][n['id']]}" if n["id"] in folded["parts"] else "") + (" · 🔑" if folded_in else "")
+    reason = (reasons or [""])[0]
+    reason = reason if len(reason) <= REASON_CHARS else reason[:REASON_CHARS - 1] + "…"
+    why = (f'<text class="dg-why st-{status}" x="{text_x:.0f}" y="{y + 62:.0f}">{escape(reason)}</text>'
+           if reasons and status in PROBLEM else "")
+    return (
+        f'<g class="{cls}" data-id="{escape(n["id"])}" data-search="{search}" tabindex="0" role="button"><title>{escape(tip)}</title>'
+        f'<rect class="dg-box" x="{x:.0f}" y="{y:.0f}" width="{NODE_W}" height="{NODE_H}" rx="10"/>'
+        f'<rect class="dg-accent" x="{x:.0f}" y="{y:.0f}" width="5" height="{NODE_H}" rx="2.5"/>'
+        + (f'<use href="#dg-icon-{slug}" x="{x + 16:.0f}" y="{y + 18:.0f}"/>' if slug else "")
+        + f'<circle class="dg-dot st-{status}" cx="{x + NODE_W - 12:.0f}" cy="{y + 12:.0f}" r="5"/>'
+        f'<text class="dg-name" x="{text_x:.0f}" y="{y + 25:.0f}">{escape(short(n["name"], NAME_CHARS if slug else NAME_CHARS + 4))}</text>'
+        f'<text class="dg-type" x="{text_x:.0f}" y="{y + 43:.0f}">{escape(short(n["display_type"], TYPE_CHARS - len(marks)) + marks)}</text>'
+        f'{why}</g>')
+
+
+def _svg_labels(labels, width):
+    """Edge captions beside their arrows: the first into a box on its right, the next on its left, then one row up."""
+    out, entering = [], {}
     for (ax, ay), caption, kind, ends, target in labels:
         w = len(caption) * 5.6 + 10
         side = entering.get(target, 0)
         entering[target] = side + 1
-        # beside the arrow: the first label into a box on its right, the next on its left, then one row up
         left = ax + 6 if side % 2 == 0 else ax - 6 - w
         ay -= 13 * (side // 2)
         left = max(4, min(left, width - w - 4))
         out.append(f'<g class="dg-lbl" {ends}><rect class="dg-halo" x="{left:.0f}" y="{ay - 9:.0f}" width="{w:.0f}" height="12" rx="6"/>'
                    f'<text class="dg-label{" dg-edge-role-label" if kind == "role" else ""}" x="{left + w / 2:.0f}" y="{ay:.0f}">{escape(caption)}</text></g>')
-    out.append('</g></g></svg>')
-    return "".join(out)
+    return out
 
 
 def _with_apps(snapshot, nodes, edges, shown):

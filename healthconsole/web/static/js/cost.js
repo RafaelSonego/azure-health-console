@@ -124,7 +124,7 @@ function costCardClick(event) {
   const group = event.target.closest("[data-cost-group-open]");
   if (group) {
     const key = group.dataset.costGroupOpen;
-    if (appliedGroups().some((g) => groupKey(g) === key)) openGroup(key);
+    if (appliedGroups().some((g) => groupKey(g) === key)) { spotInList({ key }); openGroup(key); }
     else flash("That group isn't in the scope in use (a tag filter leaves it out).", true);
     return true;
   }
@@ -172,6 +172,7 @@ const COST_KIND = { actual: "Actual cost, as invoiced", amortized: "Amortized co
 
 function showCostSub(sub) {
   state.costSub = sub;
+  if (state.view === "cost") navRecord(true);  // each sub-tab is a page: Back returns to the one before
   stored.set("ahc.costSub", sub);
   for (const b of $("cost-subtabs").querySelectorAll("[data-cost-sub]")) b.classList.toggle("active", b.dataset.costSub === sub);
   $("cost-spend").classList.toggle("hidden", sub !== "spend");
@@ -418,9 +419,9 @@ $("cost-progress").addEventListener("click", async (event) => {
 for (const id of ["cost-body", "waste-body"]) {
   $(id).addEventListener("click", (event) => {
     const open = event.target.closest("[data-open]");
-    if (open) { startSnapshot(JSON.parse(open.dataset.open)); return; }
+    if (open) { openResource(JSON.parse(open.dataset.open)); return; }
     const sub = event.target.closest("[data-cost-sub-open]");
-    if (sub) { showView("browse"); showSubscriptionSummary(sub.dataset.costSubOpen); return; }
+    if (sub) { showSubscriptionSummary(sub.dataset.costSubOpen); return; }
     const group = event.target.closest("[data-cost-group-open]");
     if (group) { showView("browse"); costCardClick(event); }
   });

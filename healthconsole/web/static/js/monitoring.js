@@ -117,27 +117,17 @@ function queryLink(matches) {
   return m ? ` <button type="button" class="link" data-mon-query="${esc(JSON.stringify({ id: m.id, name: m.name }))}" title="Open ${esc(m.name)} in Query">Query</button>` : "";
 }
 
-$("mon-body").addEventListener("click", (event) => {
-  const logs = event.target.closest("[data-logs]");
-  if (logs) { toggleRowLogs(logs); return; }
-  const query = event.target.closest("[data-mon-query]");
-  if (query) {
+wireToolView({ body: "mon-body", refresh: "mon-refresh", filters: ["mon-filter-text", "mon-severity", "mon-scope-only"],
+  scopeOnly: "mon-scope-only", remember: () => rememberMonScopeOnly(), render: () => renderMonitors(), load: (fresh) => loadMonitors(fresh),
+  own: (event) => {  // a row's Logs, and Query with its resource picked
+    const logs = event.target.closest("[data-logs]");
+    if (logs) { toggleRowLogs(logs); return true; }
+    const query = event.target.closest("[data-mon-query]");
+    if (!query) return false;
     showMonSub("query");
     pickQueryResource(JSON.parse(query.dataset.monQuery));
-    return;
-  }
-  if (event.target.dataset && event.target.dataset.showAll !== undefined) {
-    $("mon-scope-only").checked = false;
-    rememberMonScopeOnly();
-    renderMonitors();
-    return;
-  }
-  const chip = event.target.closest("[data-open]");
-  if (chip) { startSnapshot(JSON.parse(chip.dataset.open)); return; }
-  if (event.target.dataset && event.target.dataset.goto) showView(event.target.dataset.goto);
-});
-$("mon-refresh").addEventListener("click", () => loadMonitors(true));
-for (const id of ["mon-filter-text", "mon-severity", "mon-scope-only"]) $(id).addEventListener("input", debounce(renderMonitors, 150));
+    return true;
+  } });
 
 function rememberMonScopeOnly() {
   stored.set("ahc.monScopeOnly", $("mon-scope-only").checked ? "1" : "0");
@@ -202,7 +192,7 @@ const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", min
 // per place it's read (KQL, with its time span).
 // ------------------------------------------------------------------ Is this alert right?
 // Any alert whose source gives its rule and history (Azure metric alerts, a monitoring tool's conditions) gets the same
-// arithmetic and documented limits (core/alert_check.py; README → "Is this alert right?"). Only when clicked.
+// arithmetic and documented limits (core/alert_check.py; docs/features/alerts.md → "Is this alert right?"). Only when clicked.
 function alertCheckButton(ref) {
   return `<button type="button" class="link alert-check-btn" data-alert-check="${esc(JSON.stringify(ref))}"
     title="Read the alert's rule and the last days of what it watches: is it unusual, or does it fire on normal values?">Is this alert right?</button>`;
@@ -626,18 +616,18 @@ function toggleRowLogs(button) {
 }
 
 // Triage: one "alerting" card per tool, from its selected connection.
-// Triage: App Insights failure spikes from metrics (one GET per component, every one in scope), after the Azure cards.
+// Triage: App Insights failing now, from metrics (one GET per component, every one in scope), after the Azure cards.
 async function loadAppInsightsCard(scope) {
   const token = state.triageToken;
   const holder = document.createElement("div");
   holder.className = "card";
-  holder.innerHTML = `<h3>App Insights: failure spikes</h3>${loading("Comparing every component's last hour with last week (about 5 s per 100 components)…")}`;
+  holder.innerHTML = `<h3>App Insights: failing now</h3>${loading("Reading every component's last hour (about 5 s per 100 components)…")}`;
   $("triage-cards").append(holder);
   let card;
   try {
     card = await api("api/triage/appinsights", { params: scopeParams(scope) });
   } catch (error) {
-    if (!error.signedOut && token === state.triageToken) holder.innerHTML = `<h3>App Insights: failure spikes</h3>${noticeHtml(error)}`;
+    if (!error.signedOut && token === state.triageToken) holder.innerHTML = `<h3>App Insights: failing now</h3>${noticeHtml(error)}`;
     return;
   }
   if (token !== state.triageToken) return;
@@ -672,9 +662,11 @@ async function loadToolCard(kind, scope) {
   holder.outerHTML = `<div class="card ${rows.length ? (rows.some((e) => e.severity === "critical") ? "critical" : "warning") : "clear"}" id="card-tool-${kind}">
     <h3>${title}<span class="count">${rows.length}</span></h3>
     <p class="desc">Entities in critical or warning that match Azure resources in scope (${esc(connTitle(c))})</p>
-    ${rows.length ? `<ul>${rows.slice(0, 15).map((e) => `<li class="static">${monPill(e.severity)} ${monLink(e.url, e.name)}
-      <div class="where">${esc(e.type)} · ${resourceChips(e.matches, 3)}</div></li>`).join("")}</ul>`
-      : '<p class="ok">✓ Nothing alerting matches a resource in scope</p>'}
+    ${rows.length ? cardListHtml(rows.slice(0, 15).map((e) => {
+      const diag = diagQuickFor(e.matches);
+      return cardRowHtml({ pill: monPill(e.severity), title: `<strong>${esc(e.name)}</strong>`, links: ` ${toolLinkIcon(e.url, label)}`,
+        where: `${esc(e.type)} · ${resourceChips(e.matches, 3)}`, actions: [diag.button], after: diag.box });
+    })) : '<p class="ok">✓ Nothing alerting matches a resource in scope</p>'}
     ${rows.length > 15 ? `<p class="muted">+${rows.length - 15} more in the ${esc(label)} tab.</p>` : ""}
     ${others ? `<p class="muted">+${others} other alerting entit${others === 1 ? "y doesn't" : "ies don't"} match anything in scope (${esc(label)} tab).</p>` : ""}
   </div>`;

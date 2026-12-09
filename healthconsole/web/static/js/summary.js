@@ -7,9 +7,19 @@ state.summaryParts = {};
 
 // Summary: one card per view's headline for the scope in use. The persona picks the cards and their order (`summary`
 // in personas; empty = every card); counts and thresholds come from Settings → Summary.
-const SUMMARY_TITLES = { problems: ["Problems now", "triage"], changes: ["What changed", ""], cost: ["Cost", "cost"],
+const SUMMARY_TITLES = { problems: ["Problems now", "triage"], changes: ["New and resolved", ""], cost: ["Cost", "cost"],
   security: ["Security", "security"], readiness: ["Readiness", "readiness"], access: ["Your access", "access"] };
-const SUMMARY_RECORDED = ["problems", "security", "cost", "readiness"];  // what What changed compares
+// Each card title's tooltip: what the card holds, in one line.
+const SUMMARY_TIPS = {
+  problems: () => "What Triage finds wrong right now in the scope in use: fired alerts, failed deployments and its other checks.",
+  changes: () => "Problems, security findings, cost spikes and readiness findings that appeared, got worse or went away since an "
+    + `earlier summary of this scope: the newest one at least ${summaryCfg().compare_hours || 24} h old (Settings → Summary).`,
+  cost: () => "This month's cost, where it's heading at its rate so far, spikes and budgets, from your cost store.",
+  security: () => "Resources reachable from the internet or with weaker settings, and Defender's vulnerability findings.",
+  readiness: () => "What would stop the scope from scaling, or expire, before your busy period ends.",
+  access: () => "What you can read and change in this tenant, and the roles you hold or could activate.",
+};
+const SUMMARY_RECORDED = ["problems", "security", "cost", "readiness"];  // what New and resolved compares
 const STATUS_WORD = { critical: "red", warning: "yellow", healthy: "green" };
 state.summaryCards = [];
 const summaryCfg = () => state.summaryCfg || {};
@@ -25,11 +35,12 @@ const viewName = (view, fallback) => (((document.querySelector(`button[data-view
 
 function summaryCard(key, body) {
   const [title, view] = SUMMARY_TITLES[key];
-  return `<div class="card summary-card" data-summary="${key}"><h3>${esc(title)}
+  const tip = SUMMARY_TIPS[key] ? SUMMARY_TIPS[key]() : "";
+  return `<div class="card summary-card" data-summary="${key}"><h3>${tip ? `<span class="title-tip" title="${esc(tip)}">${esc(title)}</span>` : esc(title)}
     ${view ? `<button type="button" class="link" data-show-view="${view}">Open ${esc(viewName(view, title))} →</button>` : ""}</h3>${body}</div>`;
 }
 
-// `tone` colours the card's chip in the status line (critical, warning, healthy, or none); `items` feed What changed.
+// `tone` colours the card's chip in the status line (critical, warning, healthy, or none); `items` feed New and resolved.
 function setSummary(key, html, text, { tone, items } = {}) {
   const box = document.querySelector(`[data-summary="${key}"]`);
   if (box) box.innerHTML = box.querySelector("h3").outerHTML + html;
@@ -44,25 +55,17 @@ function summaryStatusText() {
     STATUS_WORD[state.summaryTones[k]] || "not checked"}`).join(" · ");
 }
 
-// A chip's card: scrolled into view when it isn't, then outlined for a moment (so a click always shows something).
 function spotlightSummary(key) {
-  const card = document.querySelector(`[data-summary="${key}"]`);
-  if (!card) return;
-  const box = card.getBoundingClientRect();
-  if (box.top < 0 || box.top > window.innerHeight * 0.6) card.scrollIntoView({ behavior: "smooth", block: "start" });  // its heading in view
   for (const c of document.querySelectorAll(".summary-card.spotlight")) c.classList.remove("spotlight");
-  void card.offsetWidth;  // restart the animation on a second click
-  card.classList.add("spotlight");
   state.summarySpot = key;
-  for (const chip of document.querySelectorAll("[data-summary-jump]")) chip.setAttribute("aria-pressed", String(chip.dataset.summaryJump === key));
+  spotlightCard(document.querySelector(`[data-summary="${key}"]`), $("summary-status"), key);
 }
 
 function renderSummaryStatus() {
-  $("summary-status").innerHTML = summaryCardKeys().filter((k) => k in state.summaryTones).map((k) => {
+  $("summary-status").innerHTML = cardChipsHtml(summaryCardKeys().filter((k) => k in state.summaryTones).map((k) => {
     const tone = state.summaryTones[k] || "unknown";
-    return `<button type="button" class="status-chip ${tone}" data-summary-jump="${k}" aria-pressed="${state.summarySpot === k}" title="${esc(STATUS_WORD[tone] || "not checked")}: show its card">
-      <span class="dot ${tone}" aria-hidden="true"></span>${esc(SUMMARY_TITLES[k][0])}</button>`;
-  }).join("");
+    return { key: k, title: SUMMARY_TITLES[k][0], tone, pressed: state.summarySpot === k, word: STATUS_WORD[tone] || "not checked" };
+  }));
 }
 
 // An item opens where its finding is shown: the resource (on `tab` when given), or a view (`view`).
@@ -344,7 +347,7 @@ function renderSummaryChanges() {
   const ch = state.summaryChanges;
   const names = (keys) => keys.map((k) => AREA_TITLES[k] || k).join(", ");
   if (!ch.expected.length) {
-    setSummary("changes", '<p class="muted">Nothing to compare: this view shows none of the cards What changed compares.</p>', "");
+    setSummary("changes", '<p class="muted">Nothing to compare: this view shows none of the cards New and resolved compares.</p>', "");
     return;
   }
   const pending = ch.expected.filter((k) => !ch.answered.has(k));
@@ -353,17 +356,17 @@ function renderSummaryChanges() {
   if (ch.since === null) {
     setSummary("changes", `<p class="muted">First summary of this scope (${esc(String(currentScope().subscriptions.length))}
       subscription(s)): nothing to compare with yet. Summary keeps what it lists each time it opens, on this machine; the
-      first comparison is ready ${esc(new Date(ch.readyAt).toLocaleString())} (${esc(String(summaryCfg().compare_hours))} h
+      first comparison is ready ${esc(midSentence(dayTime(ch.readyAt)))} (${esc(String(summaryCfg().compare_hours))} h
       after the first summary of this scope).</p>`, "");
     return;
   }
   const areas = ch.expected.filter((k) => ch.areas[k]).map((k) => [k, ch.areas[k]]);
   const fresh = areas.reduce((n, [, a]) => n + a.new.length, 0);
   const gone = areas.reduce((n, [, a]) => n + a.resolved.length, 0);
-  const since = `${new Date(ch.since).toLocaleString()} (${ago(ch.since)})`;
+  const since = midSentence(dayTime(ch.since));
   const text = !areas.length ? (pending.length ? "" : "Nothing to compare: no card answered.")
-    : fresh || gone ? `Since ${since}: ${fresh} new or worse, ${gone} resolved${pending.length ? " so far" : ""}.`
-      : `Nothing new or resolved since ${since}${pending.length ? " so far" : ""}.`;
+    : fresh || gone ? `Compared with ${since}: ${fresh} new or worse, ${gone} resolved${pending.length ? " so far" : ""}.`
+      : `Compared with ${since}: nothing new or resolved${pending.length ? " so far" : ""}.`;
   const top = summaryTop();
   const blocks = areas.filter(([, a]) => a.new.length || a.resolved.length).map(([area, a]) => `<p class="summary-sub"><strong>${esc(AREA_TITLES[area] || area)}</strong>
     ${a.new.length} new or worse · ${a.resolved.length} resolved</p><ul class="summary-top">
@@ -385,15 +388,14 @@ $("summary-copy").addEventListener("click", (event) => {
 $("view-summary").addEventListener("click", (event) => {
   const go = event.target.closest("[data-show-view]");
   if (go) { showView(go.dataset.showView); return; }
-  const jump = event.target.closest("[data-summary-jump]");
-  if (jump) { spotlightSummary(jump.dataset.summaryJump); return; }
+  const jump = event.target.closest("[data-card-jump]");
+  if (jump) { spotlightSummary(jump.dataset.cardJump); return; }
   if (event.target.closest("[data-show-vulns]")) { state.secSub = "vulnerabilities"; showView("security"); return; }
   const area = event.target.closest("[data-sec-category]");
   if (area) { state.secSub = "config"; state.secCategories = new Set([area.dataset.secCategory]); showView("security"); if (state.security) renderSecurity(); return; }
   const item = event.target.closest("li[data-open]");
   if (!item) return;
   const target = JSON.parse(item.dataset.open);
-  if (item.dataset.tab) state.pendingDetail = { node: target.id, tab: item.dataset.tab };
-  startSnapshot(target);
+  openResource(target, { tab: item.dataset.tab });
 });
 

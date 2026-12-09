@@ -1,6 +1,7 @@
 """The "What's wrong now" landing page: one Resource Graph query per card, all in parallel,
 scoped to the chosen subscriptions (and resource-group tags). Seconds, even across many subscriptions."""
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -12,6 +13,7 @@ from .model import CRITICAL, INFO, WARNING
 MAX_ITEMS = 100  # per card; each reads one more, so a cut card says so
 CHANGE_IDS = 500  # problem resources whose changes are read, in one query
 NEAR_MAX = 0.8
+AKS_CLUSTERS_READ = 1000  # every cluster is read to count them; problem ones are listed
 
 
 def _noise_clause(column="type"):
@@ -37,7 +39,9 @@ def _alerts(client, scope, rg_clause, options):
         " names=make_set(name, 3) by id, type, resourceGroup, subscriptionId"
         f" | order by worst asc, alerts desc | take {MAX_ITEMS + 1}", subscriptions=scope)
     return [_item(r, CRITICAL if r["worst"] <= crit else WARNING,
-                  f"{r['alerts']} alert(s), worst Sev{r['worst']}, latest {alert_detail.when(r['lastFired'])}: {', '.join(r['names'])}")
+                  f"{r['alerts']} alert{'' if r['alerts'] == 1 else 's'} · worst Sev{r['worst']}"
+                  f" · latest {alert_detail.when(r['lastFired'])}",
+                  names=r["names"])
             for r in rows]
 
 
@@ -53,15 +57,23 @@ def _aks(client, scope, rg_clause, options):
     rows = client.query(
         "Resources | where type =~ 'microsoft.containerservice/managedclusters'"
         f"{rg_clause}"
-        " | extend power = tostring(properties.powerState.code), state = tostring(properties.provisioningState)"
+        " | extend power = tostring(properties.powerState.code), state = tostring(properties.provisioningState),"
+        " nodeGroup = tolower(tostring(properties.nodeResourceGroup))"
         " | mv-expand pool = properties.agentPoolProfiles"
         " | extend atMax = tobool(pool.enableAutoScaling) and toint(pool['count']) >= toint(pool.maxCount)"
         " | summarize poolsAtMax=make_set_if(strcat(tostring(pool.name), ' ', tostring(pool['count']), '/',"
-        " tostring(pool.maxCount)), atMax) by id, name, type, resourceGroup, subscriptionId, power, state"
-        " | where power != 'Running' or state != 'Succeeded' or array_length(poolsAtMax) > 0"
-        f" | take {MAX_ITEMS + 1}", subscriptions=scope)
+        " tostring(pool.maxCount)), atMax) by id, name, type, resourceGroup, subscriptionId, power, state, nodeGroup"
+        f" | take {AKS_CLUSTERS_READ}", subscriptions=scope)
+    note = None
+    try:
+        machines = _node_machines(client, scope, rows)
+    except ArmError as failure:
+        machines, note = {}, f"The node pools' machines couldn't be read from Resource Health: {str(failure).splitlines()[0]}"
     items = []
     for r in rows:
+        down = machines.get((r["subscriptionId"].lower(), r["nodeGroup"]), [])
+        if r["power"] == "Running" and r["state"] == "Succeeded" and not r["poolsAtMax"] and not down:
+            continue
         problems = []
         if r["power"] != "Running":
             problems.append(f"power {r['power'] or 'unknown'}")
@@ -69,9 +81,34 @@ def _aks(client, scope, rg_clause, options):
             problems.append(f"provisioning {r['state']}")
         if r["poolsAtMax"]:
             problems.append("node pool(s) at max: " + ", ".join(r["poolsAtMax"]))
-        status = CRITICAL if r["state"] == "Failed" or r["poolsAtMax"] else WARNING
+        problems += [f"node pool {m['pool']}: its machines are {m['state'].lower()} since {alert_detail.when(m['since'])}"
+                     for m in down]
+        unavailable = any(m["state"] == "Unavailable" for m in down)
+        status = CRITICAL if r["state"] == "Failed" or r["poolsAtMax"] or unavailable else WARNING
         items.append(_item(r, status, "; ".join(problems)))
-    return items
+    return items, note, {"clusters": len(rows)}  # every cluster counted: Triage says whose pods weren't checked
+
+
+def _node_machines(client, scope, clusters):
+    """{(subscription, node resource group): node pools whose scale set Resource Health calls Unavailable or Degraded
+    now}, in one query: a pool with no machine running is down though the cluster's own record says Running."""
+    groups = sorted({c["nodeGroup"] for c in clusters if c.get("nodeGroup")})
+    if not groups:
+        return {}
+    rows = client.query(
+        "HealthResources | where type =~ 'microsoft.resourcehealth/availabilitystatuses'"
+        " | extend target = tolower(tostring(properties.targetResourceId)), state = tostring(properties.availabilityState)"
+        f" | where state in ('Unavailable', 'Degraded') and tolower(resourceGroup) in ({kql_list(groups)})"
+        " | where target has '/providers/microsoft.compute/virtualmachinescalesets/' and target !has '/virtualmachines/'"
+        " | project target, state, since = tostring(properties.occurredTime), subscriptionId, resourceGroup",
+        subscriptions=scope)
+    found = {}
+    for r in rows:
+        name = r["target"].rsplit("/", 1)[-1]
+        pool = re.sub(r"^aks-(.+)-\d+-vmss$", r"\1", name)  # AKS names a pool's scale set aks-<pool>-<n>-vmss
+        found.setdefault((r["subscriptionId"].lower(), r["resourceGroup"].lower()), []).append(
+            {"pool": pool, "state": r["state"], "since": r["since"]})
+    return found
 
 
 def _autoscale(client, scope, rg_clause, options):
@@ -245,7 +282,7 @@ CARDS = [
      "Azure-wide outages, incidents and maintenance in your subscriptions, advisories, and what was resolved in the last day",
      _service_health),
     ("failed", "Failed deployments", "Resources whose provisioning failed or was cancelled", _failed),
-    ("aks", "AKS clusters", "Stopped, failed, or with node pools at their maximum", _aks),
+    ("aks", "AKS clusters", "Stopped, failed, node pools at their maximum, or a pool's machines unavailable", _aks),
     ("autoscale", "Autoscale near max", "At or near their autoscale maximum", _autoscale),
     ("private_endpoints", "Private endpoints", "Connections pending, rejected or disconnected", _private_endpoints),
     ("public_access", "Exposed to the internet", "Security's exposure warnings: details in Security → Exposure & configuration",
@@ -272,12 +309,14 @@ def triage(client, subscriptions, options, group_keys=None, cards=None):
             error = None
         except ArmError as failure:
             items, error = [], str(failure)
-        if isinstance(items, tuple):  # (items, a note on a part that wasn't read, without failing the card)
-            items, note = items
+        extra = {}
+        if isinstance(items, tuple):  # (items, a note on a part that wasn't read, without failing the card[, card facts])
+            items, note, *more = items
+            extra = more[0] if more else {}
         if len(items) > MAX_ITEMS:
             items = items[:MAX_ITEMS]
             note = " ".join(filter(None, [note, f"Only the first {MAX_ITEMS} are listed, worst first: there are more. Narrow the scope to see the rest."]))
-        return build_card(key, title, description, items, error, note=note, links=CARD_LINKS.get(key, []))
+        return build_card(key, title, description, items, error, note=note, links=CARD_LINKS.get(key, []), **extra)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(run, [c for c in CARDS if cards is None or c[0] in cards]))

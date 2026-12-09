@@ -62,3 +62,12 @@ def test_each_pool_says_whether_it_is_the_system_pool():
     sys_node["metadata"]["labels"]["kubernetes.azure.com/mode"] = "system".capitalize()
     rows, _ = aks_checks.capacity([sys_node, node("u0", "user")], [], [], aks_checks.Thresholds(), {"user": {"mode": "User"}})
     assert {r["pool"]: r["mode"] for r in rows} == {"sys": "System", "user": "User"}  # the node's label, else the record
+
+
+def test_a_pending_finding_names_its_pods_so_each_can_be_opened():
+    waiting = [pod("shop", f"web-{i:02d}", None, "1", phase="Pending") for i in range(12)] + [pod("jobs", "batch-1", None, "1", phase="Pending")]
+    _, found = aks_checks.capacity(NODES, waiting, [], aks_checks.Thresholds(), {})
+    (pending,) = [f for f in found if "Pending" in f["problem"]]
+    assert pending["problem"] == "13 pod(s) are Pending" and "Open the pod" in pending["action"]
+    assert pending["pods"][0] == {"namespace": "jobs", "pod": "batch-1"} and len(pending["pods"]) == aks_checks.PENDING_NAMED
+    assert pending["pods_more"] == 3

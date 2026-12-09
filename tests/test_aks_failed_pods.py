@@ -61,18 +61,39 @@ def test_pending_pods_stay_a_warning_whatever_the_history():
     assert _signals(client)["Pending pods"].status == WARNING
 
 
-def test_the_aks_sweep_splits_left_over_from_new_the_same_way():
+NO_API = (f"{checks.NO_READINESS}: the Kubernetes API couldn't be reached from this computer (a private cluster needs its "
+          "network, such as a VPN): no route")
+
+
+def _no_api_no_events(monkeypatch, host=None):
+    monkeypatch.setattr(aks, "_connect", lambda client, cluster_id, settings: (None, "no route"))
+    monkeypatch.setattr(aks, "host_events", lambda client, cluster_id: host or {"available": True, "nodes": {}, "days": 30})
+
+
+def test_the_aks_sweep_splits_left_over_from_new_the_same_way(monkeypatch):
+    _no_api_no_events(monkeypatch)
     cluster = {"id": CLUSTER, "name": "shop", "resourceGroup": "rg", "properties": {
         "currentKubernetesVersion": "1.31", "powerState": {"code": "Running"}, "provisioningState": "Succeeded"}}
     client = _metrics([("shop", "Failed", 2), ("jobs", "Failed", 1)], {"shop": [2] * 24, "jobs": [0] * 23 + [1]})
     client.query_handlers = [("managedclusters", lambda kql: [cluster])]
     row = checks.aks_fleet(client, ["s"], leftover_hours=24)["rows"][0]
     assert row["status"] == WARNING
-    assert row["problems"] == ["1 failed in jobs", "2 failed in shop, none in the last 24 h: left over"]
+    assert row["problems"] == ["1 failed in jobs", "2 failed in shop, none in the last 24 h: left over", NO_API]
 
     client = _metrics([("shop", "Failed", 2)], {"shop": [2] * 24})
     client.query_handlers = [("managedclusters", lambda kql: [cluster])]
-    assert checks.aks_fleet(client, ["s"])["rows"][0]["status"] == HEALTHY
+    assert checks.aks_fleet(client, ["s"])["rows"][0]["status"] == "unknown"  # left over only, but readiness unread
+
+
+def test_a_cluster_whose_kubernetes_api_cannot_be_reached_is_unknown_not_healthy(monkeypatch):
+    _no_api_no_events(monkeypatch)
+    cluster = {"id": CLUSTER, "name": "shop", "resourceGroup": "rg", "properties": {
+        "powerState": {"code": "Running"}, "provisioningState": "Succeeded"}}
+    client = _metrics([], {})
+    client.query_handlers = [("managedclusters", lambda kql: [cluster])]
+    result = checks.aks_fleet(client, ["s"])
+    assert result["rows"][0]["status"] == "unknown" and result["rows"][0]["problems"] == [NO_API]
+    assert result["counts"]["healthy"] == 0 and result["counts"]["unknown"] == 1
 
 
 def _pod(name, phase, ready=(True,), restarts=0, owner=None, reason="", finished=None, created="2026-11-01T00:00:00Z"):
@@ -117,7 +138,11 @@ def test_job_rows_say_how_each_job_ended_failed_first():
     assert rows[2]["cronjob"] == "nightly" and rows[0]["failed"] == 2
 
 
-def test_clusters_that_could_not_be_read_sort_after_healthy_ones():
+def test_clusters_that_could_not_be_read_sort_after_healthy_ones(monkeypatch):
+    _no_api_no_events(monkeypatch)
+    monkeypatch.setattr(aks, "_connect", lambda client, cluster_id, settings:
+                        (None, "no route") if "/a-unread" in cluster_id else (object(), None))
+    monkeypatch.setattr(aks, "read_lists", lambda k, names: ({"pods": []}, {}))
     def cluster(name):
         return {"id": rid("rg", "Microsoft.ContainerService/managedClusters", name), "name": name, "resourceGroup": "rg",
                 "properties": {"powerState": {"code": "Running"}, "provisioningState": "Succeeded"}}
@@ -130,3 +155,23 @@ def test_clusters_that_could_not_be_read_sort_after_healthy_ones():
     client.get = answer
     rows = checks.aks_fleet(client, ["s"])["rows"]
     assert [(r["name"], r["status"]) for r in rows] == [("b-fine", HEALTHY), ("a-unread", "unknown")]
+
+
+def test_the_aks_sweep_counts_pods_not_ready_from_kubernetes_as_the_cluster_s_page_does(monkeypatch):
+    class Kube:
+        source = "test"
+    crash = _pod("api-1", "Running", ready=(False,), restarts=40)  # crash-looping: Running, never ready
+    old = _pod("batch-1", "Failed", ready=(False,), finished="2026-01-01T00:00:00Z")  # left over: not counted
+    monkeypatch.setattr(aks, "_connect", lambda client, cluster_id, settings: (Kube(), None))
+    monkeypatch.setattr(aks, "read_lists", lambda k, names: ({"pods": [crash, old, _pod("web-1", "Running")]}, {}))
+    monkeypatch.setattr(aks, "host_events", lambda client, cluster_id: {"available": True, "days": 30, "nodes": {
+        "node-1": {"gone": False, "events": [{"deadline": "2026-12-16T18:31:00Z", "deadline_passed": False}]},
+        "node-2": {"gone": False, "events": [{"deadline": None, "deadline_passed": False}]},
+        "node-0": {"gone": True, "events": [{"deadline": None, "deadline_passed": False}]}}})
+    cluster = {"id": CLUSTER, "name": "shop", "resourceGroup": "rg", "properties": {
+        "powerState": {"code": "Running"}, "provisioningState": "Succeeded"}}
+    client = FakeClient(query_handlers=[("managedclusters", lambda kql: [cluster])])
+    row = checks.aks_fleet(client, ["s"])["rows"][0]
+    assert row["status"] == "critical"
+    assert row["problems"] == ["1 pod not ready: shop (1)", "Azure moves node node-1 off a failing server by Dec 16, 2026 18:31 UTC",
+                               "1 node Azure reported problems with, last 30 days"]

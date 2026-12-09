@@ -122,8 +122,16 @@ table[data-list] tr.attn-warning > td:first-child { box-shadow: inset 3px 0 var(
 .bar-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin: 0 3px 0 8px; }
 .outside-bar { padding: 8px 10px; border-radius: 6px; background: var(--warning-bg); color: var(--warning); font-size: 13px; margin-bottom: 8px; }
 .outside-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
-.crumbs { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.crumbs { font-size: 13px; color: var(--muted); }
 .crumbs strong { color: var(--text, inherit); }
+/* Browse's header, two rows: where you are with when it was checked, then what it is with what you can do */
+.head-row { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; }
+.head-row > .controls { flex: 1 1 auto; }
+.head-row > .summary { margin-left: auto; font-size: 12px; }
+.head-row > .summary:has(> .pill) { flex-basis: 100%; margin-left: 0; }  /* a group's counts: a line of their own */
+.res-title h3 { margin: 0; font-size: 18px; }
+.res-title .muted { font-size: 12px; }
+.controls .button-link { align-self: center; padding: 5px 12px; font-weight: 500; }
 .saved-changed { border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
 .workspace { display: flex; flex-direction: column; gap: 10px; }
 .graph { border: 1px solid var(--border); border-radius: 8px; height: 440px; min-height: 300px; position: relative; resize: vertical; overflow: hidden; }
@@ -181,7 +189,6 @@ button.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1p
 .rule code { font-size: 11px; }
 .setting-link { font-size: 11px; padding: 0 5px; }
 .rule .setting-link { border: 0; background: none; padding: 0; font-size: inherit; color: var(--accent); text-decoration: underline; }
-.set-row.flash { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; transition: outline-color .4s; }
 label.inline { margin-left: 12px; color: var(--muted); font-size: 12px; }
 .detail code { font-size: 11px; color: var(--muted); word-break: break-all; }
 .detail table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
@@ -200,6 +207,7 @@ label.inline { margin-left: 12px; color: var(--muted); font-size: 12px; }
 .graph-loading-title { font-size: 15px; }
 .graph-loading .loading { font-size: 14px; }
 .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+.pill::first-letter { text-transform: uppercase; }
 .pill.critical { background: var(--critical-bg); color: var(--critical); }
 .pill.warning { background: var(--warning-bg); color: var(--warning); }
 .pill.soon { background: var(--soon-bg); color: var(--soon); }
@@ -217,7 +225,7 @@ label.inline { margin-left: 12px; color: var(--muted); font-size: 12px; }
 
 .search { position: relative; flex: 1; max-width: 520px; margin-left: 16px; }
 .search input { width: 100%; }
-.search-results { position: absolute; top: 34px; left: 0; right: 0; z-index: 20; background: var(--bg); border: 1px solid var(--border);
+.search-results { position: absolute; top: 34px; left: 0; right: 0; z-index: 30; background: var(--bg); border: 1px solid var(--border);
   border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.18); max-height: 60vh; overflow: auto; }
 .search-results .result { display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; cursor: pointer; }
 .search-results .result:hover, .search-results .result.active { background: var(--panel); }
@@ -239,7 +247,28 @@ label.inline { margin-left: 12px; color: var(--muted); font-size: 12px; }
 .card li.static { cursor: default; }
 .card li.static:hover { background: none; }
 .card .where { color: var(--muted); font-size: 11px; }
+/* A card's own list: worst few rows, the rest behind "Show all N" (triage.js CARD_ITEMS, SUMMARY_ITEMS); never a scroll box */
+.card ul.card-list { max-height: none; overflow: visible; scroll-snap-type: none; scrollbar-gutter: auto; }
+.card-list > li:nth-child(n+6) { display: none; }
+.persona-summary .card-list > li:nth-child(n+4) { display: none; }
+.card.show-all .card-list > li:nth-child(n) { display: list-item; }
+body:not(.persona-summary) .card .show-all:not(.past-card) { display: none; }
+.card .show-all { margin-top: 6px; }
+.row-head { overflow-wrap: anywhere; }
+.row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; }
+.row-actions button.link, .row-actions .diag-pick > summary { font-size: 12px; padding: 1px 8px; margin: 0; }
+.diag-pick { position: relative; }
+.diag-pick > summary { list-style: none; cursor: pointer; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 6px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.diag-pick > summary::-webkit-details-marker { display: none; }
+.diag-pick-list { position: absolute; top: calc(100% + 2px); left: 0; z-index: 10; display: flex; flex-direction: column; gap: 4px;
+  width: max-content; max-width: min(480px, 80vw); padding: 6px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: var(--shadow); }
+.diag-pick-list button.link { text-align: left; overflow-wrap: anywhere; }
+.alert-names { font-size: 12px; }
+.alert-names > summary { cursor: pointer; color: var(--accent); }
 .card .ok { color: var(--healthy); }
+.card .unchecked { color: var(--text); background: var(--panel); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
 
 #watchlist-body table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
 #watchlist-body th, #watchlist-body td { border-bottom: 1px solid var(--border); padding: 4px 6px; text-align: left; vertical-align: top; }
@@ -284,7 +313,6 @@ tr.clickable:hover { background: var(--panel); }
 .watch-btn { margin-left: auto; flex: none; font-size: 11px; padding: 1px 7px; border-radius: 10px; color: var(--muted); white-space: nowrap; }
 .watch-btn:hover { color: var(--accent); border-color: var(--accent); }
 .watch-btn.on { color: var(--accent); border-color: var(--accent); }
-.card li .watch-btn { float: right; }
 .watch-add { margin-bottom: 12px; max-width: 720px; }
 .watch-add input { width: 100%; }
 
@@ -298,6 +326,9 @@ details.detector > summary { font-weight: 600; }
 details.more { margin: 4px 0 4px 18px; }
 details.aks-part { margin: 6px 0; }
 details.aks-part > summary { cursor: pointer; padding: 3px 0; }
+details.oom-group { border-top: 1px solid var(--border); padding: 4px 0; }
+details.oom-group > summary, details.explain-fold > summary { cursor: pointer; padding: 3px 0; }
+details.explain-fold { margin: 2px 0 6px; }
 .audit-condition { display: block; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
 .kube-info { border: 0; background: none; padding: 0 2px; color: var(--accent); cursor: pointer; font-size: 13px; }
 .kube-how { margin: 4px 0 8px; padding: 6px 8px; border-left: 3px solid var(--accent); background: var(--panel); }
@@ -950,6 +981,11 @@ table[data-list] th, table[data-list] td { border-bottom: 1px solid var(--border
   border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
 .tab-tools .list-tools { margin: 0; }
 main .tab-tools { top: -10px; background: var(--surface); }  /* main's own padding, so nothing shows above it */
+#tab-body { overflow-anchor: none; }  /* cards loading above don't move what you're looking at; landing aims instead */
+/* Classic: a tab with a pinned toolbar scrolls its lists with the page, their headers pinned just under the toolbar
+   (in a box of their own, the header stuck at the box's top, under the toolbar) */
+body:not(.layout-panes) .tab-body:has(> .tab-tools) :is(.table-box, .section-body) { max-height: none; overflow: visible; }
+body:not(.layout-panes) .tab-body:has(> .tab-tools) table[data-list] > thead th { top: calc(var(--tools-h, 0px) - 10px); }
 .tab-tools .showing { font-size: 12px; }
 .tab-tools .showing:empty, .jump-bar:empty { display: none; }
 .jump-bar { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -969,7 +1005,10 @@ details.aks-part.empty > summary, details.aks-part.empty > summary strong { colo
 .trail button { border: 0; background: none; color: var(--accent); padding: 1px 4px; cursor: pointer; font: inherit;
   max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trail button:hover { text-decoration: underline; }
-.trail button[aria-current] { color: var(--text); font-weight: 600; }
+/* The step you're on: a filled chip, so "where am I" reads at a glance. */
+.trail button[aria-current] { color: var(--text); font-weight: 600; font-size: 1.1em; cursor: default; text-decoration: none;
+  padding: 2px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .trail .sep { color: var(--muted); }
 .inv-step { scroll-margin-top: 96px; }  /* lands below the sticky Look back bar and its trail */
 .inv-step > h3 .inv-what.muted { color: var(--text); }
@@ -983,7 +1022,7 @@ details.aks-part.empty > summary, details.aks-part.empty > summary strong { colo
 tr.came-from > td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 /* Workloads: one workload's page in place of the lists; the pinned toolbar then shows only where you are. */
 .tab-tools.on-page :is(.list-tools, .showing, .jump-bar) { display: none; }
-.wl-trail { margin: 2px 0; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
+.wl-trail { margin: 4px 0 8px; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
 .wl-page-back { margin: 4px 0; }
 .wl-page-head { margin: 4px 0 10px; font-size: 16px; }
 
@@ -1091,11 +1130,6 @@ tr.came-from > td { background: color-mix(in srgb, var(--accent) 12%, transparen
 .views .persona-off { display: none !important; }
 .persona-pick { display: inline-flex; align-items: center; gap: 6px; }
 .persona-summary details.mon-query { display: none; }
-.card li.beyond { display: none; }
-.card.show-all li.beyond { display: list-item; }
-body:not(.persona-summary) .card li.beyond { display: list-item; }
-body:not(.persona-summary) .card .show-all { display: none; }
-.next-step { margin-left: 6px; font-size: 12px; }
 .persona-first { margin: 12px 16px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 4px solid var(--accent);
   border-radius: 8px; background: var(--surface, var(--panel)); }
 .persona-first h3 { margin: 0; }
@@ -1109,6 +1143,7 @@ body:not(.persona-summary) .card .show-all { display: none; }
 .summary-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
 .summary-card h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .summary-card h3 .link { font-size: 13px; font-weight: normal; }
+.title-tip { cursor: help; text-decoration: underline dotted color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
 .summary-card .big-line { font-size: 16px; font-weight: 600; margin: 4px 0 8px; }
 .summary-top { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 
@@ -1197,7 +1232,7 @@ body.signed-out .account-word { display: inline !important; }
 .card li:hover { background: none; }
 .card li[data-open], .card li[data-pick] { cursor: pointer; }
 .card li[data-open]:hover, .card li[data-pick]:hover { background: var(--panel); }
-/* a row or card with data-open opens from its Open in Browse button, so it no longer looks like one big link */
+/* a row or card with data-open opens from its Open button, so it no longer looks like one big link */
 tr.clickable[data-open], .card li[data-open], li[data-show-view] { cursor: auto; }
 /* a type with no short label (its Azure ID) wraps instead of running into its neighbour */
 .gs-type .muted, .tree-children .type-head .type-name { overflow-wrap: anywhere; min-width: 0; }
@@ -1260,7 +1295,11 @@ code, #view-settings { overflow-wrap: anywhere; }
 @keyframes spotlight { 0%, 60% { box-shadow: 0 0 0 3px var(--accent), var(--shadow); } 100% { box-shadow: var(--shadow); } }
 .status-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
 .status-chip:hover { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
-@media (prefers-reduced-motion: reduce) { .summary-card.spotlight { animation: none; box-shadow: 0 0 0 3px var(--accent); } }
+/* The same outline on anything else a click leads to (a list jumped to, the row you came back to, a setting). */
+.spotlight:not(.summary-card) { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 6px; animation: spot-ring 2.4s ease-out forwards; }
+tr.spotlight { outline-offset: -3px; }
+@keyframes spot-ring { 0%, 60% { outline-color: var(--accent); } 100% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .summary-card.spotlight { animation: none; box-shadow: 0 0 0 3px var(--accent); } .spotlight { animation: none; } }
 
 /* Links beside a list's heading (e.g. the same list in ServiceNow): lighter than the heading itself. */
 .h-links { font-weight: normal; font-size: 0.8em; margin-left: 0.5em; }
@@ -1398,7 +1437,10 @@ pre.yaml { max-height: 60vh; overflow: auto; background: var(--panel); border: 1
 /* Panes layout (account menu → Layout): the bars stay put and each part of the window scrolls once, with nothing
    scrolling inside it (PLAN #168). Narrow windows keep the classic page, where pinned bars would leave no room. */
 @media (min-width: 701px) {
-  body.layout-panes { overflow: hidden; }
+  /* the window never scrolls (scripts' scrollIntoView included); only the panes below do */
+  html:has(> body.layout-panes) { overflow: hidden; }
+  body.layout-panes { overflow: clip; height: 100dvh; }
+  body.layout-panes .layout { min-height: 0; }
   body.layout-panes .view:not(.layout) { height: calc(100dvh - var(--top-chrome, 130px)); overflow-y: auto; padding-top: 0;
     overscroll-behavior: contain; }
   body.layout-panes .view:not(.layout) > .view-head { position: sticky; top: 0; z-index: 20; background: var(--surface);
@@ -1413,6 +1455,11 @@ pre.yaml { max-height: 60vh; overflow: auto; background: var(--panel); border: 1
     overflow-x: visible; }  /* a scroll box would hold the sticky headers below at --head-h inside itself */
   body.layout-panes .view table thead th { position: sticky; top: var(--head-h, 0px); z-index: 3; background: var(--section-head);
     box-shadow: inset 0 -1px 0 var(--border); }
+  /* a resource's tabs pin under the header; its tables' headers under both */
+  body.layout-panes #detail .tabs { position: sticky; top: calc(var(--head-h, 0px) - 1px); z-index: 15;
+    box-shadow: 0 -12px 0 var(--surface); }  /* covers the seam and the rounded corners above it */
+  body.layout-panes #detail table thead th { top: calc(var(--head-h, 0px) + var(--tabs-h, 0px)); }
+  body.layout-panes #detail .tab-tools { top: calc(var(--head-h, 0px) + var(--tabs-h, 0px)); }
   body.layout-panes .settings-nav { top: calc(var(--head-h, 56px) + 8px); }
 }
 
@@ -1449,7 +1496,7 @@ input[type="search"]:not(:placeholder-shown) { padding-right: 26px; background-r
   margin: 22px 0 8px; padding: 6px 10px; background: var(--section-head); border-left: 0; border-radius: 6px; }
 .detail :is(h4, h5):first-child, .logs-panel-body > h5:first-child { margin-top: 4px; }
 /* small headings inside Azure's own text (detector details) and folds stay small */
-.detail :is(.insight, .md, details.more, .mon-query, .node-detail) h5 { font-size: 12.5px; font-weight: 650; margin: 10px 0 4px;
+.detail :is(.insight, .md, details.more, .mon-query, .node-detail, .node-page) h5 { font-size: 12.5px; font-weight: 650; margin: 10px 0 4px;
   padding: 0; border: 0; background: none; }
 /* a YAML fold reads as a section of its own, with its arrow */
 .yaml-fold { margin: 22px 0 8px; }
@@ -1475,3 +1522,34 @@ table:has(> tbody > tr.logs-row) > thead th { position: static !important; }
 .pool-why p { margin: 4px 0; }
 
 .gs-holders { margin-top: 12px; }
+
+.diag-quick:empty { display: none; }
+.diag-quick { margin: 6px 0 2px 18px; cursor: default; }
+.diag-quick ul { margin: 4px 0; padding: 0; }
+.diag-head { margin: 14px 0 6px; }
+
+/* A card grid packed by lists.js packCards: thin rows each card spans by its height; the margin is the row gap.
+   Last in the file, so a grid's own gap doesn't undo it. */
+/* Triage's chip bar pins under the view's header wherever that header is pinned (Panes, wide windows); a card
+   jumped to lands below both */
+.status-chip .chip-n { font-variant-numeric: tabular-nums; color: var(--muted); }
+.status-chip.critical .chip-n { color: var(--critical); }
+.status-chip.warning .chip-n { color: var(--warning); }
+.packed > * { scroll-margin-top: 8px; }
+@media (min-width: 701px) {
+  body.layout-panes .card-chips { position: sticky; top: var(--head-h, 0px); z-index: 4; background: var(--canvas); padding: 6px 0; margin: 0 0 6px; }
+  body.layout-panes .packed > * { scroll-margin-top: calc(var(--head-h, 0px) + var(--chips-h, 0px) + 8px); }
+}
+.packed { grid-auto-rows: 4px; row-gap: 0; align-items: start; }
+.packed > * { margin-bottom: 12px; }
+/* a count, not a problem: neutral, bold enough to read at a glance */
+.badge.count { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 12.5px; font-weight: 700;
+  line-height: 20px; min-width: 24px; padding: 0 8px; border-radius: 10px; }
+.badge.count:empty { display: none; }
+/* a section marked data-fold opens folded: its header is the toggle, with an arrow */
+.section.foldable > .section-head { cursor: pointer; }
+.section.foldable > .section-head:hover { background: var(--fold-hover); }
+.section.foldable > .section-head > :first-child::before { content: "▸"; color: var(--muted); width: 12px; transition: transform .12s; }
+.section.foldable:not(.folded) > .section-head > :first-child::before { transform: rotate(90deg); }
+.section.folded > .section-body { display: none; }
+.section.folded > .section-head { border-bottom: 0; border-radius: 9px; }
