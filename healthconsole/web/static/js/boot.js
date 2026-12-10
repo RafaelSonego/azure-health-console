@@ -96,7 +96,7 @@ function wireAboutPypi() {
   if (again) again.addEventListener("click", () => fillAboutPypi(true));
 }
 
-// The account menu (header, right): sign-in, Refresh access, Sign in / out, theme and About in one place.
+// The account menu (header, right): sign-in, Refresh access, Sign in / out and theme in one place.
 $("account-button").addEventListener("click", () => {
   for (const id of ["subs-panel", "rgs-panel", "saved-panel"]) $(id).classList.add("hidden");
   $("account-panel").classList.toggle("hidden");
@@ -105,7 +105,7 @@ document.addEventListener("click", (event) => {
   const panel = $("account-panel");
   if (panel.classList.contains("hidden")) return;
   const inside = event.target.closest(".account");
-  if (!inside || event.target.closest("#refresh, #signin-again, #signout-menu, #about-open")) panel.classList.add("hidden");
+  if (!inside || event.target.closest("#refresh, #signin-again, #signout-menu")) panel.classList.add("hidden");
 });
 $("about-close").addEventListener("click", () => $("about").close());
 $("about").addEventListener("click", (event) => { if (event.target === $("about")) $("about").close(); });
@@ -118,16 +118,17 @@ $("home").addEventListener("click", (event) => {
 });
 
 // The header, menus and scope bar wrap with the window, so Browse's height is measured from where they end.
+const topBars = () => [".topbar", ".viewbar", ".scopebar"].map((q) => document.querySelector(q))
+  .concat(["alert-bar", "session-bar", "service-health", "persona-first"].map($));
 function fitTopChrome() {
-  const bars = ["alert-bar", "session-bar", "persona-first"].map($).concat([".topbar", ".viewbar", ".scopebar"].map((q) => document.querySelector(q)));
+  const bars = topBars();
   const bottom = Math.max(0, ...bars.filter((el) => el && el.offsetParent !== null).map((el) => el.getBoundingClientRect().bottom + scrollY));
   const value = `${Math.ceil(bottom)}px`;
   if (document.documentElement.style.getPropertyValue("--top-chrome") !== value) document.documentElement.style.setProperty("--top-chrome", value);
 }
 if (window.ResizeObserver) {  // the bars only: watching the body would loop, since the value resizes it
   const watch = new ResizeObserver(() => requestAnimationFrame(fitTopChrome));
-  for (const el of [...[".topbar", ".viewbar", ".scopebar"].map((q) => document.querySelector(q)),
-    ...["alert-bar", "session-bar", "persona-first"].map($)]) if (el) watch.observe(el);
+  for (const el of topBars()) if (el) watch.observe(el);
 }
 addEventListener("resize", fitTopChrome);
 
@@ -154,6 +155,8 @@ async function start() {
     $("triage-cards").querySelector("[data-reload]").addEventListener("click", () => location.reload());
     return;
   }
+  const route = parseRoute(location.hash);
+  if (route) { restoreRoute(route); return; }
   if (params.get("tab") || params.get("node")) {
     state.pendingDetail = { node: params.get("node") || params.get("id") || "", tab: params.get("tab") || "overview" };
   }
@@ -245,12 +248,17 @@ function applyLayout(choice) {
 }
 applyLayout(new URLSearchParams(location.search).get("layout") || stored.get("ahc.layout") || "classic");
 document.querySelectorAll(".layout-switch button").forEach((b) => b.addEventListener("click", () => applyLayout(b.dataset.layoutValue)));
-// Each view's pinned header height, so table headers stick just under it.
-{
-  const heads = new ResizeObserver((entries) => entries.forEach(({ target }) => target.closest(".view")
-    ?.style.setProperty("--head-h", `${Math.ceil(target.getBoundingClientRect().height)}px`)));
-  document.querySelectorAll(".view > .view-head, #view-browse .pane-head").forEach((head) => heads.observe(head));
+// A pinned bar's height on the box it pins over, so table headers stick just under it: each view's header
+// (--head-h) and a tab's toolbar (--tools-h).
+const pinHeights = new ResizeObserver((entries) => entries.forEach(({ target }) => target.pinBox
+  ?.style.setProperty(target.pinVar, `${Math.ceil(target.getBoundingClientRect().height)}px`)));
+function pinUnder(bar, box, name) {
+  if (!bar || !box) return;
+  Object.assign(bar, { pinBox: box, pinVar: name });
+  pinHeights.observe(bar, { box: "border-box" });  // padding changes with the layout; the content box alone misses it
 }
+document.querySelectorAll(".view > .view-head, #view-browse .pane-head").forEach((head) => pinUnder(head, head.closest(".view"), "--head-h"));
+pinUnder($("triage-chips"), $("view-triage"), "--chips-h");
 
 sectionizeTree(document.body);
 start();

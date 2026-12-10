@@ -34,8 +34,9 @@
   <label>Tenant <select id="tenant"></select></label>
   <label class="persona-pick" title="How the console is laid out for you: home page, menu, card order and detail. It never changes what you can read: your Azure roles decide that.">View as
     <select id="persona" aria-label="View as persona"></select></label>
+  <button id="about-open" type="button" class="about-open" title="What this console is, its version, where your files are, and that it isn't Microsoft's"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg><span>About</span></button>
   <div class="dropdown account">
-    <button id="account-button" type="button" aria-haspopup="true" title="Your sign-in, Refresh access, Sign in / out, theme and About"><span id="identity"></span><span class="account-word">Account</span><span id="update-dot" class="update-dot hidden" aria-label="A new version is out"></span></button>
+    <button id="account-button" type="button" aria-haspopup="true" title="Your sign-in, Refresh access, Sign in / out and theme"><span id="identity"></span><span class="account-word">Account</span><span id="update-dot" class="update-dot hidden" aria-label="A new version is out"></span></button>
     <div id="account-panel" class="panel account-panel hidden" role="menu" aria-label="Account">
       <div class="account-head"><span id="account-avatar" class="avatar" aria-hidden="true"></span>
         <div><strong id="account-who"></strong><span id="account-tenant" class="muted"></span></div></div>
@@ -57,7 +58,6 @@
         </div></div>
       <div class="menu-sep" role="separator"></div>
       <button id="update-open" type="button" class="menu-item update-item hidden" role="menuitem" title="How to upgrade, and what's new"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg><span id="update-text">A new version is out<small></small></span></button>
-      <button id="about-open" type="button" class="menu-item" role="menuitem" title="What this console is, its version and where your files are"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg><span>About<small>Version, and where your files are</small></span></button>
     </div>
   </div>
 </header>
@@ -173,7 +173,8 @@
   </div>
   <div id="triage-notice"></div>
   <p id="triage-summary" class="summary-line"></p>
-  <div id="triage-cards" class="cards"></div>
+  <nav id="triage-chips" class="summary-status card-chips" aria-label="Go to a card"></nav>
+  <div id="triage-cards" class="cards packed"></div>
 </section>
 
 <section id="view-summary" class="view hidden">
@@ -184,9 +185,6 @@
     <button id="summary-copy" type="button" title="Copy these lines as plain text, for a status update or a message">Copy summary</button>
     <button id="summary-refresh" type="button">Refresh</button>
   </div>
-  <div id="summary-status" class="summary-status" aria-label="Status by area"></div>
-  <p id="summary-line" class="summary-line"></p>
-  <div id="summary-cards" class="summary-cards"></div>
   <details class="how-it-works"><summary>How Summary works</summary>
     <p>Each card is the headline of one view, read with your own access for the scope in use. Your persona picks the
       cards and their order (<code>personas:</code> → <code>summary</code>); Settings → Summary sets how many items each
@@ -202,9 +200,12 @@
       <li><strong>Security</strong> is Security's exposure and configuration checks plus Defender's vulnerability totals.</li>
       <li><strong>Readiness</strong> shows the last full report for this scope, or runs its quick checks (no Kubernetes or
         Key Vault reads) for the peak date last used on Readiness.</li>
-      <li><strong>What changed</strong> compares with the summary from at least a day ago (Settings → Summary). Each
+      <li><strong>New and resolved</strong> compares with the summary from at least a day ago (Settings → Summary). Each
         summary is kept on this machine, readable only by you, for a week by default; Clear cached data removes them.</li>
     </ul></details>
+  <div id="summary-status" class="summary-status" aria-label="Status by area"></div>
+  <p id="summary-line" class="summary-line"></p>
+  <div id="summary-cards" class="summary-cards packed"></div>
 </section>
 
 <section id="view-investigate" class="view hidden">
@@ -390,7 +391,7 @@
   <div id="vuln-search-note"></div>
   <div id="vuln-body"></div>
   <h3>Platform checks <span class="muted">(no Defender needed)</span></h3>
-  <div id="vuln-platform" class="cards"></div>
+  <div id="vuln-platform" class="cards packed"></div>
   <h3>Not scanned</h3>
   <div id="vuln-coverage"></div>
   </div>
@@ -503,9 +504,15 @@
   <main>
     <div id="group-summary" class="group-summary hidden"></div>
     <div class="pane-head">
+    <div class="head-row">
     <nav id="crumbs" class="crumbs hidden" aria-label="Where this is"></nav>
+    <div id="summary" class="summary hidden"></div>
+    </div>
+    <div class="head-row">
+    <div id="res-title" class="res-title hidden"></div>
     <div class="controls">
       <button id="rerun" disabled title="Run this check again, reading Azure afresh">Check again</button>
+      <button id="res-refresh" type="button" class="hidden" data-tab-refresh title="Read the tab you're on again from Azure">Refresh this tab</button>
       <span class="dropdown" id="deps-controls">
         <button id="deps-menu" type="button" aria-haspopup="true" disabled>Dependencies</button>
         <div id="deps-panel" class="panel menu-panel hidden">
@@ -528,9 +535,10 @@
         </div>
       </span>
       <button id="watch" disabled title="Add what's on screen to the Watchlist">Watch</button>
+      <a id="res-portal" class="button-link hidden" target="_blank" rel="noopener" title="Open this resource in the Azure portal">Portal ↗</a>
+    </div>
     </div>
     <div id="message" class="message hidden"></div>
-    <div id="summary" class="summary hidden"></div>
     </div>
     <div class="workspace">
       <div id="graph" class="graph"><p class="empty">Pick a resource, or click "check" next to a resource group, to see its health.
@@ -657,6 +665,7 @@
 
 <section id="view-settings" class="view hidden">
   <div class="view-head settings-head">
+    <span id="settings-back"></span>
     <h2>Settings</h2>
     <span id="settings-changes" role="status"></span>
     <span class="spacer"></span>
@@ -713,6 +722,8 @@
       incident, or before a peak. It answers <em>"this resource and everything connected to it: is any of it unhealthy, and
       what changed?"</em> from what Azure reports, next to ServiceNow and your monitoring tool. It doesn't replace your APM; it
       answers a different question.</p>
+    <p class="about-disclaimer"><strong>Disclaimer:</strong> Azure Health Console is an independent, MIT-licensed
+      open-source project and is not affiliated with, endorsed by, or sponsored by Microsoft Corporation.</p>
     <h3>How it works</h3>
     <ul>
       <li><strong>Your access, nobody else's.</strong> It reads with your own Azure CLI sign-in (and your PIM roles). It has no
@@ -721,8 +732,8 @@
         through a guard that refuses anything that isn't a read, before it's sent.</li>
       <li><strong>Stays on your machine.</strong> It runs on 127.0.0.1, keeps settings in your config folder and secrets in
         the operating system's keychain, and sends nothing about you anywhere else. Its only other reads are public pages:
-        Azure's status feed, and PyPI: whether a newer version is out (every 6 hours, <code>updates.check</code>) and the
-        numbers below when About opens.</li>
+        Azure's status feed (<code>triage.azure_status_feed</code>), PyPI for whether a newer version is out (every 6
+        hours, <code>updates.check</code>), and PyPI and pypistats.org for the numbers below when About opens.</li>
       <li><strong>Works in any tenant.</strong> No organisation's names or conventions are built in: tags, scopes and rules
         come from what it finds.</li>
     </ul>
@@ -783,14 +794,14 @@
     <input id="pim-filter" type="search" placeholder="Filter by role, scope or group, e.g. reader prod">
     <label class="inline"><input id="pim-scope-only" type="checkbox" checked> only roles that cover the scope in use</label>
   </div>
-  <h3>Azure roles you have now <span id="current-count" class="muted"></span></h3>
+  <h3 data-fold>Azure roles you have now <span id="current-n" class="badge count"></span> <span id="current-count" class="muted"></span></h3>
   <p class="muted">Standing assignments and PIM roles you've activated, given to you directly or through a group.</p>
   <div id="current-body"></div>
-  <h3>Azure roles you can activate <span id="pim-count" class="muted"></span></h3>
+  <h3 data-fold>Azure roles you can activate <span id="pim-n" class="badge count"></span> <span id="pim-count" class="muted"></span></h3>
   <div id="pim-body"></div>
-  <h3>Groups</h3>
+  <h3 data-fold>Groups <span id="groups-count" class="badge count" title="Groups you're in now"></span></h3>
   <div class="ov-cards">
-    <div class="card ov-card"><h4>Groups you're in now <span id="groups-count" class="muted"></span></h4>
+    <div class="card ov-card"><h4>Groups you're in now</h4>
       <p class="muted">Includes PIM groups you've activated, so after activating one you can check it took effect. Permanent and
         PIM memberships look the same here.</p>
       <input id="groups-filter" type="search" placeholder="Filter groups">

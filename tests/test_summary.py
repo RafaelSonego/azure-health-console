@@ -20,7 +20,7 @@ def record(path, items, at, hours=24, keep=8):
     return summary_history.record(path, "scope", items, hours, keep, now=at)
 
 
-# ---- What changed
+# ---- New and resolved
 
 def test_the_first_summary_says_when_a_comparison_will_be_ready(tmp_path):
     path = tmp_path / "s.json"

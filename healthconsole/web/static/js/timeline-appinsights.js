@@ -212,14 +212,14 @@ function aiLinkHtml(link) {
 const aiInvestigate = (data, target, label, title) =>
   `<button type="button" class="link" title="${esc(title)}" data-investigate="${esc(JSON.stringify({ component: data.component_id, ...target }))}">${esc(label)}</button>`;
 
-// Why a component is amber or red, in words under its pill, each reason with a link to the setting that decides it:
+// Why a component is amber or red, in words under its pill, with one link to the settings that decided it:
 // a status alone left a first-time user guessing whether it was requests or exceptions, and against what.
-const AI_CAUSE_SETTINGS = { failed: "appinsights.failed_rate_points", exceptions: "appinsights.exceptions_percent",
-  steady: "appinsights.critical_rate_percent" };
+const AI_CAUSE_SETTINGS = { failed: "appinsights.failed_min", exceptions: "appinsights.exceptions_min",
+  critical_rate: "appinsights.critical_rate_percent", up: "appinsights.failed_rate_points", exceptions_up: "appinsights.exceptions_percent" };
 function aiWhyHtml(c) {
   if (!c.status || !c.why) return "";
-  const links = (c.causes || []).filter((cause) => AI_CAUSE_SETTINGS[cause]).map((cause) => settingLink(AI_CAUSE_SETTINGS[cause], "change"));
-  return `<div class="ai-why">${esc(c.why)}${links.length ? ` ${links.join(" ")}` : ""}</div>`;
+  const names = (c.causes || []).map((cause) => AI_CAUSE_SETTINGS[cause]).filter(Boolean);
+  return `<div class="ai-why">${esc(c.why)}${names.length ? ` ${settingLink(names, names.length > 1 ? "change these rules" : "change")}` : ""}</div>`;
 }
 
 // The last hour from metrics, as Investigate's start list shows it.

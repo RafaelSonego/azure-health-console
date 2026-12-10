@@ -179,19 +179,8 @@ function snEventTable(table, records) {
     <td>${resourceChips(r.matches)}</td></tr>`).join("")}</tbody></table>`;
 }
 
-$("sn-body").addEventListener("click", (event) => {
-  if (event.target.dataset && event.target.dataset.showAll !== undefined) {
-    $("sn-scope-only").checked = false;
-    rememberScopeOnly();
-    renderServiceNow();
-    return;
-  }
-  const chip = event.target.closest("[data-open]");
-  if (chip) { startSnapshot(JSON.parse(chip.dataset.open)); return; }
-  if (event.target.dataset && event.target.dataset.goto) showView(event.target.dataset.goto);
-});
-$("sn-refresh").addEventListener("click", () => loadServiceNow(true));
-for (const id of ["sn-filter-text", "sn-priority", "sn-scope-only"]) $(id).addEventListener("input", debounce(renderServiceNow, 150));
+wireToolView({ body: "sn-body", refresh: "sn-refresh", filters: ["sn-filter-text", "sn-priority", "sn-scope-only"],
+  scopeOnly: "sn-scope-only", remember: () => rememberScopeOnly(), render: () => renderServiceNow(), load: (fresh) => loadServiceNow(fresh) });
 
 // Scope-only is the default (a real instance holds every team's incidents) and the choice is remembered.
 // Azure Service Health for the scope's subscriptions, under the scope bar on every page: Azure's events, not one
@@ -297,15 +286,16 @@ async function loadServiceNowCards(scope) {
   const changes = allChanges.filter(namesResource);
   const others = (all, shown, what) => (all.length > shown.length ? `<p class="muted">+${all.length - shown.length} other ${what}
     ${all.length - shown.length === 1 ? "doesn't" : "don't"} name anything in scope (ServiceNow tab).</p>` : "");
-  const item = (r, extra) => `<li class="static">${extra} <a href="${safeHref(r.url)}" target="_blank" rel="noopener"><strong>${esc(r.number)}</strong></a>
-    ${esc(r.title)}<div class="where">${esc(r.group || "")}${r.matches.length ? " · " : ""}${resourceChips(r.matches, 3)}</div></li>`;
+  const item = (r, extra, diag = { button: "", box: "" }) => cardRowHtml({ pill: extra, title: `<strong>${esc(r.number)}</strong> ${esc(r.title)}`,
+    links: ` ${toolLinkIcon(r.url, "ServiceNow")}`, where: `${esc(r.group || "")}${r.matches.length ? " · " : ""}${resourceChips(r.matches, 3)}`,
+    actions: [diag.button], after: diag.box });
   const card = (key, title, desc, rows, tone, render, extra, note = "") => `<div class="card ${rows.length ? tone : note ? "unknown" : "clear"}" id="card-${key}">
     <h3>${title}<span class="count">${rows.length}</span></h3><p class="desc">${desc}</p>${note ? noticeHtml(note) : ""}
-    ${rows.length ? `<ul>${rows.map(render).join("")}</ul>` : note ? "" : '<p class="ok">✓ Nothing naming a resource in scope</p>'}${extra}</div>`;
+    ${rows.length ? cardListHtml(rows.map(render)) : note ? "" : '<p class="ok">✓ Nothing naming a resource in scope</p>'}${extra}</div>`;
   const via = ` <span class="muted">· ${esc(data.name)}</span>`;
   const on = (t) => !data.tables || data.tables.includes(t);
   holder.outerHTML = (on("incident") ? card("sn-incidents", `ServiceNow: open incidents${via}`, "Open incidents naming Azure resources in scope, highest priority first",
-    urgent, urgent.some((r) => snStatus(r.priority) === "critical") ? "critical" : "warning", (r) => item(r, snPill(r)),
+    urgent, urgent.some((r) => snStatus(r.priority) === "critical") ? "critical" : "warning", (r) => item(r, snPill(r), diagQuickFor(r.matches)),
     others(allUrgent, urgent, "open incident" + (allUrgent.length - urgent.length === 1 ? "" : "s")), (data.notes || {}).incident) : "")
     + (on("change_request") ? card("sn-changes", `ServiceNow: changes${via}`, `Change requests in ${snChangeSpan(data)} that name Azure resources in scope (often the cause)`,
       changes, changes.some((r) => ["in progress", "past its window"].includes(r.window)) ? "warning" : "info",
@@ -316,6 +306,6 @@ async function loadServiceNowCards(scope) {
 
 $("triage-cards").addEventListener("click", (event) => {
   const chip = event.target.closest(".sn-res[data-open]");
-  if (chip) { event.stopPropagation(); startSnapshot(JSON.parse(chip.dataset.open)); }
+  if (chip) { event.stopPropagation(); openResource(JSON.parse(chip.dataset.open)); }
 }, true);
 

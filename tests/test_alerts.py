@@ -123,6 +123,29 @@ def test_scope_rule_fires_on_change_never_on_state():
     assert runner.state("t/o")["rules"][0]["result"]["new"] == 0  # "nothing new", still tracking two reds
 
 
+def test_an_updated_saved_scope_starts_its_rule_again():
+    """Saved scopes → Update kept the rule's baseline: alerts of the old scope stayed open, and the next check called
+    what left the scope "recovered" and every red in the new one "new"."""
+    state, clock = {"alerts": [alert_row(APP, 2)]}, Clock()
+    scopes = [{"name": "Shop", "subscriptions": ["sub-a"], "resource_groups": [], "tag_filters": {}, "connections": {}}]
+    runner = alerts.AlertRunner(clock=clock)
+    runner.register("t/o", source(client_with(state), [scope_rule()], scopes=scopes))
+    runner.tick()
+    state["alerts"] = [alert_row(APP, 0)]
+    clock.now += 300
+    runner.tick()
+    assert runner.state("t/o")["unseen"] == 1  # shop: warning → critical
+
+    scopes[0] = {**scopes[0], "subscriptions": [SUB]}  # same name, its subscription changed
+    state["alerts"] = [alert_row(DB, 0)]
+    clock.now += 1  # not due by the interval: the change itself runs it
+    runner.tick()
+    view = runner.state("t/o")
+    assert view["unseen"] == 0
+    assert [e["resolved_note"] for e in view["events"]] == ["the saved scope changed"]  # no Recovered, no New red
+    assert view["rules"][0]["result"]["first"] is True and view["rules"][0]["result"]["critical"] == 1
+
+
 def test_an_alert_resolves_when_back_to_how_it_was_and_says_so():
     state, clock = {"alerts": [alert_row(APP, 2)]}, Clock()
     runner = alerts.AlertRunner(clock=clock)
@@ -174,16 +197,18 @@ def test_a_failed_card_is_not_a_recovery():
 def test_failing_checks_alert_once_and_recover():
     clock = Clock()
     runner = alerts.AlertRunner(clock=clock)
-    scopes = [{"name": "Shop", "subscriptions": ["gone-*"], "resource_groups": [], "tag_filters": {}, "connections": {}}]
-    src = source(client_with({}), [scope_rule()], scopes=scopes)
-    runner.register("t/o", src)
+    scopes = [{"name": "Shop", "subscriptions": ["sub-a"], "resource_groups": [], "tag_filters": {}, "connections": {}}]
+    client = client_with({})
+    visible = client.gets["/subscriptions"]["value"]
+    client.gets["/subscriptions"]["value"] = []  # the subscription isn't visible (a PIM role not active)
+    runner.register("t/o", source(client, [scope_rule()], scopes=scopes))
     runner.tick()
     clock.now += 300
     runner.tick()
     events = runner.state("t/o")["events"]
     assert [e["signal"] for e in events] == ["check_failed"]
     assert "PIM role" in events[0]["detail"]
-    scopes[0]["subscriptions"] = ["sub-a"]
+    client.gets["/subscriptions"]["value"] = visible  # an edit to the scope would start the rule again instead
     clock.now += 300
     runner.tick()
     events = runner.state("t/o")["events"]

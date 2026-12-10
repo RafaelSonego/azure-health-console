@@ -5,19 +5,34 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "azure-health-console"
 dynamic = ["version"]
-description = "Read-only Azure health view: pick a resource, see what it depends on and whether any of it is unhealthy."
+description = "Read-only Azure health console for incidents and busy periods: what's wrong now, any resource and its dependencies, scaling limits, cost and security; runs locally with your own az login."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Rafael Sonego da Silva" }]
-keywords = ["azure", "health", "monitoring", "triage", "cost", "security", "observability"]
+keywords = [
+  "azure", "health", "monitoring", "triage", "cost", "security", "observability", "aks", "kubernetes", "servicenow",
+  "new-relic", "application-insights", "incident-response", "sre", "devops", "finops", "pim", "entra-id", "read-only",
+  "dashboard",
+]
 classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
   "Environment :: Web Environment",
+  "Framework :: Flask",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
   "Intended Audience :: System Administrators",
-  "Operating System :: OS Independent",
+  "Natural Language :: English",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.14",
   "Topic :: System :: Monitoring",
+  "Topic :: System :: Systems Administration",
 ]
 dependencies = [
   "flask>=3.0,<4",
@@ -32,7 +47,10 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/RafaelSonego/azure-health-console"
+Documentation = "https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/README.md"
+Source = "https://github.com/RafaelSonego/azure-health-console"
 Changelog = "https://github.com/RafaelSonego/azure-health-console/blob/main/CHANGELOG.md"
+"Release notes" = "https://github.com/RafaelSonego/azure-health-console/releases"
 Issues = "https://github.com/RafaelSonego/azure-health-console/issues"
 Author = "https://rafaelsonego.com"
 

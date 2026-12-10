@@ -148,7 +148,7 @@ $("rgs").addEventListener("click", (event) => {
     return;
   }
   const res = event.target.closest(".item.res");
-  if (res) { startSnapshot(res.dataset.name ? { kind: "resource", id: res.dataset.id, name: res.dataset.name } : res.dataset.id); return; }
+  if (res) { openResource(res.dataset.name ? { kind: "resource", id: res.dataset.id, name: res.dataset.name } : res.dataset.id); return; }
   const typeHead = event.target.closest("[data-type-toggle]");
   if (typeHead) { foldType(typeHead.dataset.foldKey, typeHead.dataset.typeToggle); return; }
   const typeAll = event.target.closest("[data-type-all]");
@@ -180,39 +180,48 @@ $("rgs").addEventListener("click", (event) => {
   openGroup(key);
 });
 
-// Each group's last finished check, so going back to the group shows it again until that group is checked anew.
-const GROUP_CHECKS_KEPT = 10;
-state.groupChecks = new Map();
+// Each check's last finished result: a group shows it again until it is checked anew; Back or a link to a resource
+// checked within KEPT_CHECK_MINUTES shows it again instead of checking again.
+const CHECKS_KEPT = 10;
+const KEPT_CHECK_MINUTES = 5;
+state.keptChecks = new Map();
+const checkKey = (t) => (t.kind === "group" ? `group|${t.group.toLowerCase()}` : `resource|${t.id.toLowerCase()}|${t.depth || 0}`);
+const keptGroup = (key) => state.keptChecks.get(checkKey({ kind: "group", group: key }));
 
-function keepGroupCheck(target, snapshot) {
-  const key = target.group.toLowerCase();
-  state.groupChecks.delete(key);
-  state.groupChecks.set(key, { target: { ...target }, snapshot, at: Date.now() });
-  while (state.groupChecks.size > GROUP_CHECKS_KEPT) state.groupChecks.delete(state.groupChecks.keys().next().value);
+function keepCheck(target, snapshot) {
+  const key = checkKey(target);
+  state.keptChecks.delete(key);
+  state.keptChecks.set(key, { target: { ...target }, snapshot, at: Date.now() });
+  while (state.keptChecks.size > CHECKS_KEPT) state.keptChecks.delete(state.keptChecks.keys().next().value);
 }
 
-function showGroupCheck(key) {
-  const kept = state.groupChecks.get(key.toLowerCase());
+// The kept check for `target`, drawn as it was (false when there is none, or it's older than maxAge).
+function showKeptCheck(target, maxAge = KEPT_CHECK_MINUTES * 60000) {
+  const kept = state.keptChecks.get(checkKey(target));
+  if (!kept || state.busy || Date.now() - kept.at > maxAge) return false;
   hideGroupSummary();
   state.target = kept.target;
   state.snapshot = kept.snapshot;
   state.graphCheckedAt = kept.at;  // the graph's clock (and its next re-check) count from when this check ran
-  state.selectedResource = null;
+  state.selectedResource = kept.target.kind === "resource" ? kept.target.id : null;
+  state.detailNode = null;
   state.exploreNode = null;
   state.partialDrawn = false;
+  showView("browse");
   renderPlace(state.target);
+  renderResources();
   renderSnapshot();
   for (const id of ["export-md", "export-pdf", "print", "watch", "export-menu"]) $(id).disabled = false;
   $("rerun").disabled = false;
   updateBrowseControls();
   refreshWatchButtons();
+  return true;
 }
 
 // A group picked on the left (or from a Cost card): its last check if it has one, else its summary; and its
 // resources listed under it.
-function openGroup(key) {
-  if (state.groupChecks.has(key.toLowerCase()) && !state.busy) showGroupCheck(key);
-  else showGroupSummary(key);
+function openGroup(key, { page = false } = {}) {
+  if (page || !showKeptCheck({ kind: "group", group: key }, Infinity)) showGroupSummary(key);
   if (state.browseGroup !== key) {
     state.browseGroup = key;
     loadResources().catch((e) => showMessage(e.message, true));
@@ -227,6 +236,11 @@ function showGroupSummary(key) {
   state.subSummary = null;
   document.querySelector("#view-browse main").classList.add("showing-group");
   renderGroupSummary();
+  pageShown();
+}
+// A group's or subscription's page: Browse shown with it, one step in the history (#/resource-group, #/subscription).
+function pageShown() {
+  if (state.view !== "browse") showView("browse"); else navRecord(true);
 }
 
 function hideGroupSummary() {
@@ -261,7 +275,7 @@ function renderGroupSummary() {
     + (others.length ? tile(others.reduce((s, [, n]) => s + n, 0), "other", others.map(([t]) => t), listed(others)) : "")
     + (plumbing.length ? tile(plumbing.reduce((s, [, t]) => s + t.n, 0), "supporting (network, endpoints, topics…)",
       plumbing.map(([t]) => t), listed(plumbing.map(([name, t]) => [name, t.n])), " gs-plumbing") : "");
-  const kept = state.groupChecks.get(key.toLowerCase());
+  const kept = keptGroup(key);
   const last = kept ? kept.snapshot : state.snapshot && state.snapshot.kind === "group"
     && sameId(state.snapshot.root_id, `/subscriptions/${key.split("/")[0]}/resourcegroups/${group.name}`) ? state.snapshot : null;
   $("group-summary").classList.remove("hidden");
@@ -299,18 +313,19 @@ function showSubscriptionSummary(subId) {
   fillAccessHere($("group-summary"));
   fillHolders($("group-summary"));
   fillCost($("group-summary"));
+  pageShown();
 }
 
 $("group-summary").addEventListener("click", (event) => {
   if (costCardClick(event)) return;
   const open = event.target.closest("[data-open]");
-  if (open) { startSnapshot(JSON.parse(open.dataset.open)); return; }
+  if (open) { openResource(JSON.parse(open.dataset.open)); return; }
   const sub = event.target.closest("[data-sub-summary]");
   if (sub) { showSubscriptionSummary(sub.dataset.subSummary); return; }
   const types = event.target.closest("[data-show-types]");
   if (types && state.groupSummary) { showTypesInTree(`res:${state.groupSummary}`, JSON.parse(types.dataset.showTypes)); return; }
   const back = event.target.closest("[data-show-check]");
-  if (back && state.groupChecks.has(back.dataset.showCheck.toLowerCase())) { showGroupCheck(back.dataset.showCheck); return; }
+  if (back && showKeptCheck({ kind: "group", group: back.dataset.showCheck }, Infinity)) return;
   const b = event.target.closest("[data-check-group]");
   if (!b) return;
   const group = b.dataset.checkGroup;

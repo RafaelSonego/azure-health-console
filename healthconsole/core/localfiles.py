@@ -149,13 +149,19 @@ def write_private_json(path, data):
 
 def write_private_gzip(path, text):
     """`write_private_json` for text already serialised (a store that serialises under its own lock)."""
+    write_private_atomic(path, gzip.compress(text.encode("utf-8")))
+
+
+def write_private_atomic(path, content):
+    """`content` (bytes) as `path`, 0600 in a `private_dir`, written to a temporary file first so a reader never sees
+    half of it."""
     path = Path(path)
     private_dir(path.parent)
     handle, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
     try:
         os.chmod(temp, 0o600)
-        with os.fdopen(handle, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as out:
-            out.write(text.encode("utf-8"))
+        with os.fdopen(handle, "wb") as out:
+            out.write(content)
         os.replace(temp, path)
     except BaseException:
         Path(temp).unlink(missing_ok=True)

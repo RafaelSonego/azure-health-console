@@ -63,11 +63,12 @@ function renderReadiness() {
     const problems = section.items.filter((i) => READINESS_PROBLEMS.includes(i.status));
     const rest = section.items.filter((i) => !READINESS_PROBLEMS.includes(i.status));
     const notes = [...(section.error ? [`Couldn't read: ${section.error}`] : []), ...section.unchecked];
-    return `<div class="card ${section.status || "clear"}">
-      <h3>${esc(section.title)}<span class="count">${problems.length}</span></h3>
+    const tone = section.skipped ? "unknown" : section.status || "clear";
+    return `<div class="card ${tone}">
+      <h3>${esc(section.title)}<span class="count">${section.skipped ? "–" : problems.length}</span></h3>
       <p class="desc">${esc(section.description)}</p>
       ${section.summary ? `<p class="muted">${esc(section.summary)}</p>` : ""}
-      ${section.skipped ? '<p class="muted">Not run: tick "Kubernetes and Key Vault checks" and Run again.</p>' : ""}
+      ${section.skipped ? `<p class="muted">${skippedHint()}</p>` : ""}
       ${notes.length ? `<div class="notice partial"><strong>Not checked</strong><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
       ${problems.length ? readinessTable(problems) : section.skipped || section.error ? ""
         : notes.length ? '<p class="muted">Nothing found in what could be read.</p>' : '<p class="ok">✓ Nothing that would stop scaling</p>'}
@@ -75,6 +76,11 @@ function renderReadiness() {
     </div>`;
   }).join("");
 }
+
+// A quick report (Summary's, or deep unticked) skips Kubernetes and Key Vault; say how to add them.
+const skippedHint = () => ($("readiness-deep").checked
+  ? "Not checked yet: this report is the quick checks only. Press Run again to add Kubernetes and Key Vault."
+  : 'Not checked: tick "Kubernetes and Key Vault checks" and Run again.');
 
 async function runReadiness() {
   const scope = currentScope();
@@ -115,7 +121,7 @@ $("readiness-cancel").addEventListener("click", async () => {
 });
 $("readiness-body").addEventListener("click", (event) => {
   const row = event.target.closest("tr[data-open]");
-  if (row) startSnapshot(JSON.parse(row.dataset.open));
+  if (row) openResource(JSON.parse(row.dataset.open));
 });
 for (const fmt of ["md", "pdf"]) {
   $(`readiness-export-${fmt}`).addEventListener("click", async () => {

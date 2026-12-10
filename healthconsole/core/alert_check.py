@@ -2,7 +2,7 @@
 Monitor metric alerts, a monitoring tool's conditions), the same arithmetic in every case: how much of the last days the
 rule was true, the value now against last week and against the usual, and the threshold against the usual. Every
 limit is a setting (`alert_check.*`) and every verdict carries its numbers and the rule that produced it, so nothing
-is decided out of sight (README → "Is this alert right?")."""
+is decided out of sight (docs/features/alerts.md → "Is this alert right?")."""
 import statistics
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta

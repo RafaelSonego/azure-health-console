@@ -1,15 +1,13 @@
-"""Summary's What changed: each Summary keeps a snapshot of what it listed (problems, security findings, cost spikes,
+"""Summary's New and resolved: each Summary keeps a snapshot of what it listed (problems, security findings, cost spikes,
 readiness findings), one file per tenant and viewer in `cache_dir`, readable only by them. The newest snapshot at least
 `compare_hours` old is the baseline; at most one snapshot per hour is kept per scope, for `keep_days`."""
 import hashlib
 import json
-import os
-import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .localfiles import check_file, private_dir
+from .localfiles import check_file, write_private_atomic
 
 FORMAT = 1
 AREAS = ("problems", "security", "cost", "readiness")
@@ -38,16 +36,7 @@ def _load(path):
 
 
 def _save(path, data):
-    private_dir(path.parent)
-    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".summary-", suffix=".tmp")
-    try:
-        os.chmod(temp, 0o600)
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            json.dump(data, out, separators=(",", ":"))
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
+    write_private_atomic(path, json.dumps(data, separators=(",", ":")).encode("utf-8"))
 
 
 def _clean(items):

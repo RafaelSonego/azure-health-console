@@ -162,8 +162,10 @@ Nothing new in kind:
   query, so its *public* chips cost nothing extra. When the results include Web Apps with public
   network access on, all three add one `appserviceresources` query (500 sites per batch) for their
   `config/web` access restrictions (site and SCM), projecting only those fields.
-- **Check pods and detectors** on Triage's AKS card repeats the per-resource reads above (the AKS pod-phase metric, detectors),
-  once per cluster in scope.
+- **Check pods and detectors** on Triage's AKS card, once per cluster in scope: the pod list from the cluster's Kubernetes
+  API (`GET /api/v1/pods`, as the Nodes tab reads it; the AKS pod-phase metric instead when the API can't be reached),
+  Azure's own events about the node machines (the Nodes tab's node resource group reads and one Activity Log read per
+  scale set), and the detectors when ticked. Triage's AKS card query now reads every cluster in scope, to count them.
 - **A graph on screen checks again by itself** every `graph.refresh_minutes` (default 5; 0 is off): the same calls as
   **Check again** for that resource with its dependencies, or that group, only while the graph is visible and no
   other check runs. Measured live, cold: a 320-resource group (161 checked) 62.7 s, a resource with 2 hops 20.8 s.

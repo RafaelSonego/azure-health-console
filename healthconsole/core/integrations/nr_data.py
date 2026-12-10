@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from .. import alert_check
+from ..times import iso_z
 
 from .matching import AZURE_ID, cached, match, name_index
 from .newrelic import NewRelicClient, NewRelicError
@@ -526,7 +527,7 @@ class NewRelicProvider(Provider):
                  " FACET podName TIMESERIES 1 hour SINCE 7 days ago LIMIT MAX"]
 
         def read(answers, _):
-            pods, at = {}, lambda r: datetime.fromtimestamp(r["beginTimeSeconds"], timezone.utc).isoformat().replace("+00:00", "Z")
+            pods, at = {}, lambda r: iso_z(datetime.fromtimestamp(r["beginTimeSeconds"], timezone.utc))
             for r in answers[0]:  # one series per pod and container: added up per pod and hour
                 value = r.get("average.memoryWorkingSetBytes")
                 if value is None or r.get("beginTimeSeconds") is None:

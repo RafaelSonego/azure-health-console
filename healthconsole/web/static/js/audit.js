@@ -16,6 +16,7 @@ const SEC_ORDER = ["warning", "info", "restricted"];
 
 function showSecSub(sub) {
   state.secSub = sub;
+  if (state.view === "security") navRecord(true);  // each sub-tab is a page: Back returns to the one before
   stored.set("ahc.secSub", sub);
   for (const b of $("sec-subtabs").querySelectorAll("[data-sec-sub]")) b.classList.toggle("active", b.dataset.secSub === sub);
   $("sec-config").classList.toggle("hidden", sub !== "config");
@@ -275,15 +276,15 @@ function auditPeople() {
   return auditPeopleBase().filter((p) => !state.auditLevels.size || state.auditLevels.has(p.level));
 }
 
-// "Open in Browse" for a role on a resource (a sub-resource opens its parent), a resource group or a subscription.
+// "Open" for a role on a resource (a sub-resource opens its parent), a resource group or a subscription.
 function auditOpenHtml(scope) {
   const parts = (scope || "").split("/");
   const open = parts.length >= 9 && /^resourcegroups$/i.test(parts[3]) ? { kind: "resource", id: parts.slice(0, 9).join("/"), name: parts[8] }
     : parts.length === 5 && /^resourcegroups$/i.test(parts[3]) ? { kind: "group", group: `${parts[2]}/${parts[4]}`, name: parts[4] } : null;
   if (parts.length === 3 && /^subscriptions$/i.test(parts[1])) {  // its page: costs, your access and who can act on it
-    return ` <button type="button" class="link audit-open" data-audit-sub-page="${esc(parts[2].toLowerCase())}" title="Open it here, in Browse">Open in Browse</button>`;
+    return ` <button type="button" class="link audit-open" data-audit-sub-page="${esc(parts[2].toLowerCase())}" title="Open its page in Browse">Open</button>`;
   }
-  return open ? ` <button type="button" class="link audit-open" data-open="${esc(JSON.stringify(open))}" title="Open it here, in Browse">Open in Browse</button>` : "";
+  return open ? ` <button type="button" class="link audit-open" data-open="${esc(JSON.stringify(open))}" title="Open its page in Browse">Open</button>` : "";
 }
 
 function auditItemsHtml(items, labels, apps = false) {
@@ -457,9 +458,9 @@ $("audit-body").addEventListener("click", (event) => {
   if (event.target.closest("[data-audit-force]")) { loadAudit({ force: true, again: true }); return; }
   if (event.target.closest("[data-audit-again]")) { freshly(() => loadAudit({ again: true })); return; }
   const subPage = event.target.closest("[data-audit-sub-page]");
-  if (subPage) { showView("browse"); showSubscriptionSummary(subPage.dataset.auditSubPage); return; }
+  if (subPage) { showSubscriptionSummary(subPage.dataset.auditSubPage); return; }
   const browse = event.target.closest("[data-open]");
-  if (browse) { startSnapshot(JSON.parse(browse.dataset.open)); return; }
+  if (browse) { openResource(JSON.parse(browse.dataset.open)); return; }
   const button = event.target.closest("[data-audit-person], [data-audit-app]");
   if (!button) return;
   const index = Number(button.dataset.auditPerson ?? button.dataset.auditApp), row = $("audit-body").querySelector(`[data-audit-detail="${index}"]`);
@@ -661,7 +662,7 @@ $("sec-config").addEventListener("click", (event) => {
 });
 $("sec-body").addEventListener("click", (event) => {
   const open = event.target.closest("[data-open]");
-  if (open) { startSnapshot(JSON.parse(open.dataset.open)); return; }
+  if (open) { openResource(JSON.parse(open.dataset.open)); return; }
   const more = event.target.closest("[data-more]");
   if (more) { showMore(more); renderSecurity(); return; }
   const all = event.target.closest("[data-sec-expand]");

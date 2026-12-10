@@ -7,12 +7,16 @@ AKS = "/subscriptions/s/resourceGroups/r/providers/Microsoft.ContainerService/ma
 
 
 def test_the_failure_rule_follows_its_settings():
-    counts = {"requests/count": (100, 100), "requests/failed": (8, 0), "exceptions/count": (12, 5)}
-    assert appinsights.assess(counts)[2] == ["failed", "exceptions"]  # 8 failed (8%) and 12 exceptions (2.4×)
-    strict = {"failed_min": 10, "exceptions_percent": 300}
-    assert appinsights.assess(counts, strict) is None
-    assert appinsights.assess({"requests/count": (100, 100), "requests/failed": (25, 0)})[0] == "critical"  # 25%, 25 failed
-    assert appinsights.assess({"requests/count": (100, 100), "requests/failed": (25, 0)}, {"critical_rate_percent": 30})[0] == "warning"
+    counts = {"requests/count": (100, 100), "requests/failed": (8, 8), "exceptions/count": (12, 5)}
+    assert appinsights.verdict(counts)[2] == ["failed", "exceptions", "exceptions_up"]  # 8 failed, 12 exceptions (2.4×)
+    assert appinsights.verdict(counts, {"failed_min": 10, "exceptions_min": 13}) is None
+    assert appinsights.verdict(counts, {"exceptions_percent": 300})[0] == "warning"
+    lot = {"requests/count": (100, 100), "requests/failed": (25, 25)}  # 25%, 25 failed, as last week
+    assert appinsights.verdict(lot)[0] == "critical"
+    assert appinsights.verdict(lot, {"critical_rate_percent": 30})[0] == "warning"
+    assert appinsights.verdict(lot, {"critical_failed_min": 26})[0] == "warning"
+    up = {"requests/count": (100, 100), "requests/failed": (6, 4)}  # 6% against 4%: 2 points
+    assert appinsights.verdict(up)[0] == "critical" and appinsights.verdict(up, {"failed_rate_points": 2})[0] == "warning"
 
 
 def test_a_naming_convention_is_learned_from_the_names_not_listed():

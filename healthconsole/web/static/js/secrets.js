@@ -164,40 +164,62 @@ function renderSecrets(progressOnly = false) {
   const phase = $("secrets-phase");
   if (s.scanning && progressOnly && phase) { phase.textContent = `${s.scanning}…`; return; }
   $("secrets-kept").innerHTML = secretsKeptHtml(s);
-  if (s.scanning && !s.result) {
-    $("secrets-kept").innerHTML = "";
-    $("secrets-counters").innerHTML = "";
-    $("secrets-body").innerHTML = loading(`${s.scanning}…`, "secrets-phase")
-      + '<p class="muted">One request per vault; large scopes take a minute or two. Other tabs keep working.</p>';
-    $("secrets-meta").textContent = "";
-    return;
-  }
-  if (s.error) { $("secrets-counters").innerHTML = ""; $("secrets-body").innerHTML = noticeHtml(s.error); return; }
-  if (s.noScope) { $("secrets-counters").innerHTML = ""; $("secrets-body").innerHTML = pickScopeHtml("Secrets & certificates are read from the Key Vaults in scope."); return; }
-  if (s.tooMany) {
-    $("secrets-counters").innerHTML = "";
-    $("secrets-body").innerHTML = `<p>${s.tooMany} vaults in scope, more than the automatic limit of ${s.limit}
-      (<code>triage.secret_scan_max_vaults</code> in Settings). Narrow the scope above, or scan them all.</p>
-      <button type="button" id="secrets-scan-now">Scan ${s.tooMany} vaults now</button>`;
-    $("secrets-scan-now").addEventListener("click", () => loadSecrets({ force: true }));
-    return;
-  }
-  if (!s.result) return;
+  if (secretsNotReady(s) || !s.result) return;
   const tenant = tenantPicked() ? state.secretsTenant : null;
   if (tenantPicked() && (!tenant || tenant.key !== JSON.stringify(currentScope()))) { loadTenantApps(); return; }
-  if (tenant && (tenant.scanning || tenant.error)) {
-    if (progressOnly && tenant.scanning && $("secrets-phase")) { $("secrets-phase").textContent = `${tenant.scanning}…`; return; }
-    $("secrets-counters").innerHTML = "";
-    $("secrets-meta").textContent = "";
-    $("secrets-body").innerHTML = tenant.error ? noticeHtml(tenant.error) : loading(`${tenant.scanning}…`, "secrets-phase")
-      + '<p class="muted">Every app registration in the tenant, about 2 seconds per thousand. Names and dates only. Other tabs keep working.</p>';
-    return;
-  }
+  if (tenant && (tenant.scanning || tenant.error)) { tenantAppsPending(tenant, progressOnly); return; }
   // Tenant-wide: its rows replace the scan's app rows; Key Vaults are always the scan's.
   const result = tenant ? { ...s.result, rows: [...s.result.rows.filter((r) => !isAppRow(r)), ...tenant.result.rows],
     errors: [...s.result.errors, ...tenant.result.errors] } : s.result;
   const includeOld = $("secrets-long-expired").checked;
-  // The switch follows Show's pick and the over-90-days box; App registrations counts apps, Key Vaults counts items.
+  renderSecretsSwitch(result, includeOld);
+  // What the list shows: the card picked, the 90-days box and the text. Show's counts are the apps that would be listed.
+  const text = $("secrets-filter").value.trim().toLowerCase();
+  const wanted = state.secretsFilter === "problems" ? ["expired", "critical", "warning"] : [state.secretsFilter];
+  const listed = (r) => (includeOld || !isLongExpired(r)) && wanted.includes(secretBucket(r))
+    && (!text || [r.name, r.vault, r.resource_group, subName(r.subscription_id), r.kind, r.app_id].some((v) => (v || "").toLowerCase().includes(text)));
+  renderSecretsWhich(s, listed);
+  const visible = result.rows.filter((r) => inSecretsView(r) && secretsWhich(r) && (includeOld || !isLongExpired(r)));
+  const old = result.rows.filter((r) => inSecretsView(r) && secretsWhich(r) && isLongExpired(r)).length;
+  const tiles = secretsTiles(result, visible, includeOld ? 0 : old);
+  renderSecretsCounters(tiles, result);
+  $("secrets-meta").textContent = `${tenant ? `${fmt(tenant.result.app_registrations)} app registration(s) in the tenant with a secret or certificate`
+    : state.secretsView === "apps" ? `${s.result.app_registrations ?? 0} app registration(s): with a role here or yours`
+    : `${result.vaults} Key Vault(s) and App Service certificates`} · read ${(tenant || s).at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  const rows = sortedSecrets(visible.filter(listed));
+  state.secretsShown = { rows, job: tenant && state.secretsView === "apps" ? tenant : s };  // what Export sends
+  renderSecretsList(result, rows, tiles.find((t) => t[0] === state.secretsFilter)[1], { text, hidden: includeOld ? 0 : old });
+}
+
+// Scanning with nothing to show yet, an error, no scope, or more vaults than scan by themselves: says so. True if it did.
+function secretsNotReady(s) {
+  const say = (html) => { $("secrets-counters").innerHTML = ""; $("secrets-body").innerHTML = html; return true; };
+  if (s.scanning && !s.result) {
+    $("secrets-kept").innerHTML = "";
+    $("secrets-meta").textContent = "";
+    return say(loading(`${s.scanning}…`, "secrets-phase")
+      + '<p class="muted">One request per vault; large scopes take a minute or two. Other tabs keep working.</p>');
+  }
+  if (s.error) return say(noticeHtml(s.error));
+  if (s.noScope) return say(pickScopeHtml("Secrets & certificates are read from the Key Vaults in scope."));
+  if (!s.tooMany) return false;
+  say(`<p>${s.tooMany} vaults in scope, more than the automatic limit of ${s.limit}
+      (<code>triage.secret_scan_max_vaults</code> in Settings). Narrow the scope above, or scan them all.</p>
+      <button type="button" id="secrets-scan-now">Scan ${s.tooMany} vaults now</button>`);
+  $("secrets-scan-now").addEventListener("click", () => loadSecrets({ force: true }));
+  return true;
+}
+
+function tenantAppsPending(tenant, progressOnly) {
+  if (progressOnly && tenant.scanning && $("secrets-phase")) { $("secrets-phase").textContent = `${tenant.scanning}…`; return; }
+  $("secrets-counters").innerHTML = "";
+  $("secrets-meta").textContent = "";
+  $("secrets-body").innerHTML = tenant.error ? noticeHtml(tenant.error) : loading(`${tenant.scanning}…`, "secrets-phase")
+    + '<p class="muted">Every app registration in the tenant, about 2 seconds per thousand. Names and dates only. Other tabs keep working.</p>';
+}
+
+// The switch follows Show's pick and the over-90-days box; App registrations counts apps, Key Vaults counts items.
+function renderSecretsSwitch(result, includeOld) {
   const needing = (rows) => rows.filter((r) => (includeOld || !isLongExpired(r)) && ["critical", "warning"].includes(r.status));
   for (const b of $("secrets-view").querySelectorAll("[data-secrets-view]")) {
     const apps = b.dataset.secretsView === "apps", rows = needing(result.rows.filter((r) => isAppRow(r) === apps && secretsWhich(r)));
@@ -206,11 +228,10 @@ function renderSecrets(progressOnly = false) {
     b.textContent = `${apps ? "App registrations" : "Key Vaults"}${n ? ` (${fmt(n)} ${apps ? appWord(n) : ""}${apps ? " " : ""}need action)` : ""}`;
   }
   for (const el of document.querySelectorAll(".secrets-apps-only")) el.classList.toggle("hidden", state.secretsView !== "apps");
-  // What the list shows: the card picked, the 90-days box and the text. Show's counts are the apps that would be listed.
-  const text = $("secrets-filter").value.trim().toLowerCase();
-  const wanted = state.secretsFilter === "problems" ? ["expired", "critical", "warning"] : [state.secretsFilter];
-  const listed = (r) => (includeOld || !isLongExpired(r)) && wanted.includes(secretBucket(r))
-    && (!text || [r.name, r.vault, r.resource_group, subName(r.subscription_id), r.kind, r.app_id].some((v) => (v || "").toLowerCase().includes(text)));
+}
+
+// Show's options, each with how many apps it would list.
+function renderSecretsWhich(s, listed) {
   const appsListed = (rows) => new Set(rows.filter((r) => isAppRow(r) && listed(r)).map((r) => r.app_id)).size;
   for (const option of $("secrets-which").options) {
     const loaded = state.secretsTenant && state.secretsTenant.result;
@@ -218,55 +239,59 @@ function renderSecrets(progressOnly = false) {
       ? `all in the tenant${loaded ? ` (${appsText(appsListed(loaded.rows))})` : ""}`
       : `${{ role: "with a role in scope", owned: "you own" }[option.value]} (${appsText(appsListed(s.result.rows.filter((r) => secretsWhich(r, option.value))))})`;
   }
-  const visible = result.rows.filter((r) => inSecretsView(r) && secretsWhich(r) && (includeOld || !isLongExpired(r)));
+}
+
+// [key, label, tone, count, extra] per counter; `old`: long-expired items hidden by the 90-days box.
+function secretsTiles(result, visible, old) {
   const count = (bucket) => visible.filter((r) => secretBucket(r) === bucket).length;
-  const old = result.rows.filter((r) => inSecretsView(r) && secretsWhich(r) && isLongExpired(r)).length;
   const needsAction = count("expired") + count("critical") + count("warning");
-  const tiles = [
-    ["problems", `${state.secretsView === "apps" ? "Secrets & certificates that need action" : "Needs action"}: expired, critical and warning`, count("expired") ? "critical" : count("critical") ? "soon" : "warning",
-      needsAction, state.secretsView === "apps" && needsAction
+  const apps = state.secretsView === "apps";
+  return [
+    ["problems", `${apps ? "Secrets & certificates that need action" : "Needs action"}: expired, critical and warning`, count("expired") ? "critical" : count("critical") ? "soon" : "warning",
+      needsAction, apps && needsAction
         ? `in ${appsText(new Set(visible.filter((r) => ["expired", "critical", "warning"].includes(secretBucket(r))).map((r) => r.app_id)).size)}` : ""],
-    ["expired", "Expired", "critical", count("expired"), !includeOld && old ? `+${old} expired over ${LONG_EXPIRED_DAYS} days ago` : ""],
+    ["expired", "Expired", "critical", count("expired"), old ? `+${old} expired over ${LONG_EXPIRED_DAYS} days ago` : ""],
     ["critical", `Critical: within ${result.critical_days} days`, "soon", count("critical"), ""],
     ["warning", `Warning: within ${result.warn_days} days`, "warning", count("warning"), ""],
     ["healthy", "Healthy", "healthy", count("healthy"), ""],
     ["info", "No expiry date or disabled", "unknown", count("info"), ""],
   ];
+}
+
+function renderSecretsCounters(tiles, result) {
   $("secrets-counters").innerHTML = tiles.map(([key, label, tone, n, extra]) => `
     <button type="button" class="counter ${tone} ${state.secretsFilter === key ? "active" : ""}" data-bucket="${key}"
       aria-pressed="${state.secretsFilter === key}" title="Show ${key === "problems" ? "everything that needs action" : `only: ${esc(label)}`}">
       <span class="n">${fmt(n)}</span><span class="label">${esc(label)}</span>${extra ? `<br><span class="label">${esc(extra)}</span>` : ""}</button>`).join("")
     + (result.errors.length ? `<div class="counter unknown"><span class="n">${result.errors.length}</span>
       <span class="label">reason(s) some vaults couldn't be read (below)</span></div>` : "");
-  $("secrets-meta").textContent = `${tenant ? `${fmt(tenant.result.app_registrations)} app registration(s) in the tenant with a secret or certificate`
-    : state.secretsView === "apps" ? `${s.result.app_registrations ?? 0} app registration(s): with a role here or yours`
-    : `${result.vaults} Key Vault(s) and App Service certificates`} · read ${(tenant || s).at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
 
-  const rows = sortedSecrets(visible.filter(listed));
-  state.secretsShown = { rows, job: tenant && state.secretsView === "apps" ? tenant : s };  // what Export sends
+// The list under the counters; `hidden`: long-expired items the 90-days box leaves out.
+function renderSecretsList(result, rows, heading, { text, hidden }) {
   const inView = result.rows.filter(inSecretsView), apps = state.secretsView === "apps";
   const unique = (list) => new Set(list.map((r) => r.app_id)).size;
   exportLabel($("secrets-export-label"), state.secretsFilter !== "problems" || filtersOn($("secrets-filter").closest(".filters")).length > 0,
     apps ? unique(rows) : rows.length, apps ? unique(inView) : inView.length, apps ? "app registrations" : "items");
-  const columns = state.secretsView === "apps"
+  const notReadable = result.errors.length ? `<h4>Not readable</h4>${noticesHtml(result.errors)}` : "";
+  if (apps && rows.length) {
+    $("secrets-body").innerHTML = secretAppsHtml(heading, rows) + notReadable;
+    return;
+  }
+  const columns = apps
     ? [["status", "Status"], ["vault", "App registration"], ["subscription", "Holds a role in"], ["kind", "Type"], ["name", "Name"],
       ["expires", "Expires"], ["days_left", "When"]]
     : [["status", "Status"], ["subscription", "Subscription"], ["resource_group", "Resource group"], ["vault", "Vault"],
       ["kind", "Type"], ["name", "Name"], ["expires", "Expires"], ["days_left", "When"]];
-  const heading = tiles.find((t) => t[0] === state.secretsFilter)[1];
-  if (state.secretsView === "apps" && rows.length) {
-    $("secrets-body").innerHTML = secretAppsHtml(heading, rows) + (result.errors.length ? `<h4>Not readable</h4>${noticesHtml(result.errors)}` : "");
-    return;
-  }
   $("secrets-body").innerHTML = `<h3>${esc(heading)} <span class="muted">(${fmt(rows.length)})</span></h3>
     ${rows.length > SECRETS_SHOWN ? `<p class="muted">The first ${SECRETS_SHOWN} shown, most urgent first: filter by name or app ID to find one, or export them all.</p>` : ""}
-    ${rows.length ? `<table class="data-table" data-list="secrets" data-nofilter><thead><tr>${columns.map(([key, label]) =>
+    ${rows.length ? `<table class="data-table" data-list="secrets" data-nofilter><thead><tr>${columns.map(([, label]) =>
       `<th>${label}</th>`).join("")}<th></th></tr></thead>
       <tbody>${rows.slice(0, SECRETS_SHOWN).map(secretRowHtml).join("")}</tbody></table>`
       : `<p class="ok">✓ Nothing ${state.secretsFilter === "problems" ? "expired or expiring" : "here"}${text ? " matching the filter" : ""}.</p>`
-        + (!includeOld && old ? `<p class="muted">${fmt(old)} expired more than ${LONG_EXPIRED_DAYS} days ago and are hidden: tick
+        + (hidden ? `<p class="muted">${fmt(hidden)} expired more than ${LONG_EXPIRED_DAYS} days ago and are hidden: tick
           <em>include items expired more than ${LONG_EXPIRED_DAYS} days ago</em> to see them.</p>` : "")}
-    ${result.errors.length ? `<h4>Not readable</h4>${noticesHtml(result.errors)}` : ""}`;
+    ${notReadable}`;
 }
 
 // App registrations: one row per app (its most urgent item leads), its listed secrets and certificates under Show.
@@ -357,7 +382,7 @@ $("secrets-body").addEventListener("click", (event) => {
     return;
   }
   const row = event.target.closest("tr[data-open]");
-  if (row) startSnapshot(JSON.parse(row.dataset.open));
+  if (row) openResource(JSON.parse(row.dataset.open));
 });
 $("secrets-filter").addEventListener("input", debounce(() => renderSecrets(), 200));
 $("secrets-long-expired").addEventListener("change", () => renderSecrets());

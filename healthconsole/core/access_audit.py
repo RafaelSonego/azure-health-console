@@ -453,14 +453,46 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
     and per app or managed identity with what its roles allow, worst first."""
     notes = ["Group memberships made through PIM for Groups can't be told apart here (Microsoft Graph needs a "
              "permission the Azure CLI sign-in doesn't have), so a person in a group is listed as standing."]
+    progress = progress or (lambda text: None)
     sub_names = inventory.scope_names(client)
+    kept, eligible, refused, policy_orphans = _assignments(client, token_provider, subscriptions, groups, notes, progress)
+    kept = _with_levels(client, kept, subscriptions, ignore, notes, progress)
+    progress("Naming apps and managed identities")
+    apps, deleted_apps = _apps(token_provider, [r for r in kept if r["principal_type"] in APPS], sub_names, notes, groups)
+    progress("Opening groups to their members")
+    group_ids = {r["principal_id"] for r in kept if r["principal_type"] == "Group"}
+    eligible_groups = {r["principal_id"] for r in eligible if r["principal_type"] == "Group"
+                       and r["role_id"] in {k["role_id"] for k in kept}}
+    members, deleted_groups = _members(token_provider, group_ids | eligible_groups, notes)
+    direct, deleted_users = _people(token_provider, {r["principal_id"] for r in kept if r["principal_type"] == "User"}, notes)
+    group_names = _group_names(token_provider, {r["principal_id"] for r in kept if r["principal_type"] == "Group"
+                                                and not r["principal_name"]} - deleted_groups)
+    deleted = deleted_users | deleted_groups | deleted_apps
+    orphaned = _orphaned(kept, deleted, [r for r in policy_orphans if _in_groups(r["scope"], groups)], sub_names)
+    app_rows = [r for r in kept if r["principal_type"] in APPS and r["principal_id"] not in deleted_apps]
+    kept = [r for r in kept if r["principal_type"] in PEOPLE and r["principal_id"] not in (deleted_users | deleted_groups)]
+    ordered = _people_rows(kept, eligible, members, direct, group_names, sub_names)
+    summary = {"people": len(ordered), "assignments": len(kept), "subscriptions": len(subscriptions),
+               "levels": {key: sum(1 for p in ordered if p["level"] == key) for key in LEVELS},
+               "guests": sum(1 for p in ordered if p.get("guest")),
+               "eligible_too": sum(1 for p in ordered if p["eligible_too"]),
+               "time_limited": sum(1 for p in ordered for i in p["items"] if i["until"]),
+               "orphaned": len(orphaned), "refused_subscriptions": len(refused),
+               "apps": len(apps), "app_assignments": len(app_rows), "broad": sum(1 for a in apps if a["broad"]),
+               "app_levels": {key: sum(1 for a in apps if a["level"] == key) for key in LEVELS},
+               "app_kinds": {key: sum(1 for a in apps if a["kind"] == key) for key in app_identities.KINDS}}
+    return {"people": ordered, "apps": apps, "orphaned": orphaned, "summary": summary, "notes": notes, "labels": LEVEL_LABELS,
+            "kind_labels": app_identities.KINDS}
+
+
+def _assignments(client, token_provider, subscriptions, groups, notes, progress):
+    """(kept, eligible, refused subscriptions, Key Vault policies of deleted principals): the standing assignments of
+    people and apps in the groups asked for (ARM, then Resource Graph where ARM refused), plus vault access policies."""
     assigned, eligible, refused = _read_all(client, subscriptions, progress, notes)
-    if progress:
-        progress("Checking against Resource Graph")
+    progress("Checking against Resource Graph")
     graph_rows = _from_resource_graph(client, subscriptions, notes)
     still = _fill_refused(client, refused, graph_rows, assigned, eligible, notes) if refused else set()
     _merge(graph_rows, assigned, refused, still)
-    eligible = list(eligible.values())
     kept = [r for r in assigned.values() if r["principal_type"] in PEOPLE + APPS and r["assignment_type"] != "Activated"
             and _in_groups(r["scope"], groups)]
     policy_rows, policy_orphans = _vault_policies(client, token_provider, subscriptions, notes)
@@ -468,8 +500,12 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
     names = role_names(client, {r["role_id"] for r in kept if not r["role"]})
     for row in kept:
         row["role"] = row["role"] or names.get(row["role_id"]) or row["role_id"]
-    if progress:
-        progress("Reading what each role allows")
+    return kept, list(eligible.values()), refused, policy_orphans
+
+
+def _with_levels(client, kept, subscriptions, ignore, notes, progress):
+    """Each row with what its role allows (`level`) and its condition; rows that allow nothing worth listing dropped."""
+    progress("Reading what each role allows")
     permissions = role_permissions(client, {r["role_id"] for r in kept})
     rank = {key: i for i, key in enumerate(LEVELS)}
     ignores_credential = any(_pattern(p).match(USER_CREDENTIAL) for p in ignore or [])
@@ -487,34 +523,30 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
     conditions = _conditions(client, notes)
     for row in kept:
         row["condition"] = conditions.get((row["scope"].lower(), row["role_id"], row["principal_id"]), "")
-    if progress:
-        progress("Naming apps and managed identities")
-    apps, deleted_apps = _apps(token_provider, [r for r in kept if r["principal_type"] in APPS], sub_names, notes, groups)
-    if progress:
-        progress("Opening groups to their members")
-    group_ids = {r["principal_id"] for r in kept if r["principal_type"] == "Group"}
-    eligible_groups = {r["principal_id"] for r in eligible if r["principal_type"] == "Group"
-                       and r["role_id"] in {k["role_id"] for k in kept}}
-    members, deleted_groups = _members(token_provider, group_ids | eligible_groups, notes)
-    direct, deleted_users = _people(token_provider, {r["principal_id"] for r in kept if r["principal_type"] == "User"}, notes)
-    group_names = _group_names(token_provider, {r["principal_id"] for r in kept if r["principal_type"] == "Group"
-                                                and not r["principal_name"]} - deleted_groups)
+    return kept
+
+
+def _orphaned(kept, deleted, policy_orphans, sub_names):
+    """Assignments and vault policies left to users, groups or apps that no longer exist, worst first."""
+    rank = {key: i for i, key in enumerate(LEVELS)}
     orphaned = [{"principal_id": r["principal_id"], "principal_type": r["principal_type"], "role": r["role"],
                  "level": r["level"], "scope": r["scope"], "scope_label": scopes.label(r["scope"], sub_names),
                  "type_label": resource_type(r["scope"])[1]}
-                for r in kept if r["principal_id"] in (deleted_users | deleted_groups | deleted_apps)]
+                for r in kept if r["principal_id"] in deleted]
     orphaned += [{"principal_id": r["principal_id"], "principal_type": "deleted", "role": r["role"], "level": r["level"],
                   "scope": r["scope"], "scope_label": scopes.label(r["scope"], sub_names), "type_label": "Key Vault"}
-                 for r in policy_orphans if _in_groups(r["scope"], groups)]
-    app_rows = [r for r in kept if r["principal_type"] in APPS and r["principal_id"] not in deleted_apps]
-    kept = [r for r in kept if r["principal_type"] in PEOPLE and r["principal_id"] not in (deleted_users | deleted_groups)]
+                 for r in policy_orphans]
+    return sorted(orphaned, key=lambda o: (rank[o["level"]], o["scope_label"].lower()))
 
+
+def _people_rows(kept, eligible, members, direct, group_names, sub_names):
+    """One entry per person, directly or through a group, each role with whether PIM could grant it instead; worst first."""
+    rank = {key: i for i, key in enumerate(LEVELS)}
     eligible_by_user = {}
     for row in eligible:
         users = [row["principal_id"]] if row["principal_type"] == "User" else [u["id"] for u in members.get(row["principal_id"], [])]
         for user_id in users:
             eligible_by_user.setdefault(user_id, []).append(row)
-
     people = {}
     for row in kept:
         if row["principal_type"] == "User":
@@ -540,16 +572,4 @@ def audit(client, token_provider, subscriptions, groups=None, ignore=(), progres
         person["level"] = person["items"][0]["level"]
         person["direct"] = sum(1 for i in person["items"] if not i["via"])
         person["eligible_too"] = sum(1 for i in person["items"] if i["eligible_too"])
-    ordered = sorted(people.values(), key=lambda p: (rank[p["level"]], -len(p["items"]), (p["name"] or "").lower()))
-    summary = {"people": len(ordered), "assignments": len(kept), "subscriptions": len(subscriptions),
-               "levels": {key: sum(1 for p in ordered if p["level"] == key) for key in LEVELS},
-               "guests": sum(1 for p in ordered if p.get("guest")),
-               "eligible_too": sum(1 for p in ordered if p["eligible_too"]),
-               "time_limited": sum(1 for p in ordered for i in p["items"] if i["until"]),
-               "orphaned": len(orphaned), "refused_subscriptions": len(refused),
-               "apps": len(apps), "app_assignments": len(app_rows), "broad": sum(1 for a in apps if a["broad"]),
-               "app_levels": {key: sum(1 for a in apps if a["level"] == key) for key in LEVELS},
-               "app_kinds": {key: sum(1 for a in apps if a["kind"] == key) for key in app_identities.KINDS}}
-    orphaned.sort(key=lambda o: (rank[o["level"]], o["scope_label"].lower()))
-    return {"people": ordered, "apps": apps, "orphaned": orphaned, "summary": summary, "notes": notes, "labels": LEVEL_LABELS,
-            "kind_labels": app_identities.KINDS}
+    return sorted(people.values(), key=lambda p: (rank[p["level"]], -len(p["items"]), (p["name"] or "").lower()))

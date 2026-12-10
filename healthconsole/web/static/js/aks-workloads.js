@@ -180,12 +180,6 @@ function runtimeCapHtml(cap) {
 }
 const ofRequest = (p) => (p == null ? "" : ` <span class="muted">(${fmt(p)}%)</span>`);
 
-function workloadDetailRow(button, clusterId, target) {
-  const label = button.textContent;
-  toggleLogsRow(button, `${esc(target.kind)} ${esc(target.namespace)}/${esc(target.workload)}`,
-    (box, head) => openWorkload(box, head, clusterId, target), [label, label]);
-}
-
 // ---------------------------------------------------------------- one workload's page (Workloads)
 // Two levels, like Investigate: the lists, then one workload's page in their place, full width, with its tabs. Every
 // way in leads here (its name on any list, Go to workload, details ›); the trail in the pinned toolbar says where you
@@ -198,12 +192,27 @@ function scrollerOf(el) {
   }
   return document.scrollingElement || document.documentElement;
 }
-function openWorkloadPage(body, node, target, { view, from, row } = {}) {
+// `el` at the top of its scroller, below the bars pinned there (Panes' resource header, a tab's toolbar).
+function scrollUnderPinned(el, gap = 8, behavior = "smooth") {
+  const scroller = scrollerOf(el), page = scroller === (document.scrollingElement || document.documentElement);
+  const top = page ? 0 : scroller.getBoundingClientRect().top;
+  const pinned = [...scroller.querySelectorAll(".pane-head, .view-head, .tab-tools")]
+    .filter((h) => !h.contains(el) && h.offsetParent !== null && getComputedStyle(h).position === "sticky");
+  const covered = Math.max(top, ...pinned.map((h) => top + (parseFloat(getComputedStyle(h).top) || 0) + h.offsetHeight));
+  scroller.scrollBy({ top: el.getBoundingClientRect().top - covered - gap, behavior });
+}
+const workloadTitle = (t) => `${t.namespace} / ${t.kind} ${t.workload}`;
+// The address's `wl=namespace|Kind|name` back into a workload (null for anything else).
+function parseWorkloadKey(text) {
+  const parts = String(text || "").split("|");
+  return parts.length === 3 && parts.every(Boolean) ? { namespace: parts[0], kind: parts[1], workload: parts[2] } : null;
+}
+function openWorkloadPage(body, node, target, { view, from, row, pods = [], away = false, restoring = false } = {}) {
   const lists = body.querySelector(".aks-lists"), page = body.querySelector(".wl-page"), tools = body.querySelector(".tab-tools");
   if (!lists || !page) return;
   if (!body.wlPage) {  // from a list: remember which one and where, to come back to it
     const scroller = scrollerOf(lists), sub = body.querySelector("[data-aks-sub].active");
-    body.wlBack = { scroller, top: scroller.scrollTop, row,
+    body.wlBack = { scroller, top: scroller.scrollTop, row, away,
       from: from || (sub ? (AKS_SUBS.find(([key]) => key === sub.dataset.aksSub) || [, "the list"])[1] : "the list") };
   }
   body.wlPage = target;
@@ -211,14 +220,53 @@ function openWorkloadPage(body, node, target, { view, from, row } = {}) {
   lists.classList.add("hidden");
   tools.classList.add("on-page");
   const trail = tools.querySelector(".wl-trail");
-  trail.innerHTML = trailHtml([{ label: "Workloads", attr: "data-wl-back" }, { label: origin, attr: "data-wl-back" },
-    { label: `${target.namespace} / ${target.kind} ${target.workload}` }]);
+  trail.innerHTML = trailHtml([...(body.wlBack.away ? [] : [{ label: "Workloads", attr: "data-wl-back" }]),  // from a node: back is the node
+    { label: origin, attr: "data-wl-back" }, { label: workloadTitle(target) }]);
   trail.classList.remove("hidden");
   page.innerHTML = `<p class="wl-page-back"><button type="button" class="link" data-wl-back>← back to ${esc(back)}</button></p>
     <h3 class="wl-page-head"></h3><div class="wl-page-body"></div>`;
   page.classList.remove("hidden");
+  page.spotPods = row ? [...row.querySelectorAll("[data-pod]")].map((b) => JSON.parse(b.dataset.pod).pod) : pods;  // the pods you came for
+  if (!view && page.spotPods.length) view = "pods";  // shown where they're listed, without changing the view you keep
   openWorkload(page.querySelector(".wl-page-body"), page.querySelector(".wl-page-head"), node.id, target, view, !view);
   body.wlBack.scroller.scrollTop = 0;
+  state.subPage = { wl: wlKey(target), ...(view ? { wlv: view } : {}) };
+  state.subTitle = workloadTitle(target);
+  navRecord(!restoring);
+}
+// On a workload's page opened from a row naming pods: those pods' rows, outlined (once, the first view drawn).
+function spotPods(box) {
+  const page = box.closest(".wl-page"), names = new Set((page && page.spotPods) || []);
+  if (!names.size) return;
+  page.spotPods = [];
+  setTimeout(() => {
+    const rows = [...box.querySelectorAll("[data-pod]")].filter((b) => names.has(JSON.parse(b.dataset.pod).pod)).map((b) => b.closest("tr") || b);
+    if (!rows.length) return;
+    scrollUnderPinned(rows[0]);
+    rows.forEach((r) => spotlight(r));
+    holdUnderPinned(rows[0], page);  // the page's cards still reading above would push it down
+  }, 0);
+}
+// "← back" on a workload's page: the browser's Back when the page before it is the list or the page that opened it
+// from another tab (a node's), else back to the lists.
+function leaveWorkloadPage(body) {
+  const back = (history.state || {}).back;
+  if (back && ((body.wlBack && body.wlBack.away) || back.hash === routeHash({ ...currentRoute(), sub: {} }))) { history.back(); return; }
+  closeWorkloadPage(body);
+  state.subPage = {};
+  state.subTitle = "";
+  navRecord(true);
+}
+// Back or Forward between the lists and a workload's page: opened or closed where it is, the list's place kept.
+function workloadSubInPlace(sub) {
+  const body = $("tab-body");
+  if (!body || !body.querySelector(".aks-lists") || !state.exploreNode) return false;
+  const target = parseWorkloadKey(sub.wl);
+  if (!target && body.wlPage) closeWorkloadPage(body);
+  else if (target && (!body.wlPage || wlKey(body.wlPage) !== wlKey(target))) openWorkloadPage(body, state.exploreNode, target, { view: sub.wlv, restoring: true });
+  state.subPage = { ...sub };
+  state.subTitle = target ? workloadTitle(target) : "";
+  return true;
 }
 function closeWorkloadPage(body) {
   const lists = body.querySelector(".aks-lists"), page = body.querySelector(".wl-page"), tools = body.querySelector(".tab-tools");
@@ -237,7 +285,7 @@ function closeWorkloadPage(body) {
   for (const b of shown.filter((b) => b.dataset.workload !== undefined)) {
     if (!b.previousElementSibling || !b.previousElementSibling.classList.contains("seen-mark")) b.insertAdjacentHTML("beforebegin", `${FOLLOWED_HTML} `);
   }
-  markCameFrom(lists, row);
+  markCameFrom(lists, row, { spot: true });
   back.scroller.scrollTop = back.top;
 }
 
@@ -267,8 +315,8 @@ async function loadWorkloadView(box, head, clusterId, target, view, cache) {
     box.querySelector("[data-wl-open-history]").addEventListener("click", () => box.parentElement.querySelector('.wl-bar [data-wl-view="history"]').click());
     return;
   }
-  if (view === "detail") { box.innerHTML = workloadDetailHtml(d, "overview"); return; }
-  if (view === "pods") { box.innerHTML = workloadDetailHtml(d, "pods"); return; }
+  if (view === "detail") { box.innerHTML = workloadDetailHtml(d, "overview"); spotPods(box); return; }
+  if (view === "pods") { box.innerHTML = workloadDetailHtml(d, "pods"); spotPods(box); return; }
   if (view === "yaml") {
     box.innerHTML = loading("Reading its YAML and what's around it: revisions, HPA, PDB, Services, ConfigMaps, namespace rules…");
     const y = await once(cache, "yaml", () => api("api/workload/yaml", { params }));
@@ -746,7 +794,13 @@ function openWorkload(box, head, clusterId, target, view = stored.choice("ahc.wl
     <button type="button" data-wl-export="pdf" title="${exportTitle}">Export PDF</button></div><div class="wl-view"></div>`;
   box.querySelector(".wl-bar").addEventListener("click", async (event) => {
     const pick = event.target.closest("[data-wl-view]");
-    if (pick && pick.dataset.wlView !== view) openWorkload(box, head, clusterId, target, pick.dataset.wlView);
+    if (pick && pick.dataset.wlView !== view) {
+      openWorkload(box, head, clusterId, target, pick.dataset.wlView);
+      if (box.closest(".wl-page") && (state.subPage || {}).wl) {  // the page's view in its address: a reload or link reopens it
+        state.subPage = { ...state.subPage, wlv: pick.dataset.wlView };
+        navRecord(false);
+      }
+    }
     const exp = event.target.closest("[data-wl-export]");
     const tool = exp && monitorTool();  // the same monitoring tool its tabs read, or the export falls back to Container Insights
     if (exp) exportFrom(exp, "api/workload/export", { cluster: clusterId, namespace: target.namespace, kind: target.kind, workload: target.workload,
@@ -762,20 +816,24 @@ function openWorkload(box, head, clusterId, target, view = stored.choice("ahc.wl
 
 // ---------------------------------------------------------------- pod details (Workloads)
 // "Change it in Settings": where a setting decides what the page concludes (a colour, a verdict, a window, which items
-// count), its name is a link that opens Settings on its pane, scrolled to it and highlighted.
-function settingLink(name, label = "") {
-  return `<button type="button" class="link setting-link" data-open-setting="${esc(name)}" title="Open Settings at ${esc(SETTING_LABELS[name] || name)}">${esc(label || name)}</button>`;
+// count), its name is a link that opens Settings on its pane, scrolled to it and highlighted. Several names (one
+// pane) make one link that outlines them all: a verdict decided by three settings gets one "change", not three.
+function settingLink(names, label = "") {
+  const list = [].concat(names), title = list.map((n) => SETTING_LABELS[n] || n).join(", ");
+  return `<button type="button" class="link setting-link" data-open-setting="${esc(list.join(" "))}" title="Open Settings at ${esc(title)}">${esc(label || list[0])}</button>`;
 }
-async function openSetting(name) {
+async function openSetting(names) {
+  if (history.state && history.state.hash) history.replaceState({ ...history.state, leftTo: names }, "");  // Back outlines the link
   showView("settings");
+  $("settings-back").innerHTML = backLinkHtml();
+  const list = names.split(" "), name = list[0];
   const find = () => document.querySelector(`.set-row[data-name="${CSS.escape(name)}"]`);
   for (let i = 0; i < 50 && !find(); i++) await new Promise((r) => setTimeout(r, 100));  // Settings reads its file first
   const row = find();
   if (!row) return;
   showSettingsPane(PANE_OF[name.includes(".") ? name.split(".")[0] : "files"] || "general");
   row.scrollIntoView({ block: "center" });
-  row.classList.add("flash");
-  setTimeout(() => row.classList.remove("flash"), 2500);
+  list.forEach((n) => spotlight(document.querySelector(`.set-row[data-name="${CSS.escape(n)}"]`)));
 }
 // The same for a whole pane ("Settings → Integrations").
 const paneLink = (pane, label) => `<button type="button" class="link setting-link" data-open-pane="${esc(pane)}">${esc(label)}</button>`;
@@ -955,8 +1013,13 @@ function problemsTable(groups) {
         ? ` <button type="button" class="link sig-more" data-evidence="${esc(JSON.stringify(pageOf(g)))}" title="Its page, on Pods & events">details ›</button>` : ""}${ruleHtml(s.rule)}</div>`).join("")),
     markup(sourceBadges(g.sources)),
     markup(rolloutHtml(g.changed)),
-    markup(g.pods.length ? `<details class="pod-list"><summary>${fmt(g.pods.length)} pod${g.pods.length === 1 ? "" : "s"}</summary>${
-      g.pods.map((p) => `<div>${podButton(g.namespace, p)} ${podLogsButton(g.namespace, p)}</div>`).join("")}</details>` : '<span class="muted">–</span>')]), "aks-problems");
+    markup(podListHtml(g))]), "aks-problems");
+}
+// A row's pods, each opening its details.
+function podListHtml(g) {
+  const refs = g.pods.map((pod) => ({ namespace: g.namespace, pod }));
+  return refs.length ? `<details class="pod-list"><summary>${fmt(refs.length)} pod${refs.length === 1 ? "" : "s"}</summary>${
+    refs.map((p) => `<div>${podButton(p.namespace, p.pod)} ${podLogsButton(p.namespace, p.pod)}</div>`).join("")}</details>` : '<span class="muted">–</span>';
 }
 
 function verdictHtml(v, timings, count) {
@@ -1074,7 +1137,7 @@ async function loadOomMonitor(node, kind, ciRows, keep = () => true) {
   // One list: Container Insights' kills (marked when the tool saw them too) and the tool's own, newest first.
   const merged = [...ciRows.map((c) => ({ ...c, sources: [...(c.sources || ["Container Insights"]), ...(data.rows.some((r) => same(r, c)) ? [label] : [])] })),
     ...rows.map((r) => ({ ...r, sources: [label] }))].sort((a, b) => new Date(b.killed_at) - new Date(a.killed_at));
-  if (list) list.innerHTML = merged.length ? oomTable(merged, podLogsButton, "ci-oom", podButton, nodeLinkHtml) : noneHtml(hidden);
+  if (list) list.innerHTML = merged.length ? oomByWorkloadHtml(merged, podLogsButton, "ci-oom", podButton, nodeLinkHtml) : noneHtml(hidden);
   const sent = `<details class="mon-query"><summary>Queries sent to ${esc(label)}</summary>${queryBlock({ label: data.label, queries: data.queries })}</details>`;
   box.innerHTML = `${(data.notes || []).map((n) => noticeHtml(n)).join("")}
     <p class="muted">${esc(label)}: ${listed ? `${fmt(listed)} OOM kill${listed === 1 ? "" : "s"} in ${esc(ciSpan(data.hours))}, in the list above${unlisted > 0
@@ -1150,6 +1213,23 @@ function oomMemoryHtml(r) {
   const used = r.memory_mib != null ? `${fmt(r.memory_mib)} MiB` : "–";
   const limit = r.no_limit ? "no limit" : r.limit_mib != null ? `of ${fmt(r.limit_mib)} MiB` : "";
   return `${used} ${esc(limit)}${r.node_pct != null ? `<div class="muted">node ${r.node_pct}%</div>` : ""}`;
+}
+// OOM kills on Workloads: one line per workload (how many, the last, on how many nodes), its kills folded under it.
+function oomByWorkloadHtml(rows, ...tableArgs) {
+  const groups = new Map();
+  for (const r of rows) {  // newest first, so the workload killed last leads
+    const key = `${r.namespace}|${r.workload || r.pod || ""}`;
+    groups.set(key, [...(groups.get(key) || []), r]);
+  }
+  return [...groups.values()].map((kills) => {
+    const r = kills[0], at = (r.workload || "").indexOf("/");
+    const name = at > 0 ? r.workload.slice(at + 1) : r.pod || "a process in a container";
+    const nodes = new Set(kills.map((k) => k.node).filter(Boolean)).size;
+    return `<details class="oom-group"><summary><strong>${at > 0 ? workloadButton(r.namespace, r.workload, name) : esc(name)}</strong>
+      ${at > 0 ? `<span class="muted">${esc(r.workload.slice(0, at))}</span>` : ""}
+      <span class="muted">${esc(r.namespace)}</span> · <span class="txt-warning">${fmt(kills.length)} OOM kill${kills.length === 1 ? "" : "s"}</span>,
+      last ${invTime(r.killed_at)}${nodes > 1 ? ` · on ${fmt(nodes)} nodes` : ""}</summary>${oomTable(kills, ...tableArgs)}</details>`;
+  }).join("");
 }
 function oomTable(rows, logs = podLogsButton, key = "ci-oom", name = (ns, pod) => esc(pod), nodeName = esc) {
   const by = rows.some((r) => r.sources);

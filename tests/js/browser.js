@@ -96,7 +96,24 @@ globalThis.sessionStorage = new Storage();
 globalThis.location = { href: "http://127.0.0.1:8765/", origin: "http://127.0.0.1:8765", protocol: "http:",
   host: "127.0.0.1:8765", hostname: "127.0.0.1", port: "8765", pathname: "/", search: "", hash: "",
   reload() {}, assign() {}, replace() {} };
-globalThis.history = { replaceState() {}, pushState() {}, back() {}, state: null };
+// The session's pages: Back moves down the list and fires popstate, as a browser does.
+globalThis.history = {
+  entries: [{ state: null, url: location.href }], index: 0,
+  get state() { return this.entries[this.index].state; },
+  get length() { return this.entries.length; },
+  pushState(state, _, url) { this.entries = this.entries.slice(0, this.index + 1); this.entries.push({ state, url }); this.index += 1; this._at(url); },
+  replaceState(state, _, url) { this.entries[this.index] = { state, url: url ?? this.entries[this.index].url }; this._at(url); },
+  _at(url) { if (url) { const u = new URL(url, location.href); location.href = u.href; location.search = u.search; location.hash = u.hash; } },
+  go(step) {
+    const to = this.index + step;
+    if (to < 0 || to >= this.entries.length) return;
+    this.index = to;
+    this._at(this.entries[to].url);
+    for (const fn of windowListeners.popstate || []) fn({ type: "popstate", state: this.entries[to].state });
+  },
+  back() { this.go(-1); }, forward() { this.go(1); },
+};
+globalThis.CSS = { escape: (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, (c) => `\\${c}`) };
 globalThis.navigator = { userAgent: "test", language: "en-CA", languages: ["en-CA"], clipboard: { writeText: async () => {} },
   platform: "MacIntel", onLine: true };
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {} });
@@ -163,7 +180,7 @@ globalThis.document = {
 for (const name of ["MutationObserver", "ResizeObserver", "IntersectionObserver"]) {
   globalThis[name] = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
 }
-class Event { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } preventDefault() {} stopPropagation() {} }
+class Event { constructor(type, init = {}) { this.type = type; this.defaultPrevented = false; Object.assign(this, init); } preventDefault() { this.defaultPrevented = true; } stopPropagation() {} }
 globalThis.Event = Event;
 // A click on an element matching `selector` (its dataset given), as the page's delegated handlers on `on` see it.
 globalThis.__fire = (on, selector, dataset = {}) => {
@@ -181,7 +198,8 @@ globalThis.DOMParser = class { parseFromString() { return document; } };
 globalThis.HTMLElement = class {};
 globalThis.Element = class {};
 globalThis.Node = class {};
-globalThis.addEventListener = () => {};
+const windowListeners = {};  // popstate, pagehide…: history.back() runs popstate's
+globalThis.addEventListener = (type, fn) => { (windowListeners[type] ||= []).push(fn); };
 globalThis.removeEventListener = () => {};
 globalThis.open = () => null;
 globalThis.confirm = () => true;

@@ -245,9 +245,9 @@ function renderPlace(target = state.target) {
   const subId = place && (appliedGroups().find((g) => g.subscription_id.toLowerCase() === place.sub) || {}).subscription_id;
   const subHtml = subId ? `<button type="button" class="link" data-crumb-sub="${esc(subId)}"
       title="This subscription's page: its groups in scope, costs and your access">${sub}</button>` : `<span>${sub}</span>`;
-  $("crumbs").innerHTML = place ? `${subHtml} › <button type="button" class="link" data-crumb-group
-      title="This resource group's page, with its resources listed on the left">${esc(place.rg)}</button>${target.kind === "resource"
-      ? ` › <strong>${esc(target.name)}</strong>` : ""}${state.outside ? ' <span class="muted">(outside the current scope)</span>' : ""}` : "";
+  $("crumbs").innerHTML = place ? `<span id="nav-back">${backLinkHtml()}</span>${subHtml} › <button type="button" class="link" data-crumb-group
+      title="This resource group's page, with its resources listed on the left">${esc(place.rg)}</button>${
+      state.outside ? ' <span class="muted">(outside the current scope)</span>' : ""}` : "";
   const out = state.outside;
   $("browse-outside").classList.toggle("hidden", !out);
   $("browse-outside").innerHTML = out ? `ⓘ <strong>${esc(out.name)}</strong> is outside the current scope
@@ -431,7 +431,7 @@ function groupedHtml(key, rows, { groupOf, body, note = () => "", order = (a, b)
   const sorted = [...groups.values()].sort(order);
   if (sorted.length === 1) return body(sorted[0].rows);
   return pagedHtml(`${key}-groups`, sorted, (g, i) => `<details class="scope-group" ${filtering || i < SCOPE_GROUPS_OPEN ? "open" : ""}>
-    <summary><strong>${esc(g.label)}</strong> <span class="muted">${g.rows.length}</span>${note(g.rows)}</summary>${body(g.rows)}</details>`,
+    <summary><strong>${esc(g.label)}</strong> <span class="badge count">${fmt(g.rows.length)}</span>${note(g.rows)}</summary>${body(g.rows)}</details>`,
   -1, SCOPE_GROUPS_PAGE);
 }
 

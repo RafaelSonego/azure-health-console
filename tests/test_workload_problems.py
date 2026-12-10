@@ -164,3 +164,14 @@ def test_each_pool_says_its_vm_size_what_a_node_holds_and_its_autoscaler_range(m
     assert user["profile"] == profiles["user"] and user["max_nodes"] == 2 and user["can_grow"] is False
     system = next(r for r in rows if r["pool"] == "system")
     assert system["profile"] is None and system["can_grow"] is None  # the record didn't name it: not known
+
+
+def test_pending_pods_show_on_their_workloads_rows_not_again_on_a_cluster_row():
+    pods = [{"namespace": "shop", "pod": "web-1"}]
+    k = k8s(findings=[{"kind": "now", "severity": "HIGH", "problem": "1 pod(s) are Pending", "namespace": "", "workload": "", "pods": pods}],
+            not_running=[{"namespace": "shop", "pod": "web-1", "phase": "Pending", "reason": "Unschedulable", "owner": "Deployment/web",
+                          "since": NOW.isoformat()}])
+    result = wp.problems([], {"available": False, "reason": "off"}, k, now=NOW)
+    (row,) = result["groups"]
+    assert (row["namespace"], row["workload"], row["pods"]) == ("shop", "Deployment/web", ["web-1"])
+    assert result["verdict"]["workloads"] == 1 and result["verdict"]["cluster"] == []  # the headline and the rows agree

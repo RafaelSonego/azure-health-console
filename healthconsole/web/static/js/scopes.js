@@ -4,9 +4,9 @@
 // A named scope per tenant (subscriptions, resource groups, tag filters and the connection of each kind), saved in
 // config.yaml and applied in one pick. Anything changed afterwards marks it "(changed)" until saved again.
 
-function scopeSnapshot() {
+function scopeSnapshot(conns = state.connDraft || {}) {
   return JSON.stringify({ subs: [...state.scope.subs].sort(), groups: [...state.scope.groups].sort(),
-    tags: Object.entries(state.scope.tags).sort(), conns: Object.entries(state.connDraft || {}).sort() });
+    tags: Object.entries(state.scope.tags).sort(), conns: Object.entries(conns).sort() });
 }
 
 function renderSavedButton() {
@@ -70,7 +70,8 @@ async function applySavedScope(scope) {
     state.scope.groups = new Set(state.groups.filter((g) => globMatch(scope.resource_groups, g.name)).map(groupKey));
   }
   applyScope();  // a saved scope is an explicit choice: no separate Apply
-  state.activeScope = { name: scope.name, snapshot: scopeSnapshot() };
+  // The scope as saved: connections kept from before it was picked show it as changed, so Update can save them.
+  state.activeScope = { name: scope.name, snapshot: scopeSnapshot(scope.connections || {}) };
   renderSavedButton();
 }
 

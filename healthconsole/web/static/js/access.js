@@ -57,6 +57,7 @@ function showAccessSub(sub) {
   $("access-needs").classList.toggle("hidden", sub !== "needs");
   state.accessSub = sub;
   if (sub === "needs" && state.needsLoaded !== JSON.stringify(currentScope())) loadNeeds();
+  if (state.view === "access") navRecord(true);
 }
 
 // Access → What the console needs: requirements.REQUIREMENTS checked against your roles in the scope.
@@ -104,10 +105,12 @@ async function loadAccess(refresh = false) {
     state.access = data;
     renderAccessBadge();
     state.currentRows = data.current || [];
-    $("current-count").textContent = `${data.current_matched ?? 0} of ${data.current_total ?? 0}${(data.current_matched || 0) > state.currentRows.length ? `, first ${state.currentRows.length} shown` : ""}`;
+    $("current-n").textContent = fmt(data.current_matched ?? 0);
+    $("current-count").textContent = `of ${fmt(data.current_total ?? 0)}${(data.current_matched || 0) > state.currentRows.length ? `, first ${state.currentRows.length} shown` : ""}`;
     renderCurrentRoles();
-    if (data.error) { $("pim-count").textContent = ""; $("pim-body").innerHTML = `<p class="notice">PIM eligibility couldn't be read: ${esc(data.error)}</p>`; loadGroups_(refresh); return; }
-    $("pim-count").textContent = `${data.matched} of ${data.total} eligible role(s)${data.matched > data.rows.length ? `, first ${data.rows.length} shown` : ""}`
+    if (data.error) { $("pim-n").textContent = $("pim-count").textContent = ""; $("pim-body").innerHTML = `<p class="notice">PIM eligibility couldn't be read: ${esc(data.error)}</p>`; loadGroups_(refresh); return; }
+    $("pim-n").textContent = fmt(data.matched);
+    $("pim-count").textContent = `of ${fmt(data.total)} eligible${data.matched > data.rows.length ? `, first ${data.rows.length} shown` : ""}`
       + (data.held ? ` · ${data.held} you already hold (listed last)` : "")
       + (!scope.subscriptions.length && $("pim-scope-only").checked ? " · no scope applied, so all are shown" : "")
       + (data.standing_error ? ` · the roles you already hold couldn't be read (${data.standing_error}), so some may be yours already` : "");
@@ -205,11 +208,11 @@ async function loadGroups_(refresh = false) {
 }
 
 function renderGroupsList() {
-  if (state.groupsError) { $("groups-body").innerHTML = `<p class="notice">Your groups couldn't be read: ${esc(state.groupsError)}</p>`; return; }
+  if (state.groupsError) { $("groups-count").textContent = ""; $("groups-body").innerHTML = `<p class="notice">Your groups couldn't be read: ${esc(state.groupsError)}</p>`; return; }
   const groups = state.myGroups || [];
   const filter = $("groups-filter").value.trim().toLowerCase();
   const rows = groups.filter((g) => !filter || g.name.toLowerCase().includes(filter));
-  $("groups-count").textContent = `(${groups.length})`;
+  $("groups-count").textContent = fmt(groups.length);
   $("groups-body").innerHTML = starListHtml("my-groups", rows, (g) => `<div class="star-row"><span class="name">${esc(g.name)}</span></div>`,
     "No group matches.");
 }

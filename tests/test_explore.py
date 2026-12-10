@@ -620,7 +620,9 @@ def test_a_detector_answer_is_read_once_for_the_check_the_tab_and_its_count(monk
     fresh.is_fresh = True
     fail.append(True)
     assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 3  # Refresh asks again
-    assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 4  # and a failed read isn't kept
+    assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 4  # a Refresh always asks
+    kept = detectors.run_one(Arm(), "/r", "oomkilled")
+    assert kept["failed_at"] and len(calls) == 4  # a visit reuses the failure for a few minutes, no second 30 s wait
 
 
 def test_a_pod_pending_for_a_moment_is_not_a_pending_pod(monkeypatch):
@@ -643,3 +645,24 @@ def test_a_pod_pending_for_a_moment_is_not_a_pending_pod(monkeypatch):
     monkeypatch.setattr(aks, "failed_split", lambda *a: [])
     (signal,) = health._aks_signals(None, types.SimpleNamespace(id="/c"))
     assert signal.status == HEALTHY and signal.value == 12
+
+
+def test_a_detector_finding_has_a_time_only_when_azure_gave_it_one():
+    params = {"startTime": "2026-12-06T17:30:00Z", "endTime": "2026-12-07T17:31:00Z"}
+    insights = [{"status": CRITICAL, "text": "As of 2026-12-07 17:30:00, exceptions", "details": [
+                    {"name": "Sample", "value": "{ 12/07/2026 08:40:15 Unable to acquire Singleton lock }"}]},
+                {"status": HEALTHY, "text": "fine", "details": [{"name": "Window", "value": "ending 2026-12-07 17:30:00Z"}]}]
+
+    def table(rendering, columns, rows):
+        return {"renderingProperties": {"type": rendering}, "table": {
+            "columns": [{"columnName": n, "dataType": t} for n, t in columns], "rows": rows}}
+    events = table(2, [("Timestamp", "DateTime"), ("EventName", "String"), ("Count", "Int64")],
+                   [["2026-12-07T08:40:00Z", "AppCrashed", 1], ["2026-12-07T09:00:00Z", "AppCrashed", 0],
+                    ["2026-12-01T08:00:00Z", "AppCrashed", 3]])
+    series = table(8, [("PreciseTimeStamp", "DateTime"), ("Hits", "Int64")],
+                   [[f"2026-12-07T0{h % 10}:00:00Z", 5] for h in range(detectors.EVENT_TABLE_MAX_ROWS + 1)])
+    times = detectors._event_times([events, series], insights, params)
+    # the Message's "As of", a healthy finding, a zero count, outside the window and a metric series don't count
+    assert times == ["2026-12-07T08:40:00Z", "2026-12-07T08:40:15Z"]
+    assert detectors._event_times([], [{"status": WARNING, "text": "Health Check is off", "details": []}], params) == []
+

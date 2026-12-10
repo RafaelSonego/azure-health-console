@@ -30,6 +30,7 @@ function applyContext(context) {
   $("about-config").textContent = context.config_path || "";
   $("about-watchlist").textContent = context.watchlist_path || "";
   if (state.triageAutoOverride === undefined) state.triageAuto = context.triage_refresh_minutes || 0;
+  state.triagePodCheck = !!context.triage_aks_pod_check;
   state.summaryCfg = context.summary || {};
   $("identity").textContent = context.identity.name;
   $("account-who").textContent = context.identity.name;
@@ -67,6 +68,7 @@ function showView(view) {
   if ((isTool && !toolKinds().includes(view.slice(5))) || (!isTool && !$(`view-${view}`))) view = "triage";  // e.g. an old ?view=checks link
   state.view = view;
   $("audit-return").classList.add("hidden");  // only right after a jump into the audit; shown again by that jump
+  $("settings-back").innerHTML = "";  // only when a rule link opened Settings
   const section = view.startsWith("tool-") ? "monitors" : view;
   for (const name of ["triage", "investigate", "readiness", "browse", "secrets", "network", "servicenow", "monitors", "watchlist", "access", "settings", "security", "cost", "summary"]) {
     $(`view-${name}`).classList.toggle("hidden", name !== section);
@@ -100,41 +102,6 @@ function showView(view) {
   navRecord(true);
   updateUrl();
 }
-
-// Back and Forward move through what was opened in this session (views, checks, tabs). The address stays the same,
-// so a reload still opens Triage; going back to another resource checks it again.
-let navRestoring = false;
-
-function navEntry() {
-  const browse = state.view === "browse";
-  return { view: state.view, target: browse ? state.target || null : null,
-    node: browse ? state.detailNode || null : null, tab: browse && state.detailNode ? state.detailTab : null };
-}
-
-function navRecord(push) {
-  if (navRestoring) return;
-  const entry = navEntry(), current = history.state;
-  if (current && JSON.stringify(current) === JSON.stringify(entry)) return;
-  if (push && current && current.view) history.pushState(entry, "", location.href);
-  else history.replaceState(entry, "", location.href);
-}
-
-window.addEventListener("popstate", (event) => {
-  const entry = event.state;
-  if (!entry || !entry.view) return;
-  navRestoring = true;
-  try {
-    if (entry.view === "browse" && entry.target && JSON.stringify(entry.target) !== JSON.stringify(state.target)) {
-      state.pendingDetail = entry.node ? { node: entry.node, tab: entry.tab || "overview" } : null;
-      startSnapshot(entry.target);  // switches to Browse at once; the check carries on by itself
-    } else {
-      if (entry.view !== state.view) showView(entry.view);
-      if (entry.node && state.snapshot && state.snapshot.nodes.some((n) => n.id === entry.node)) showDetail(entry.node, entry.tab || "overview");
-    }
-  } finally {
-    navRestoring = false;
-  }
-});
 
 // The address bar keeps the tenant only when it was chosen (the Tenant picker or a link), so a reload opens Triage and
 // follows whatever `az login` is signed in to now; a link typed with ?id=, ?rg= or ?view= still opens that view.
@@ -200,8 +167,9 @@ function openSearchResult(index) {
   if (!r) return;
   $("search-results").classList.add("hidden");
   $("search").value = "";
-  if (r.kind === "resource group") startSnapshot({ kind: "group", group: `${r.subscription_id}/${r.name}`, name: r.name });
-  else startSnapshot({ kind: "resource", id: r.id, name: r.name });
+  spotInList(r.kind === "resource group" ? { key: `${r.subscription_id}/${r.name}` } : { id: r.id });
+  openResource(r.kind === "resource group" ? { kind: "group", group: `${r.subscription_id}/${r.name}`, name: r.name }
+    : { kind: "resource", id: r.id, name: r.name });
 }
 
 $("search").addEventListener("input", runSearch);
