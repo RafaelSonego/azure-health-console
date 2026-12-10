@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import access, alert_detail
 from .arm import AccessDenied, ArmError, kql_list
-from .model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, Signal, worst
+from .model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, Signal, amount, worst
 from .explore import detectors, keyvault, scaling
 from .profiles import MetricSpec
 
@@ -319,8 +319,10 @@ def _detector_signals(client, node):
             text = next((i["text"] for i in item["insights"] if i["status"] == item["status"]), item["title"])
             where = f"Azure 'Diagnose and solve problems' > {item['category'] or 'detectors'}, last 24 h"
             rated = " Azure rates it critical." if item["status"] == CRITICAL else ""
+            times = item.get("times") or []
             # Detectors look back 24 h and mix in best practices, so they never colour a resource red alone.
-            signals.append(Signal("detector", item["title"], WARNING, f"{text[:200]} ({where}).{rated}"))
+            signals.append(Signal("detector", item["title"], WARNING, f"{text[:200]} ({where}).{rated}",
+                                  at=times[-1] if times else ""))
     return signals
 
 
@@ -623,6 +625,13 @@ def _breached(value, operator, threshold):
 
 _OPERATOR_SYMBOLS = {"GreaterThan": ">", "GreaterThanOrEqual": "≥",
                      "LessThan": "<", "LessThanOrEqual": "≤"}
+_OPERATOR_WORDS = {"GreaterThan": "above", "GreaterThanOrEqual": "at or above", "LessThan": "below",
+                   "LessThanOrEqual": "at or below"}
+
+
+def _line(spec, limit, unit):
+    """"above 90%": a threshold in words, for a person who doesn't read operators."""
+    return f"{_OPERATOR_WORDS.get(spec.operator, spec.operator)} {amount(limit, unit)}"
 
 
 def _evaluate(check, value, baseline, unit, options):
@@ -647,13 +656,15 @@ def _evaluate(check, value, baseline, unit, options):
         return signal
 
     if check.source == "alert rule" and not check.dynamic and spec.crit is not None:
-        signal.status = (_severity_status(check.severity, options)
-                         if _breached(value, spec.operator, spec.crit) else HEALTHY)
+        breached = _breached(value, spec.operator, spec.crit)
+        signal.status = _severity_status(check.severity, options) if breached else HEALTHY
+        if breached:
+            signal.crossed = f"alert rule '{check.rule}': {_line(spec, spec.crit, unit)}"
     elif check.source == "profile" and (spec.warn is not None or spec.crit is not None):
         if _breached(value, spec.operator, spec.crit):
-            signal.status = CRITICAL
+            signal.status, signal.crossed = CRITICAL, f"red {_line(spec, spec.crit, unit)}"
         elif _breached(value, spec.operator, spec.warn):
-            signal.status = WARNING
+            signal.status, signal.crossed = WARNING, f"yellow {_line(spec, spec.warn, unit)}"
         else:
             signal.status = HEALTHY
 

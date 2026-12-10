@@ -1,9 +1,13 @@
 """The page's own functions, run in V8 with the real scripts: what they return and draw, not what their source says."""
 import json
+import re
+from pathlib import Path
 
 import pytest
 
 from tests.page import Page
+
+STATIC = Path(__file__).resolve().parents[1] / "healthconsole" / "web" / "static"
 
 KEY = "k" * 40
 
@@ -185,6 +189,17 @@ def test_secrets_ask_again_from_the_oldest_kept_vault(page):
     assert page.js("secretsDue()") is False  # never while a read is running
 
 
+def test_secrets_draw_the_kept_list_while_vaults_are_still_read(page):
+    page.at("2026-12-10T14:05:00Z")
+    page.run('''exportLabel = () => {}; filtersOn = () => []; state.view = "secrets"; state.secretsView = "vaults"; state.secretsFilter = "problems";
+        state.secrets = { scanning: "Reading vaults", result: { rows: [], errors: [], vaults: 2, critical_days: 7,
+          warn_days: 30, kept: { vaults: 2, oldest: "2026-12-10T10:00:00Z", refresh_hours: 3 } } };
+        renderSecrets();''')
+    assert page.element("secrets-meta")["textContent"].endswith("· reading now")  # no read time until it finishes
+    page.run('state.secrets = { ...state.secrets, scanning: null, at: new Date() }; renderSecrets();')
+    assert re.search(r"· read \d", page.element("secrets-meta")["textContent"])
+
+
 # ------------------------------------------------------------------ exports follow the filters
 
 def test_the_export_label_counts_what_the_file_will_hold(page):
@@ -292,6 +307,7 @@ SCALE_SET = "/subscriptions/s1/resourceGroups/MC_rg/providers/Microsoft.Compute/
 def scale_set_data(history=True):
     gone = {"instance": "3", "name": "aks-web-vmss000003", "events": 52, "azure": [{**HOST_EVENT, "deadline_passed": True}]}
     return {"days": 30, "partial": False, "errors": [], "gone": [gone] if history else [],
+            "now": {"state": "Unavailable", "summary": "1 out of 1 virtual machines are unavailable.", "since": "2026-12-04T11:50:00Z"},
             "instances": [{"instance": "0", "name": "aks-web-vmss000000", "power": "running", "health": "Available", "events": 6, "azure": []},
                           {"instance": "1", "name": "aks-web-vmss000001", "power": "deallocated", "health": "Unavailable", "events": 2, "azure": []}],
             "history": [{"day": "2026-11-30", "count": 60, "worst": "critical",
@@ -308,12 +324,17 @@ def scale_set_data(history=True):
 def test_a_scale_set_says_how_many_days_it_was_unwell_and_names_the_removed_instance(page):
     page.at("2026-12-04T12:00:00Z")
     html = page.call("scaleSetHealthHtml", scale_set_data(), SCALE_SET)
-    head = html.split("<h4>")[0]
-    assert '<span class="pill critical"' in head and "Its health changed on 1 of the last 30 days" in head and "60 health events" in head
+    head = html.split("<h4")[0]
+    assert '<span class="pill critical"' in head and "<strong>Unavailable now</strong>" in head and "10 min ago" in head  # what you came for
+    assert "1 out of 1 virtual machines are unavailable." in head and "Its health changed" not in head
     assert "<strong>aks-web-vmss000003</strong> (removed since)" in head  # Azure's events about an instance that is gone
-    assert html.index("<h4>Removed since</h4>") < html.index("<h4>Instances now</h4>") < html.index("<h4>Day by day</h4>")
-    assert "deallocated" in html.split("<h4>Instances now</h4>")[1].split("<h4>")[0]
-    day = html.split("<h4>Day by day</h4>")[1]
+    assert html.index("<h4>Instances now</h4>") < html.index("<h4 data-fold>Removed since") < html.index("<h4>Day by day")
+    assert "deallocated" in html.split("<h4>Instances now</h4>")[1].split("<h4")[0]
+    removed = html.split("<h4 data-fold>Removed since")[1].split("<h4")[0]
+    assert "(1 instance replaced in 30 days, 1 after Azure&#39;s own events)" in removed.replace("'", "&#39;")
+    assert removed.count("<strong>aks-web-vmss") == 1 and "None raised" not in removed  # one row each, not a block each
+    day = html.split("<h4>Day by day")[1]
+    assert "Its health changed on 1 of the last 30 days" in day and "60 health events" in day.split("</p>")[0]
     assert "60 health events, worst unhealthy" in day and "aks-web-vmss000003" in day.split("</summary>")[0]
     assert "The scale set as a whole" in day and "&lt;host&gt;" in day and "<host>" not in day  # Azure's words, escaped
     assert "Raised by" in day and ">Azure<" in day and "the scale set itself stayed the same; events about an instance" in day
@@ -385,11 +406,12 @@ def test_the_cluster_now_fills_the_node_vms_row_after_its_strip_and_raises_a_pen
     assert len(page.js("__attn")) == 1 and "Azure will move aks-web-vmss000003 off a failing server" in page.js("__attn[0]")
 
 
-def test_a_node_named_in_the_cluster_now_opens_nodes_on_that_node(page):
+def test_a_node_named_in_the_cluster_now_opens_that_node_s_page(page):
     page.run('state.exploreNode = { id: "/c/aks" }; globalThis.__shown = []; showDetail = (...a) => __shown.push(a);'
              '__fire(document, "[data-glance]", { glance: JSON.stringify({ tab: "nodes", node: "aks-web-vmss000003" }) });')
-    assert page.js("state.nodesPreset") == {"cluster": "/c/aks", "problems": False, "node": "aks-web-vmss000003", "back": "overview"}
-    assert page.js("__shown") == [["/c/aks", "nodes", {"push": True}]]
+    assert page.js("__shown") == [["/c/aks", "nodes", {"push": True, "sub": {"node": "aks-web-vmss000003"}}]]
+    page.run('__fire(document, "[data-glance]", { glance: JSON.stringify({ tab: "nodes", problems: true }) });')
+    assert page.js("__shown[1]") == ["/c/aks", "nodes", {"push": True, "sub": {}}]  # the tab: nodes to look at come first
 
 
 def test_the_cluster_now_keeps_a_place_for_azures_node_events_even_without_kubernetes(page):
@@ -468,8 +490,11 @@ def test_the_overview_card_fills_after_it_draws_and_problems_join_needs_attentio
 def test_a_resource_underneath_opens_in_its_own_check_on_the_right_tab(page):
     page.run('globalThis.__started = []; startSnapshot = (v) => __started.push(v);'
              f'__fire(document, "[data-open-under]", {{ openUnder: JSON.stringify({{ id: "{UNDER_SET}", tab: "instances" }}) }});')
-    assert page.js("state.pendingDetail") == {"node": UNDER_SET.lower(), "tab": "instances"}
+    assert page.js("state.pendingDetail") == {"node": UNDER_SET.lower(), "tab": "instances", "sub": {}}
     assert page.js("__started") == [{"kind": "resource", "id": UNDER_SET, "name": "pool-vmss"}]
+    page.run(f'showKeptCheck = (t) => t.id === "{UNDER_SET}"; __started.length = 0;'  # checked minutes ago: shown, not checked
+             f'__fire(document, "[data-open-under]", {{ openUnder: JSON.stringify({{ id: "{UNDER_SET}", tab: "instances" }}) }});')
+    assert page.js("__started") == []
 
 
 def test_nodes_that_couldnt_be_read_never_read_as_all_clear(page):
@@ -616,27 +641,777 @@ def test_clear_shown_unticks_only_what_the_search_shows():
 UNDER_AKS = "/subscriptions/s1/resourcegroups/rg/providers/microsoft.containerservice/managedclusters/shop-aks"
 
 
-def test_a_resource_opened_from_another_resource_has_a_way_back_to_the_tab_you_were_on(page):
-    page.run(f"""state.view = "browse"; state.target = {{ kind: "resource", id: "{UNDER_AKS}", name: "shop-aks" }};
-      state.snapshot = {{ tenant_id: "t", root_id: "{UNDER_AKS}", nodes: [{{ id: "{UNDER_AKS}", name: "shop-aks" }}] }};
-      state.detailNode = "{UNDER_AKS}"; state.detailTab = "nodes"; state.wayBack = [];
-      rememberWayBack({{ kind: "resource", id: "{UNDER_SET}" }}, false);
-      rememberWayBack({{ kind: "resource", id: "{UNDER_AKS.upper()}" }}, false);""")  # checking the same one again adds nothing
-    assert page.js("state.wayBack.length") == 1 and "← Back to shop-aks" in page.js("wayBackHtml()")
-    page.run(f"""globalThis.__started = []; startSnapshot = (v, o) => __started.push([v, o]);
-      __fire(document, "[data-way-back]");""")
-    assert page.js("state.pendingDetail") == {"node": UNDER_AKS, "tab": "nodes"}
-    assert page.js("__started") == [[{"kind": "resource", "id": UNDER_AKS, "name": "shop-aks"}, {"back": True}]]
-    page.run(f'rememberWayBack({{ kind: "resource", id: "{UNDER_AKS}" }}, true);')  # arriving back drops that step
-    assert page.js("state.wayBack") == [] and page.js("wayBackHtml()") == ""
-    page.run(f"""rememberWayBack({{ kind: "resource", id: "{UNDER_SET}" }}, false); state.view = "triage";
-      rememberWayBack({{ kind: "resource", id: "{UNDER_SET}" }}, false);""")
-    assert page.js("state.wayBack") == []  # opened from Triage: no way back to a resource page
+AKS_PAGE = (f'{{ id: "{UNDER_AKS}", name: "shop-aks", readable: true, status: "healthy", type: AKS_TYPE,'
+            ' display_type: "Kubernetes service", resource_group: "rg", location: "x" }')
 
 
-def test_the_way_back_is_in_the_resource_header(page):
-    page.run(f"""state.view = "browse"; state.wayBack = [{{ target: {{ kind: "resource", id: "{UNDER_AKS}" }}, node: "{UNDER_AKS}", tab: "overview", name: "shop-aks" }}];
-      state.snapshot = {{ tenant_id: "t", root_id: "{UNDER_SET}", nodes: [{{ id: "{UNDER_SET}", name: "pool-vmss", readable: true,
-        status: "healthy", type: SCALE_SET_TYPE, display_type: "VM Scale Set", resource_group: "mc", location: "x" }}] }};
-      try {{ showDetail("{UNDER_SET}", "overview"); }} catch (e) {{ /* the fake page has no header buttons to wire */ }}""")
-    assert "← Back to shop-aks" in page.js('$("detail").innerHTML')
+def resource_page(page, node=AKS_PAGE, root=UNDER_AKS):
+    """A resource's page drawn without its tabs' reads (their own tests cover those), opened from Triage."""
+    page.run(f"""renderTab = () => {{}}; checkDiagnostics = () => {{}}; $("detail").querySelector = () => ({{ addEventListener() {{}} }});
+      state.target = {{ kind: "resource", id: "{root}", name: "shop-aks", depth: 0 }};
+      state.snapshot = {{ tenant_id: "t", root_id: "{root}", nodes: [{node}] }};
+      showView("triage"); showView("browse"); showDetail("{root}", "overview");""")
+
+
+def test_every_page_has_an_address_that_opens_it_again(page):
+    route = {"view": "browse", "id": UNDER_AKS, "tab": "nodes", "sub": {"pool": "web"}}
+    address = page.call("routeHash", route)
+    assert address == f"#/resource?id={UNDER_AKS}&tab=nodes&pool=web"  # the ID reads as it is
+    assert page.call("parseRoute", address) == route
+    group = {"view": "browse", "rg": "s1/shop-rg", "open": UNDER_AKS, "tab": "overview", "sub": {}}
+    assert page.call("parseRoute", page.call("routeHash", group)) == group
+    assert page.call("parseRoute", "#/cost") == {"view": "cost"}
+    assert "depth" not in page.call("parseRoute", f"#/resource?id={UNDER_AKS}&depth=9&evil=1")  # out of range: dropped
+    for wrong in ["#/resource?id=javascript:alert(1)", "#/group?rg=no-subscription", "#key=" + "k" * 40, "", "#/../x",
+                  "#/resource-group?rg=x", "#/subscription?id=<b>"]:
+        assert page.call("parseRoute", wrong) is None
+
+
+def test_a_view_s_sub_tab_is_in_its_address_and_back_goes_tab_by_tab(page):
+    assert page.call("parseRoute", "#/security?part=audit") == {"view": "security", "part": "audit"}
+    assert page.call("parseRoute", "#/security?part=nope") == {"view": "security"}  # not one of its sub-tabs: the view
+    page.run('showView("cost"); showCostSub("waste");')
+    assert page.js("location.hash") == "#/cost?part=waste"
+    page.run('showCostSub("spend"); history.back();')
+    assert page.js("state.costSub") == "waste" and page.js("location.hash") == "#/cost?part=waste"
+
+
+def test_a_group_s_and_a_subscription_s_page_have_their_own_address(page):
+    sub = "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+    group = {"view": "browse", "page": "group", "rg": f"{sub}/shop-rg"}
+    assert page.call("routeHash", group) == f"#/resource-group?rg={sub}/shop-rg"
+    assert page.call("parseRoute", page.call("routeHash", group)) == group
+    subscription = {"view": "browse", "page": "subscription", "subscription": sub}
+    assert page.call("parseRoute", page.call("routeHash", subscription)) == subscription
+    page.run(f'state.view = "browse"; state.groupSummary = "{sub}/shop-rg";')
+    assert page.js("currentRoute()") == group and page.js("pageTitle().resource") == "shop-rg"
+    page.run(f'state.groupSummary = null; state.subSummary = "{sub}";')
+    assert page.js("currentRoute()") == subscription
+
+
+def test_app_registrations_list_one_row_per_app_and_key_vaults_one_per_item(page):
+    item = {"app_id": "a1", "vault": "shop-app", "kind": "secret", "subscription_id": "s1", "note": "", "expires": "2026-12-12"}
+    rows = [{**item, "name": "one", "status": "critical", "days_left": 3}, {**item, "name": "two", "status": "warning", "days_left": 20}]
+    page.run(f"""exportLabel = () => {{}}; filtersOn = () => []; state.secretsFilter = "problems"; state.secretsView = "apps";
+      renderSecretsList({{ rows: [], errors: [] }}, {json.dumps(rows)}, "Needs action", {{ text: "", hidden: 0 }});""")
+    apps = page.js('$("secrets-body").innerHTML')
+    assert apps.count("data-secrets-app=") == 1 and "2 secret(s) and certificate(s)" in apps  # both under the one app
+    page.run(f"""state.secretsView = "vaults";
+      renderSecretsList({{ rows: [], errors: [] }}, {json.dumps(rows)}, "Needs action", {{ text: "", hidden: 4 }});""")
+    vaults = page.js('$("secrets-body").innerHTML')
+    assert "data-secrets-app=" not in vaults and vaults.count("<tr") == 3  # header and one row per item
+    page.run('renderSecretsList({ rows: [], errors: [] }, [], "Needs action", { text: "", hidden: 4 });')
+    assert "4 expired more than 90 days ago and are hidden" in page.js('$("secrets-body").innerHTML')
+
+
+def test_the_checked_resource_s_name_and_actions_are_the_page_s_header_once(page):
+    resource_page(page)
+    assert "shop-aks" in page.js('$("res-title").innerHTML') and "Kubernetes service · x" in page.js('$("res-title").innerHTML')
+    assert not any(page.js(f'$("{i}").classList.contains("hidden")') for i in ("res-title", "res-refresh", "res-portal"))
+    assert page.js('$("res-portal").href') == f"https://portal.azure.com/#@t/resource{UNDER_AKS}"  # in its own directory
+    detail = page.js('$("detail").innerHTML')
+    assert "explore-head" not in detail and "data-watch" not in detail  # Watch only in the action row
+    page.run('renderPlace(state.target);')
+    assert "← Back to triage" in page.js('$("crumbs").innerHTML')  # Back leads the breadcrumb
+
+
+def test_a_resource_opened_in_a_group_s_check_keeps_its_own_header(page):
+    resource_page(page)
+    page.run('state.target = { kind: "group", group: "s1/rg", name: "rg" }; showDetail(state.snapshot.root_id, "overview");')
+    assert page.js('$("res-title").classList.contains("hidden")') and page.js('$("res-portal").classList.contains("hidden")')
+    detail = page.js('$("detail").innerHTML')
+    assert "explore-head" in detail and "data-watch" in detail and "Check from here" in detail
+
+
+def test_refresh_this_tab_reads_only_the_open_resource_again(page):
+    resource_page(page)
+    page.run(f"""exploreCache.set("{UNDER_AKS}|details|{{}}", 1); exploreCache.set("/other|details|{{}}", 2);
+      globalThis.__drawn = []; renderTab = (n, tab) => __drawn.push([n.name, tab, state.fresh]);""")
+    page.run('__fire(document, "[data-tab-refresh]");')
+    assert page.js("__drawn") == [["shop-aks", "overview", 1]]  # asked of Azure, not the server's cache
+    assert page.js("[...exploreCache.keys()]") == ["/other|details|{}"]
+
+
+def test_back_leaves_the_resource_for_the_page_you_came_from_never_another_tab(page):
+    resource_page(page)
+    assert "← Back to triage" in page.js("backLinkHtml()")  # opened from Triage
+    page.run('showDetail(state.snapshot.root_id, "timeline", { push: true });')
+    page.run('openSub("nodes", { pool: "web" }); setSubTitle("Pool - web"); openSub("nodes", { node: "n1" }); setSubTitle("n1");')
+    assert page.js("location.hash").endswith("&tab=nodes&node=n1")
+    assert "← Back to triage" in page.js("backLinkHtml()")  # tabs and pages inside the resource are skipped
+    page.run('__fire(document, "[data-nav-back]");')
+    assert page.js("location.hash") == "#/triage"  # one click, past every tab visited
+    page.run("history.forward();")  # the browser's own Back and Forward still step through them
+    assert page.js("location.hash").endswith("/shop-aks")
+    page.run("history.forward();")
+    assert page.js("location.hash").endswith("&tab=timeline")
+    assert "← Back to triage" in page.js("backLinkHtml()")
+
+
+def test_a_resource_checked_minutes_ago_opens_from_that_check_and_an_older_one_is_checked_again(page):
+    resource_page(page)
+    page.run(f"""keepCheck(state.target, state.snapshot); globalThis.__started = []; startSnapshot = (t, o) => __started.push([t.id, o]);
+      renderSnapshot = () => {{ const p = state.pendingDetail, n = state.snapshot.nodes.find((x) => sameId(x.id, p.node)); showDetail(n.id, p.tab, {{ sub: p.sub }}); }};
+      renderPlace = () => {{}}; renderResources = () => {{}}; refreshWatchButtons = () => {{}}; state.target = {{ kind: "resource", id: "{UNDER_SET}" }};""")
+    route = {"view": "browse", "id": UNDER_AKS.upper(), "tab": "nodes", "sub": {"pool": "web"}}
+    page.call("openRoute", route)
+    assert page.js("__started") == []  # no new check
+    assert page.js("[state.target.id, state.detailTab, state.subPage]") == [UNDER_AKS, "nodes", {"pool": "web"}]
+    page.run(f'state.keptChecks.get(checkKey({{ kind: "resource", id: "{UNDER_AKS}" }})).at -= (KEPT_CHECK_MINUTES + 1) * 60000;'
+             f'state.target = {{ kind: "resource", id: "{UNDER_SET}" }};')
+    page.call("openRoute", route)
+    assert page.js("__started") == [[UNDER_AKS.upper(), {"depth": 0}]]
+    assert page.js("state.pendingDetail") == {"node": UNDER_AKS.upper(), "tab": "nodes", "sub": {"pool": "web"}}
+
+
+NODES = {"available": True, "pool_requests_warn": 0.8, "pools": [{"pool": "web", "nodes": 2, "mode": "User"}],
+         "nodes": [{"name": f"web-{i}", "pool": "web", "status": "healthy", "ready": True, "problems": [], "events": [],
+                    "pods": {"placed": 5, "not_ready": 2 if i == 1 else 0}} for i in (0, 1)]}
+
+
+@pytest.mark.parametrize("sub, has, lacks", [
+    ({}, ["Nodes to look at (1)", "web-1", "All 2 nodes ›", "2 pods on it not ready"], ["web-0", "Where you are in Nodes"]),
+    ({"list": "all"}, ["All 2 nodes", "web-0", "web-1", "nodes-filter"], ["Nodes to look at"]),
+    ({"pool": "web"}, ["Pool - web", "Its nodes", "web-0"], ["Nodes to look at"]),
+    ({"node": "web-1"}, ["Pool - web", "web-1", "detail of web-1"], ["web-0"]),
+    ({"node": "gone-7"}, ["isn't in this cluster now"], ["web-0", "web-1"]),
+])
+def test_nodes_opens_on_the_nodes_to_look_at_and_drills_into_pools_and_nodes(page, sub, has, lacks):
+    page.run(f"""exploreGet = (view) => Promise.resolve(view === "nodes" ? {json.dumps(NODES)} : {{ available: true, nodes: {{}} }});
+      nodeDetailHtml = (r) => "detail of " + r.name; state.subPage = {json.dumps(sub)}; state.exploreNode = {{ id: "/c/aks" }};
+      globalThis.__body = {{ innerHTML: "", querySelector: () => ({{}}), querySelectorAll: () => [] }};
+      setSubTitle = (t) => {{ state.subTitle = t; }};
+      globalThis.__done = tabNodes({{ id: "/c/aks" }}, __body);""")
+    page.wait("__done")
+    shown = page.js('__body.innerHTML + $("nodes-table").innerHTML + $("node-page").innerHTML')
+    if "node" in sub and sub["node"].startswith("web"):  # back on a list, the node opened is marked
+        page.run('state.subPage = { list: "all" }; globalThis.__done = tabNodes({ id: "/c/aks" }, __body);')
+        page.wait("__done")
+        assert page.js('$("nodes-table").innerHTML').count("✓ followed") == 1
+    for text in has:
+        assert text in shown
+    for text in lacks:
+        assert text not in shown
+
+
+def test_a_workload_page_has_an_address_and_its_back_link_is_the_browser_s_back_when_the_list_came_before(page):
+    assert page.call("parseWorkloadKey", "shop|Deployment|web") == {"namespace": "shop", "kind": "Deployment", "workload": "web"}
+    assert page.call("parseWorkloadKey", "shop|web") is None and page.call("parseWorkloadKey", None) is None
+    page.run("""closeWorkloadPage = () => { globalThis.__closed = (globalThis.__closed || 0) + 1; }; globalThis.__backs = 0;
+      history.back = () => __backs++;
+      const here = { view: "browse", id: "/subscriptions/s/x", tab: "workloads", sub: { wl: "shop|Deployment|web" } };
+      currentRoute = () => state.subPage.wl ? here : { ...here, sub: {} }; state.subPage = here.sub;
+      history.replaceState({ hash: routeHash(here), back: { hash: routeHash({ ...here, sub: {} }), title: { tab: "Workloads" } } }, "");
+      leaveWorkloadPage({});""")
+    assert page.js("[__backs, globalThis.__closed || 0]") == [1, 0]  # the list was the page before: Back
+    page.run("""history.replaceState({ hash: routeHash({ view: "browse", id: "/subscriptions/s/x", tab: "workloads", sub: { wl: "shop|Deployment|web" } }),
+      back: { hash: "#/triage", title: { view: "Triage" } } }, ""); leaveWorkloadPage({});""")
+    assert page.js("[__backs, __closed, state.subPage]") == [1, 1, {}]  # opened from Triage: back to its lists, a new page
+    assert page.js("location.hash") == "#/resource?id=/subscriptions/s/x&tab=workloads"
+
+
+def test_oom_kills_on_workloads_are_one_line_per_workload_with_its_kills_under_it(page):
+    kill = lambda pod, at, node: {"namespace": "shop", "owner": "ReplicaSet image-resizer-5d9f8c7b6", "workload": "Deployment/image-resizer",
+                                  "pod": pod, "container": "c", "node": node, "killed_at": at}
+    rows = [kill("a", "2026-12-06T12:00:00Z", "n1"), {**kill("x", "2026-12-06T11:00:00Z", "n1"), "workload": "Job/nightly"},
+            kill("b", "2026-12-06T10:00:00Z", "n2")]
+    html = page.call("oomByWorkloadHtml", rows)
+    assert html.count('<details class="oom-group">') == 2
+    first, second = html.split('<details class="oom-group">')[1:]
+    assert "2 OOM kills" in first and "on 2 nodes" in first and ">image-resizer<" in first and '&quot;kind&quot;:&quot;Deployment&quot;' in first
+    assert "1 OOM kill<" in second and "nightly" in second
+
+
+def test_spotlight_outlines_what_a_click_led_to_for_a_moment_and_again_on_a_second_click(page):
+    page.run("""globalThis.__el = { classList: { set: new Set(), add(c) { this.set.add(c); }, remove(c) { this.set.delete(c); },
+      contains(c) { return this.set.has(c); } }, offsetWidth: 0 }; __timers = []; spotlight(__el); spotlight(__el); spotlight(null);""")
+    assert page.js('[__el.classList.contains("spotlight"), __timers.length]') == [True, 1]  # a second click: one outline
+    page.run("__runTimers()")
+    assert page.js('__el.classList.contains("spotlight")') is False
+
+
+def test_a_tab_s_page_opened_from_a_link_lands_on_its_trail_with_its_first_card_outlined(page):
+    page.run("""globalThis.__did = []; scrollUnderPinned = (el) => __did.push(["scroll", el.id]); spotlight = (el) => __did.push(["spot", el.id]);
+      globalThis.__body = { querySelector: (s) => s === ".trail" ? { id: "trail" } : s === ".section" ? { id: "card" } : null };
+      state.subLanding = true; __timers = []; landOnSub(__body); landOnSub(__body); __runTimers();""")
+    assert page.js("__did") == [["scroll", "trail"], ["spot", "card"]]  # once: a redraw after it stays put
+    page.run("__did = []; state.subLanding = false; landOnSub(__body); __runTimers();")
+    assert page.js("__did") == []  # Back or a redraw: no jump
+
+
+def test_back_to_a_resource_finds_the_link_it_was_left_by_exactly_not_a_resource_under_it(page):
+    page.run("""const el = (dataset, tag = "BUTTON") => ({ tagName: tag, dataset });
+      globalThis.__root = { querySelectorAll: () => [el({ openUnder: JSON.stringify({ id: "/S/x/vmss/a/virtualMachines/0" }) }),
+        el({ openUnder: JSON.stringify({ id: "/S/x/vmss/a", tab: "instances" }) }), el({ id: "/s/x/vmss/b" })] };""")
+    assert page.js('JSON.parse(linkTo(__root, "/s/x/vmss/a").dataset.openUnder).tab') == "instances"  # JSON field, any case
+    assert page.js('linkTo(__root, "/s/x/vmss/b").dataset.id') == "/s/x/vmss/b"
+    assert page.js('linkTo(__root, "/s/x/vmss/c")') is None
+
+
+def test_every_view_opens_resources_and_groups_the_same_way_and_back_outlines_the_row(page):
+    page.run("""globalThis.__started = []; startSnapshot = (t) => __started.push(t); showKeptCheck = () => false;
+      history.replaceState({ hash: "#/cost", route: { view: "cost" } }, "");
+      openResource({ kind: "group", group: "s1/shop-rg", name: "shop-rg" });""")
+    assert page.js("history.state.leftTo") == "s1/shop-rg" and page.js("__started[0].group") == "s1/shop-rg"
+    assert page.js("state.pendingDetail") is None  # a group opens on its own page, not a tab of one of its resources
+    page.run("""openResource({ kind: "resource", id: "/s/x/vault", name: "vault" }, { tab: "timeline" });""")
+    assert page.js("state.pendingDetail") == {"node": "/s/x/vault", "tab": "timeline", "sub": {}}
+    page.run("""globalThis.__did = []; markCameFrom = (t, row) => __did.push(["row", row.name]); spotlight = (el) => __did.push(["spot", el.name]);
+      const row = { name: "vault-row", offsetParent: {}, matches: (s) => s === "tr", closest: (s) => (s === "table" ? {} : row), scrollIntoView() {} };
+      const link = { dataset: { open: JSON.stringify({ kind: "resource", id: "/S/x/vault" }) }, closest: () => row };
+      $("view-cost").querySelectorAll = () => [link]; __timers = [];
+      landInView("cost", "/s/x/vault"); landInView("cost", "/s/x/gone", 0, 2); __runTimers();""")
+    assert page.js("__did") == [["row", "vault-row"]]  # the row it was opened from, once; a gone row is let go
+
+
+def test_back_outlines_the_row_that_was_clicked_when_several_open_the_same_resource(page):
+    """Readiness lists one cluster on several rows: Back went to the first of them, off screen from the one clicked."""
+    page.run("""globalThis.__started = []; startSnapshot = (t) => __started.push(t); showKeptCheck = () => false;
+      history.replaceState({ hash: "#/readiness", route: { view: "readiness" } }, "");
+      const view = { querySelectorAll: () => __rows };
+      const mk = (name) => { const r = { name, isConnected: true, offsetParent: {}, dataset: { open: JSON.stringify({ kind: "resource", id: "/s/x/aks" }) },
+        matches: (s) => s === "tr", scrollIntoView() {}, contains: (el) => el === r }; r.closest = (s) => (s === "table" ? {} : s === "#tab-body, section.view" ? view : r); return r; };
+      globalThis.__rows = [mk("first"), mk("second")];
+      lastControl = __rows[1];
+      openResource({ kind: "resource", id: "/s/x/aks", name: "aks" });""")
+    assert page.js("history.state.leftAt") == 1
+    page.run("""globalThis.__did = []; markCameFrom = (t, row) => __did.push(row.name);
+      $("view-readiness").querySelectorAll = () => __rows; __timers = [];
+      landInView("readiness", "/s/x/aks", history.state.leftAt); __runTimers();""")
+    assert page.js("__did") == ["second"]
+
+def test_investigate_s_pod_step_links_to_its_workload_and_node_pages(page):
+    found = {"cluster_id": "/s/x/aks", "cluster_name": "aks", "namespace": "shop", "controller_kind": "ReplicaSet",
+             "controller": "web-7d4b9c8f6", "node": "aks-web-0"}
+    html = page.call("invPodPagesHtml", found)
+    assert "Its workload, Deployment/web ›" in html and "Its node, aks-web-0 ›" in html
+    page.run(f"""globalThis.__opened = []; openResource = (t, d) => __opened.push([t.id, d]);
+      const b = {{ dataset: {{ invPage: {json.dumps(json.dumps({"cluster": {"kind": "resource", "id": "/s/x/aks"}, "tab": "workloads", "sub": {"wl": "shop|Deployment|web"}}))} }} }};
+      __fire($("view-investigate"), "[data-inv-page]", b.dataset);""")
+    assert page.js("__opened") == [["/s/x/aks", {"tab": "workloads", "sub": {"wl": "shop|Deployment|web"}}]]
+    assert page.call("invPodPagesHtml", {**found, "controller_kind": "", "node": ""}) == ""  # nothing known: no links
+
+
+def test_the_overview_counts_pending_pods_no_node_holds_yet(page):
+    pod = lambda name, phase, ready=1: {"pod": name, "phase": phase, "ready": ready, "containers": 1, "leftover": False}
+    data = {"available": True, "source": "kubernetes", "nodes": [{"name": "a", "ready": True, "pods": {"not_ready": 1},
+            "pod_list": [pod("ok", "Running"), pod("bad", "Running", 0)]}], "unplaced": [pod("waiting", "Pending", 0)]}
+    texts = [r[0] for r in page.call("aksCriticalRows", data)]
+    assert "2 of 3 pods not ready" in texts and "1 pod Pending (not placed or not started)" in texts
+
+
+def test_investigate_s_steps_have_an_address_and_back_closes_the_deeper_one_without_reading_again(page):
+    app = "/subscriptions/s1/resourceGroups/rg/providers/microsoft.insights/components/shop"
+    route = {"view": "investigate", "inv": {"app": app, "op": {"operation": "GET /cart", "role": "web"},
+                                            "req": {"trace": "abc", "at": "2026-12-06T10:00:00Z", "instance": "web-1"}}}
+    address = page.call("routeHash", route)
+    assert address.startswith(f"#/investigate?app={app}&op=") and page.call("parseRoute", address) == route
+    assert page.call("parseRoute", "#/investigate?app=javascript:x") is None
+    assert page.call("parseRoute", f"#/investigate?app={app}&op=[1]&req=nope") == {"view": "investigate", "inv": {"app": app}}
+    page.run(f"""globalThis.__read = []; loadInvestigate = async () => __read.push("apps"); loadInvOperations = async () => __read.push("ops");
+      loadInvSamples = async () => __read.push("samples"); loadInvRequest = async () => __read.push("request");
+      loadInvPod = async () => __read.push("pod"); showInvSub = () => {{}};
+      inv.component = "{app}"; inv.op = {json.dumps(route["inv"]["op"])}; inv.request = {json.dumps(route["inv"]["req"])}; inv.pod = {{ instance: "web-1" }};
+      for (const id of ["inv-ops", "inv-samples", "inv-request", "inv-pod"]) $(id).classList.remove("hidden");""")
+    page.wait(f"restoreInvestigate({json.dumps(route['inv'])})")  # Back from the pod to the request
+    assert page.js("__read") == [] and page.js('$("inv-pod").classList.contains("hidden")')
+    assert not page.js('$("inv-request").classList.contains("hidden")')
+    page.wait(f"restoreInvestigate({json.dumps({**route['inv'], 'pod': {'instance': 'web-1'}})})")  # Forward: the pod read again
+    assert page.js("__read") == ["pod"]
+
+
+def test_settings_opened_from_a_rule_link_says_where_back_goes(page):
+    page.run("""history.replaceState({ hash: "#/cost", route: { view: "cost" } }, "");
+      openSetting("summary.budget_warn_percent");""")
+    assert page.js("history.state.back") is not None and "← Back to" in page.js('$("settings-back").innerHTML')
+    page.run('showView("triage");')
+    assert page.js('$("settings-back").innerHTML') == ""  # only on the visit a rule link opened
+
+
+
+
+def test_a_landed_card_stays_under_the_header_while_cards_above_it_fill_until_the_person_scrolls(page):
+    page.run("""globalThis.__aims = []; scrollUnderPinned = (el, gap, how) => __aims.push(how || "smooth");
+      globalThis.__ro = null; globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; }
+        observe() { __ro = this.cb; } disconnect() { __ro = null; } };
+      globalThis.__on = {}; addEventListener = (e, f) => { __on[e] = f; }; removeEventListener = (e) => { delete __on[e]; };
+      const el = { isConnected: true }; __timers = [];
+      holdUnderPinned(el, { isConnected: true }); __timers = __timers.filter((t) => t.ms < 8000); __runTimers();
+      __ro(); __ro();""")  # the glance card grows twice
+    assert page.js("__aims") == ["auto", "auto"]
+    page.run('__on.wheel(); if (__ro) __ro();')
+    assert page.js("__aims") == ["auto", "auto"] and page.js("__ro") is None  # the person scrolled: left where they are
+
+
+def test_a_click_inside_a_workloads_panel_is_not_taken_for_a_page_link(page):
+    page.run("""globalThis.__opened = []; openSub = (...a) => __opened.push(a); globalThis.__errs = [];
+      const panel = { dataset: { sub: "problems" } }, link = { dataset: { sub: JSON.stringify({ tab: "nodes", sub: { pool: "web" } }) } };
+      const click = (hit) => { const event = new Event("click", { target: { closest: (s) => hit(s), matches: () => false, dataset: {} } });
+        for (const fn of document.listeners.click || []) { try { fn(event); } catch (e) { if (/JSON/.test(e.message)) __errs.push(e.message); } }
+        return event.defaultPrevented; };
+      globalThis.__panel = click((s) => (s.includes("[data-sub]") && !s.startsWith("button") ? panel : null));
+      globalThis.__link = click((s) => (s.includes("data-sub") ? link : null));""")
+    assert page.js("__errs") == [] and page.js("__panel") is False  # a filter inside the panel still works
+    assert page.js("__opened") == [["nodes", {"pool": "web"}]]
+
+
+def test_back_from_a_tab_s_own_page_lands_on_the_link_it_was_opened_by(page):
+    page.run("""history.replaceState({ hash: "#/resource?id=/s/aks&tab=nodes", route: { view: "browse", id: "/s/aks", tab: "nodes" } }, "");
+      state.exploreNode = { id: "/s/aks" }; showDetail = () => {};
+      const pool = JSON.stringify({ tab: "nodes", sub: { pool: "catalog" } });
+      lastControl = { isConnected: true, dataset: { sub: pool }, closest: (s) => (s === "#tab-body" ? {} : null) };
+      openSub("nodes", { pool: "catalog" }); globalThis.__pool = pool;""")
+    assert page.js("history.state.leftTo") == page.js("__pool")  # Back to Nodes outlines that link, in view
+    page.run("""lastControl = { isConnected: true, dataset: { x: "1" }, closest: () => null };
+      history.replaceState({ hash: "#/x", route: { view: "browse" } }, ""); openSub("nodes", {});""")
+    assert page.js("history.state.leftTo") is None  # a control outside the tab isn't a link to land on
+
+
+
+def test_on_a_pool_s_page_its_nodes_link_shows_its_list_instead_of_opening_the_same_page(page):
+    page.run(f"""exploreGet = (view) => Promise.resolve(view === "nodes" ? {json.dumps(NODES)} : {{ available: true, nodes: {{}} }});
+      state.subPage = {{ pool: "web" }}; state.exploreNode = {{ id: "/c/aks" }}; setSubTitle = () => {{}};
+      globalThis.__page = {{}}; globalThis.__opened = []; openSub = (...a) => __opened.push(a);
+      globalThis.__body = {{ innerHTML: "", querySelector: () => __page, querySelectorAll: () => [] }};
+      globalThis.__done = tabNodes({{ id: "/c/aks" }}, __body);""")
+    page.wait("__done")
+    link = lambda pick: ('__page.onclick({ target: { closest: (s) => s === "[data-goto-nodes]" ? { dataset: { gotoNodes: '
+                         f'{json.dumps(json.dumps(pick))} }} }} : null }} }});')
+    page.run(link({"pool": "web", "problems": True}))
+    assert page.js("__opened") == [] and page.js('$("nodes-problems").checked') is True  # its own list, problems only
+    assert page.js('$("nodes-table").innerHTML').count("data-node-name") == 1
+    assert page.js('(() => { const h = $("pool-nodes"); return (h.closest("section, .card") || h).classList.contains("spotlight"); })()')
+    page.run(link({"pool": "api"}))
+    assert page.js("__opened") == [["nodes", {"pool": "api"}]]  # another pool: its page
+
+
+def test_a_duration_past_two_days_reads_in_days_not_hours(page):
+    assert page.call("duration", 25 * 60) == "25 min"
+    assert page.call("duration", 5 * 3600 + 20 * 60) == "5 h 20 min"
+    assert page.call("duration", 239 * 3600 + 53 * 60) == "about 10 days"
+    assert page.call("duration", 50 * 3600) == "about 2 days"
+
+
+def test_triage_s_line_says_pods_were_not_checked_until_the_pod_check_ran(page):
+    page.run("""state.triageData = { subscriptions: 1, cards: [{ key: "aks", items: [], status: null, clusters: 2 }, { key: "alerts", items: [] }] };
+      state.aksSweep = null; renderTriageSummary();""")
+    line = page.js('$("triage-summary").textContent')
+    assert "No problems in 1 subscription(s) across 2 areas that were read" in line
+    assert "Pods in 2 AKS cluster(s) aren't checked yet" in line
+    page.run("""state.aksSweep = { result: { rows: [{ status: "critical" }, { status: "healthy" }] } }; renderTriageSummary();""")
+    line = page.js('$("triage-summary").textContent')
+    assert "that were read" not in line and "The pod check found problems in 1 of 2 cluster(s)" in line
+    page.run("""state.triageData.cards[0].clusters = 0; state.aksSweep = null; renderTriageSummary();""")
+    assert "Pods" not in page.js('$("triage-summary").textContent')  # no cluster in scope: nothing to say
+
+
+def test_triage_s_aks_card_is_grey_until_the_pod_check_runs_then_takes_its_colour(page):
+    aks = {"key": "aks", "title": "AKS clusters", "description": "", "items": [], "status": None, "clusters": 2}
+    page.run(f"""state.triageData = {{ subscriptions: 1, cards: [{json.dumps(aks)}] }}; state.aksSweep = null;
+      const classes = new Set(["card", "unknown"]), line = {{ innerHTML: "" }};
+      globalThis.__card = {{ classList: {{ add: (c) => classes.add(c), remove: (...cs) => cs.forEach((c) => classes.delete(c)) }},
+        querySelector: (s) => (s === ".aks-state" ? line : null), classes, line }};
+      document.querySelector = (s) => (s === '[data-card="aks"]' ? __card : null);""")
+    html = page.call("renderCard", aks)
+    assert html.startswith('<div class="card unknown ') and "aren't checked yet" in html and "Nothing found" not in html
+    assert 'id="aks-sweep-run" class="primary"' in html  # the next step stands out
+    assert page.call("triageRank", aks) < page.call("triageRank", {"key": "alerts", "items": []})
+    page.run("""state.aksSweep = { result: { clusters: 2, counts: {}, rows: [{ status: "warning", problems: ["x"] }, { status: "healthy" }] } }; renderAksSweep();""")
+    assert page.js("[...__card.classes].sort()") == ["card", "warning"] and "checked yet" not in page.js("__card.line.innerHTML")
+    page.run("""state.aksSweep = { result: { clusters: 2, counts: {}, rows: [{ status: "healthy" }] } }; renderAksSweep();""")
+    assert page.js("[...__card.classes].sort()") == ["card", "clear"] and "No problem in the clusters" in page.js("__card.line.innerHTML")
+    assert "Nothing found" in page.call("renderCard", {**aks, "clusters": 0})  # no cluster in scope: a plain card
+
+
+def _triage_with_aks(page, pod_check):
+    page.run(f"""state.triagePodCheck = {json.dumps(pod_check)}; globalThis.__sweeps = 0;
+      currentScope = () => ({{ subscriptions: ["s1"], label: "one" }}); scopeNotices = () => "";
+      loadServiceNowCards = loadMonitorCards = loadAppInsightsCard = () => {{}};
+      runAksSweep = () => {{ __sweeps++; }};
+      api = async () => ({{ subscriptions: 1, cards: [{{ key: "aks", title: "AKS clusters", description: "", items: [], status: null, clusters: 2 }}] }});""")
+
+
+def test_the_pod_check_setting_runs_it_each_time_triage_reads_its_cards(page):
+    _triage_with_aks(page, True)
+    page.wait("loadTriage()")
+    assert page.js("__sweeps") == 1
+    page.wait("loadTriage({ inPlace: true })")  # Refresh and auto-refresh check pods again: a new problem shows up
+    assert page.js("__sweeps") == 2
+    page.run('state.aksSweep = { running: "Reading pods" };')
+    page.wait("loadTriage({ inPlace: true })")  # never a second check on top of one still running
+    assert page.js("__sweeps") == 2
+
+
+def test_without_the_setting_refresh_keeps_the_pod_check_dated_and_never_all_clear(page):
+    _triage_with_aks(page, False)
+    page.wait("loadTriage()")
+    assert page.js("__sweeps") == 0
+    page.run("""state.aksSweep = { result: { clusters: 2, counts: {}, rows: [{ status: "healthy" }] }, at: Date.now() - 600000 };""")
+    page.wait("loadTriage({ inPlace: true })")  # the cards are newer than the check now
+    assert page.js("!!state.aksSweep.result")  # same scope: kept, not thrown away
+    aks = page.js("state.triageData.cards[0]")
+    assert page.js(f"aksCardState({json.dumps(aks)}).tone") == "unknown"  # grey, not green
+    assert "may have changed since" in page.js(f"aksCardState({json.dumps(aks)}).line")
+    assert "may have changed since: Check again" in page.js('$("triage-summary").textContent')
+    page.run("""state.aksSweep.result.rows = [{ status: "critical" }];""")
+    assert page.js(f"aksCardState({json.dumps(aks)}).tone") == "critical"  # a problem it found still counts
+    assert "Pods as checked at" in page.js(f"aksCardState({json.dumps(aks)}).line")
+    page.run("""state.aksSweep.at = Date.now() + 1000;""")
+    assert page.js(f"aksCardState({json.dumps(aks)}).line") == "<p class=\"ok\">✓ No problem in the clusters' settings</p>"
+    page.run("""currentScope = () => ({ subscriptions: ["s2"], label: "two" });""")
+    page.wait("loadTriage()")
+    assert page.js("state.aksSweep") is None  # another scope: the old check says nothing about it
+
+
+def test_a_running_pod_check_keeps_the_last_result_on_the_card(page):
+    page.run("""state.triageLast = { at: Date.now() - 1000 };
+      state.aksSweep = { running: "Reading pods", last: { result: { rows: [{ status: "warning" }] }, at: Date.now() } };""")
+    assert page.call("aksCardState", {"key": "aks", "items": [], "status": None, "clusters": 1})["tone"] == "warning"
+
+
+def test_top_consumers_say_what_each_share_is_and_flag_cpu_reserved_and_unused(page):
+    top = {"available": True, "cpu_idle": 0.3, "cpu_idle_rule": {"basis": "threshold", "setting": "aks.cpu_idle_percent", "value": "under 30% of the request"},
+           "by_cpu": [{"namespace": "orders", "workload": "Deployment/order-service", "pod_count": 20, "pools": ["orders"], "pods": [],
+                       "cpu": 6600, "cpu_request": 160000, "memory": 96.3 * 1024, "memory_request": 80 * 1024}]}
+    pools = [{"alloc_cpu": 1144000, "alloc_mem": 2939 * 1024}]
+    html = page.call("topConsumersHtml", top, pools, "cpu")
+    assert "reserves 14% of the cluster's CPU for pods · uses under 1%" in html  # not "1%" under a 160-core reservation
+    assert "reserves 3% of the cluster's memory for pods · uses 3%" in html
+    assert "uses 4% of what it reserves: 153 cores reserved and unused" in html
+    assert "uses more than it reserves: 120%" in html and "under 30% of the request" in html
+
+
+# ------------------------------------------------------------------ Azure's diagnostics: what happened vs settings
+
+DIAG_RESULTS = [
+    {"name": "crash", "title": "Startup issues", "status": "critical", "times": ["2026-12-07T08:40:00Z"],
+     "insights": [{"status": "critical", "text": "App crashed", "details": []}]},
+    {"name": "trigger", "title": "Not triggering", "status": "critical",
+     "times": ["2026-12-07T08:35:00Z", "2026-12-07T08:42:00Z"], "insights": []},
+    {"name": "dup", "title": "Duplicate connection", "status": "critical", "times": [],
+     "insights": [{"status": "critical", "text": "Duplicate connections", "details": []}]},
+    {"name": "hc", "title": "Health Check", "status": "warning", "times": [], "insights": []},
+    {"name": "nodata", "title": "CPU usage", "status": "warning", "insights": []},
+    {"name": "fine", "title": "Fine one", "status": "healthy", "times": [], "insights": []},
+]
+
+
+def test_the_diagnostics_count_leaves_out_warnings_without_a_time(page):
+    page.run("globalThis.__badge = null; setTabBadge = (key, count, tone, o) => { __badge = { key, count, tone, title: o.title }; };")
+    page.call("diagnosticsBadge", "/r", DIAG_RESULTS)
+    badge = page.js("__badge")
+    assert (badge["count"], badge["tone"]) == (3, "critical")  # 2 that happened + 1 critical without a time
+    assert "2 of Azure's detectors found something that happened" in badge["title"]
+    assert "1 a critical finding without a time" in badge["title"] and "not counted: 2 warning(s)" in badge["title"]
+
+
+def test_triage_runs_one_alerting_resource_s_diagnostics_on_click_and_shows_what_happened_newest_first(page):
+    alert = {"id": "/R", "name": "func", "status": "critical", "detail": "Sev1 fired"}
+    page.run(f"""state.diagQuick = {{}}; globalThis.__reads = [];
+      exploreGet = async (view, node, params) => {{ __reads.push(params);
+        return params.plan ? {{ supported: true, detectors: {json.dumps([{"name": r["name"]} for r in DIAG_RESULTS])} }}
+          : {json.dumps(DIAG_RESULTS)}.find((r) => r.name === params.detector); }};""")
+    card = page.call("renderCard", {"key": "alerts", "title": "Fired alerts", "description": "", "items": [alert], "status": "critical"})
+    assert "data-diag-quick" in card and page.js("__reads.length") == 0  # nothing runs until it's clicked
+    other = page.call("renderCard", {"key": "failed", "title": "Failed", "description": "", "items": [alert], "status": "warning"})
+    assert "data-diag-quick" not in other
+    page.wait('runDiagQuick({ id: "/R", name: "func" })')
+    html = page.call("diagQuickHtml", "/r")
+    assert html.index("Not triggering") < html.index("Startup issues") < html.index("Duplicate connection")
+    assert "Azure gave no time" in html and "+2 warning(s) without a time" in html and "Fine one" not in html
+    assert "Azure's diagnostics for <strong>func</strong>" in html  # says which resource it checked
+    assert "data-diag-open" in html and page.js('state.diagChecked.has("/R")')  # the resource's tab won't read them again
+
+
+def test_a_tool_s_alerting_entity_offers_diagnostics_for_its_resource_not_its_group(page):
+    group = {"id": "/subscriptions/s/resourceGroups/rg", "name": "rg", "display_type": "Resource group"}
+    site = {"id": "/S", "name": "func", "display_type": "Function App"}
+    assert page.call("diagQuickFor", [group])["button"] == ""
+    both = page.call("diagQuickFor", [group, site])
+    assert "Run Azure&#39;s diagnostics</button>" in both["button"] and "▶" not in both["button"] and "diag-pick" not in both["button"]  # one: no picker
+    assert 'data-diag-for="/s"' in both["box"] and "func" in both["button"]  # named in its title
+
+
+def test_a_type_without_detectors_hides_its_diagnostics_button_after_the_first_click(page):
+    vm = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"
+    other_vm = vm.replace("vm1", "vm2")
+    slot = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/app/slots/stage"
+    assert page.call("diagTypeOf", slot) == "microsoft.web/sites/slots"
+    assert "data-diag-quick" in page.call("diagQuickButton", other_vm, "vm2")
+    page.run("""state.diagQuick = {}; state.diagNoTypes = new Set();
+      exploreGet = async () => ({ supported: false, detectors: [] });""")
+    page.wait(f'runDiagQuick({{ id: "{vm}", name: "vm1" }})')
+    assert page.call("diagQuickButton", other_vm, "vm2") == ""  # the same type: hidden
+    assert "data-diag-quick" in page.call("diagQuickButton", slot, "stage")  # another type keeps it
+    assert "<strong>vm1</strong>: none, Azure has no diagnostics for this resource type (microsoft.compute/virtualmachines)" in page.call("diagQuickHtml", vm.lower())
+    page.run("""state.diagNoTypes = new Set(); exploreGet = async () => ({ supported: false, unavailable: "it answered 401", detectors: [] });""")
+    page.wait(f'runDiagQuick({{ id: "{vm}", name: "vm1" }})')
+    assert "data-diag-quick" in page.call("diagQuickButton", other_vm, "vm2")  # a refusal isn't remembered
+
+
+def test_a_new_check_keeps_detector_answers_under_ten_minutes_old_and_reads_the_rest_again(page):
+    page.run("""globalThis.__asked = []; api = async (path, o) => { __asked.push(path + JSON.stringify(o.params)); return {}; };
+      exploreCache.clear();""")
+    page.wait('exploreGet("diagnostics", { id: "/R/Site" }, { detector: "crash" })')
+    page.wait('exploreGet("details", { id: "/R/Site" })')
+    page.wait('exploreGet("diagnostics", { id: "/r/site" }, { detector: "crash" })')
+    assert page.js("__asked.length") == 2  # Triage's spelling of the ID and the check's share one answer
+    page.run("clearExploreCache();")
+    page.wait('exploreGet("diagnostics", { id: "/r/site" }, { detector: "crash" })')
+    page.wait('exploreGet("details", { id: "/r/site" })')
+    assert page.js("__asked.length") == 3  # only the details were read again
+    page.run("""for (const key of exploreAt.keys()) exploreAt.set(key, Date.now() - 11 * 60000); clearExploreCache();""")
+    page.wait('exploreGet("diagnostics", { id: "/r/site" }, { detector: "crash" })')
+    assert page.js("__asked.length") == 4  # older than the server's copy: asked again
+
+
+def test_an_entity_offers_one_diagnostics_button_per_exact_match_up_to_three(page):
+    group = {"id": "/subscriptions/s/resourceGroups/rg", "name": "rg", "display_type": "Resource group", "confidence": "name"}
+    funcs = [{"id": f"/F{i}", "name": f"func{i}", "display_type": "Function App", "confidence": "exact"} for i in range(5)]
+    by_name = {"id": "/N", "name": "named", "display_type": "Function App", "confidence": "name"}
+    two = page.call("diagQuickFor", [funcs[0], funcs[1], group])
+    assert "diag-pick" in two["button"] and "Run Azure's diagnostics on… (2)" in two["button"]  # one action, then pick
+    assert two["button"].count("data-diag-quick") == 2 and "func0</button>" in two["button"] and "func1</button>" in two["button"]
+    assert 'data-diag-for="/f0"' in two["box"] and 'data-diag-for="/f1"' in two["box"]  # each its own results
+    many = page.call("diagQuickFor", [*funcs, by_name])["button"]
+    assert many.count("data-diag-quick") == 3 and "(5)" in many and "+2 more" in many and "named</button>" not in many
+    only_named = page.call("diagQuickFor", [group, by_name])["button"]
+    assert only_named.count("data-diag-quick") == 1 and "diag-pick" not in only_named  # no green chip: the name match
+
+
+def test_a_triage_card_shows_its_worst_five_then_show_all_and_never_scrolls_inside(page):
+    items = [{"id": f"/R{i}", "name": f"r{i}", "status": "critical", "detail": "Sev1"} for i in range(7)]
+    card = page.call("renderCard", {"key": "failed", "title": "Failed", "description": "", "items": items, "status": "critical"})
+    assert 'class="card-list"' in card and card.count("<li ") == 7  # all drawn; style.css hides past the fifth
+    assert "Show all 7" in card and "past-card" in card
+    four = page.call("renderCard", {"key": "failed", "title": "Failed", "description": "", "items": items[:4], "status": "critical"})
+    assert "Show all 4" in four and "past-card" not in four  # only a summary-level persona folds four
+    assert "Show all" not in page.call("renderCard", {"key": "failed", "title": "F", "description": "", "items": items[:3], "status": "critical"})
+    css = (STATIC / "style.css").read_text()
+    shown, summary = page.js("[CARD_ITEMS, SUMMARY_ITEMS]")
+    assert f".card-list > li:nth-child(n+{shown + 1}) {{ display: none; }}" in css
+    assert f".persona-summary .card-list > li:nth-child(n+{summary + 1}) {{ display: none; }}" in css
+    assert re.search(r"\.card ul\.card-list \{ max-height: none; overflow: visible;", css)
+    row, gap = page.js("[CARD_ROW, CARD_GAP]")
+    assert f".packed {{ grid-auto-rows: {row}px; row-gap: 0; align-items: start; }}" in css  # packCards' units match the grid
+    assert f".packed > * {{ margin-bottom: {gap}px; }}" in css
+    page_html = (STATIC.parent / "templates" / "index.html").read_text()
+    packed_at = css.index(".packed { grid-auto-rows")
+    for grid in ("triage-cards", "vuln-platform", "summary-cards"):  # Triage, Security's platform cards, Summary
+        classes = re.search(rf'id="{grid}" class="([^"]*)"', page_html).group(1).split()
+        assert "packed" in classes, grid
+        for cls in classes:  # a later gap on the grid's own class would give every 4 px row a gap
+            for rule in re.finditer(rf"\n\.{re.escape(cls)} \{{[^}}]*\bgap:", css):
+                assert rule.start() < packed_at, (grid, cls)
+    assert page.js("[cardSpan(0), cardSpan(100), cardSpan(101)]") == [1, 28, 29]  # (100 + 12) / 4, rounded up
+
+
+def test_a_triage_row_keeps_its_actions_on_one_line_and_folds_alert_names(page):
+    alert = {"id": "/R", "name": "agw", "status": "critical", "detail": "26 alerts · worst Sev1", "names": ["a", "b", "c"]}
+    card = page.call("renderCard", {"key": "alerts", "title": "Fired alerts", "description": "", "items": [alert], "status": "critical"})
+    actions = re.search(r'<div class="row-actions">(.*?)</div>', card, re.S).group(1)
+    for control in ("data-go", "data-diag-quick", "data-watch"):
+        assert control in actions, control
+    assert actions.count("data-go") == 1 and "Timeline" not in actions  # one way to the page
+    assert "data-focus" not in card and "Timeline" not in card and ">Open</button>" in actions  # one label everywhere
+    assert "<summary>Show 3 alert names</summary>" in card and "26 alerts · worst Sev1" in card
+    one = page.call("alertNamesHtml", ["cpu"])
+    assert "Alert: cpu" in one and "<details" not in one
+
+
+def test_a_resource_opened_from_another_view_starts_at_its_top_on_the_named_tab_with_nothing_outlined(page):
+    page.run("""globalThis.__did = []; scrollUnderPinned = () => {}; spotlight = (el) => __did.push(el.name);
+      showKeptCheck = () => true; const scroller = { scrollTop: 480 }; scrollerOf = () => scroller; globalThis.__scroller = scroller;
+      const card = { name: "attention", classList: { contains: () => false }, parentElement: { closest: () => null },
+        querySelector: (s) => (s === ".pill.critical" ? {} : null), closest: () => null };
+      globalThis.__body = { isConnected: true, querySelectorAll: () => [card] };
+      state.view = "summary"; __timers = [];
+      openResource({ kind: "resource", id: "/s/x", name: "x" }, { tab: "vulnerabilities" });""")
+    assert page.js("state.pendingDetail.tab") == "vulnerabilities" and page.js("state.tabLanding") == {"id": "/s/x"}
+    page.run("landOnTab({ id: '/S/X' }, __body); __runTimers();")
+    assert page.js("__scroller.scrollTop") == 0 and page.js("__did") == []  # its top; the worst card isn't outlined
+    page.run("state.view = 'browse'; state.tabLanding = null; openResource({ kind: 'resource', id: '/s/y', name: 'y' });")
+    assert page.js("state.tabLanding") is None  # within Browse, a link to another resource sets no landing
+
+
+def test_back_to_a_resource_still_outlines_the_link_it_was_left_by(page):
+    page.run("""globalThis.__did = []; scrollUnderPinned = () => {}; spotlight = (el) => __did.push(el.name); holdUnderPinned = () => {};
+      const link = { name: "to-z", dataset: { open: JSON.stringify({ id: "/s/z" }) }, closest: () => null };
+      globalThis.__body = { isConnected: true, querySelectorAll: () => [link] }; __timers = [];
+      state.tabLanding = { id: "/s/x", left: "/s/z", at: 0 }; landOnTab({ id: "/s/x" }, __body); __runTimers();""")
+    assert page.js("__did") == ["to-z"]
+
+
+def test_a_tab_badge_is_red_only_when_something_it_counts_is_critical(page):
+    page.run("""globalThis.__badges = {}; setTabBadge = (key, count, tone, o = {}) => { __badges[key] = { count, tone, title: o.title || "" }; };
+      state.exploreNode = { id: "/r" };
+      timelineData = async () => ({ all: [{ status: "warning" }, { status: "warning" }, { status: "healthy" }],
+        results: [{ kind: "servicenow", raw: { incidents: [{ number: "INC1", title: "t", priority: 4 }] } },
+          { kind: "newrelic", name: "New Relic", raw: { issues: [{ id: "i", title: "a", priority: "critical" }], entities: [] } }] });""")
+    page.wait('renderOverviewEvents({ id: "/r", signals: [] })')
+    timeline = page.js("__badges.timeline")
+    assert (timeline["count"], timeline["tone"]) == (2, "warning") and "none critical" in timeline["title"]
+    assert page.js("__badges.servicenow.tone") == "warning"  # a P4 incident isn't red
+    assert page.js("__badges['tool-newrelic']") == {"count": 1, "tone": "critical", "title": ""}
+
+
+def test_a_saved_scope_without_connections_shows_changed_while_connections_are_picked(page):
+    page.run("""state.subscriptions = [{ id: "s1", name: "prod-1" }]; state.connDraft = { servicenow: "ServiceNow PROD" };
+      state.savedScopes = [{ name: "PROD", subscriptions: ["prod-1"], resource_groups: [], tag_filters: {}, connections: {} }];
+      renderConnectionPickers = () => {}; renderSubscriptions = () => {}; loadGroups = async () => {}; applyScope = () => {};
+      renderSavedButton = () => {};""")
+    page.wait("applySavedScope(state.savedScopes[0])")
+    assert page.js("state.connDraft.servicenow") == "ServiceNow PROD"  # the views keep using the pick
+    assert page.js("activeChanged()")  # but the saved scope doesn't hold it: Update is offered
+    page.run('state.savedScopes[0].connections = { servicenow: "ServiceNow PROD" };')
+    page.wait("applySavedScope(state.savedScopes[0])")
+    assert not page.js("activeChanged()")
+
+
+def test_what_changed_names_its_baseline_like_the_rest_of_the_console(page):
+    page.run("""globalThis.__set = {}; setSummary = (key, html) => { __set[key] = html; };
+      const yesterday = new Date(Date.now() - 86400000); yesterday.setHours(11, 58, 50, 0);
+      state.summaryChanges = { expected: ["problems"], answered: new Set(["problems"]), missing: [], unread: [],
+        since: yesterday.toISOString(), areas: { problems: { new: [], resolved: [] } } };
+      renderSummaryChanges();""")
+    html = page.js("__set.changes")
+    assert "Compared with yesterday 11:58" in html and "nothing new or resolved" in html  # not "2026-12-07, 11:58:50 AM"
+    assert ":50" not in html and "ago)" not in html
+    assert page.js('midSentence("Today 09:00")') == "today 09:00" and page.js('midSentence("Mon, Dec 7 09:00")') == "Mon, Dec 7 09:00"
+
+
+def test_every_summary_card_title_says_what_it_holds_on_hover(page):
+    keys = page.js("Object.keys(SUMMARY_TITLES)")
+    assert page.js("SUMMARY_TITLES.changes[0]") == "New and resolved"
+    for key in keys:
+        html = page.js(f'summaryCard("{key}", "")')
+        assert 'class="title-tip" title="' in html, key  # each card, not only one
+    page.run("state.summaryCfg = { compare_hours: 48 };")
+    assert "at least 48 h old" in page.js('summaryCard("changes", "")')  # says the window it really uses
+
+
+@pytest.mark.parametrize("deep", [True, False])
+def test_a_readiness_section_that_did_not_run_is_unknown_and_says_how_to_add_it(page, deep):
+    section = {"key": "hpas", "title": "HPAs", "description": "d", "items": [], "unchecked": [], "skipped": True}
+    result = {"sections": [section], "counts": {"critical": 0, "warning": 0, "healthy": 0}, "peak_end": "2026-12-20",
+              "days_to_peak_end": 12, "subscriptions": 1, "generated_at": "2026-12-08T10:00:00Z"}
+    page.run(f'$("readiness-deep").checked = {json.dumps(deep)}; state.readiness = {{ result: {json.dumps(result)}, '
+             'scopeKey: JSON.stringify(currentScope()) }; renderReadiness();')
+    body = page.js('$("readiness-body").innerHTML')
+    assert 'class="card unknown"' in body and '<span class="count">–</span>' in body and "✓" not in body
+    assert ("Press Run again to add Kubernetes" in body) == deep and ("tick &quot;Kubernetes" in body or "tick \"Kubernetes" in body) != deep
+
+
+def test_the_panes_height_ends_below_the_service_health_banner(page):
+    # Each top bar ends lower down; the banner is the lowest, so the scroll area must start under it.
+    page.run("""globalThis.__top = null; globalThis.scrollY = 0;
+      document.documentElement.style.getPropertyValue = () => __top;
+      document.documentElement.style.setProperty = (k, v) => { __top = v; };
+      [".topbar", ".viewbar", ".scopebar"].forEach((q, i) => Object.assign(document.querySelector(q),
+        { offsetParent: document.body, getBoundingClientRect: () => ({ bottom: 40 * (i + 1) }) }));
+      Object.assign($("service-health"), { offsetParent: document.body, getBoundingClientRect: () => ({ bottom: 186 }) });
+      fitTopChrome();""")
+    assert page.js("__top") == "186px"
+
+
+def test_a_section_marked_data_fold_opens_folded_and_its_header_toggles_it(page):
+    page.run("""globalThis.__box = document.createElement("section"); const head = document.createElement("h3");
+      head.setAttribute("data-fold", ""); buildSection(__box, head, []);
+      globalThis.__header = { parentElement: __box, attributes: {}, setAttribute(k, v) { this.attributes[k] = v; } };
+      globalThis.__press = (control) => toggleSectionFold({ target: { closest: (q) =>
+        (q.startsWith(".section.foldable") ? __header : control && q.includes("button") ? {} : null) } });""")
+    assert page.js('__box.classList.contains("folded") && __box.classList.contains("foldable")')
+    assert page.js("__press(true)") is False and page.js('__box.classList.contains("folded")')  # a button inside the header
+    assert page.js("__press(false)") is True and not page.js('__box.classList.contains("folded")')
+    assert page.js('__header.attributes["aria-expanded"]') == "true"
+
+
+def test_a_section_without_data_fold_does_not_fold(page):
+    page.run('globalThis.__box = document.createElement("section"); buildSection(__box, document.createElement("h3"), []);')
+    assert not page.js('__box.classList.contains("foldable") || __box.classList.contains("folded")')
+
+
+def test_scope_folds_show_their_count_as_a_badge(page):
+    rows = [{"scope": "/subscriptions/a"}, {"scope": "/subscriptions/a"}, {"scope": "/subscriptions/b"}]
+    html = page.js(f'groupedHtml("t", {json.dumps(rows)}, {{ groupOf: (r) => ({{ key: r.scope, label: r.scope, rank: 0 }}), body: () => "" }})')
+    assert '<span class="badge count">2</span>' in html and '<span class="badge count">1</span>' in html
+
+
+def _triage_cards(page):
+    page.run("""globalThis.__card = (key, tone, title, count, byId) => {
+        const c = document.createElement("div"); c.classList.add("card"); if (tone) c.classList.add(tone);
+        if (byId) c.id = key; else c.dataset.card = key;
+        const h3 = { childNodes: [{ nodeType: 3, textContent: title }] };
+        c.querySelector = (q) => (q === "h3" ? h3 : q === "h3 .count" && count != null ? { textContent: count } : null);
+        return c; };
+      const loading = document.createElement("div"); loading.classList.add("card");  // a card still loading: no key yet
+      $("triage-cards").children = [__card("alerts", "critical", "Fired alerts", "4"), __card("aks", "clear", "AKS clusters", "0"),
+        __card("public_access", "", "Exposed to the internet", "15"), loading, __card("card-servicenow", "warning", "ServiceNow: open incidents", null, true)];
+      triageChips();""")
+    return page.js('$("triage-chips").innerHTML')
+
+
+def test_triage_has_a_chip_per_card_in_page_order_with_its_colour_and_count(page):
+    html = _triage_cards(page)
+    keys = re.findall(r'data-card-jump="([^"]+)"', html)
+    assert keys == ["alerts", "aks", "public_access", "card-servicenow"]  # the loading card joins once it has a key
+    tones = re.findall(r'class="status-chip ([a-z]*)"', html)
+    assert tones == ["critical", "healthy", "info", "warning"]
+    assert '>Fired alerts <span class="chip-n">4</span>' in html and "ServiceNow: open incidents</button>" in html
+
+
+def test_a_triage_chip_shows_its_card_and_stays_marked(page):
+    _triage_cards(page)
+    page.run("""globalThis.__spot = null; spotlightCard = (card, bar, key) => { __spot = [cardKey(card), key]; };
+      const chip = { dataset: { cardJump: "aks" } };
+      $("triage-chips").listeners.click[0]({ target: { closest: () => chip } }); triageChips();""")
+    assert page.js("__spot") == ["aks", "aks"] and page.js("state.triageSpot") == "aks"
+    assert re.search(r'data-card-jump="aks" aria-pressed="true"', page.js('$("triage-chips").innerHTML'))
+
+
+def test_summary_status_chips_use_the_same_helper(page):
+    page.run('state.summaryTones = { problems: "critical" }; state.summaryCards = ["problems"]; state.persona = null; renderSummaryStatus();')
+    html = page.js('$("summary-status").innerHTML')
+    assert 'class="status-chip critical"' in html and 'data-card-jump="problems"' in html and "red: show its card" in html
+
+
+def test_a_pinned_bar_is_measured_by_its_border_box_so_layout_padding_counts(page):
+    page.run("globalThis.__seen = null; pinHeights.observe = (el, options) => { __seen = options; }; pinUnder(document.createElement('div'), $('x'), '--h');")
+    assert page.js("__seen") == {"box": "border-box"}
+
+
+@pytest.mark.parametrize("bar_bottom,card_top,scrolls", [(-300, -200, True), (120, 100, True), (120, 200, False), (120, 700, True)])
+def test_a_chip_scrolls_to_its_card_unless_it_is_already_in_view(page, bar_bottom, card_top, scrolls):
+    page.run(f"""globalThis.__scrolled = false; globalThis.innerHeight = 900;
+      const card = document.createElement("div"); card.getBoundingClientRect = () => ({{ top: {card_top} }});
+      card.scrollIntoView = () => {{ __scrolled = true; }};
+      const bar = document.createElement("div"); bar.getBoundingClientRect = () => ({{ bottom: {bar_bottom} }});
+      spotlightCard(card, bar, "k");""")
+    assert page.js("__scrolled") is scrolls
+
+
+def test_a_group_check_names_another_group_only_on_the_rows_from_it(page):
+    node = {"status": "healthy", "display_type": "Key Vault", "signals": [], "readable": True}
+    nodes = [{**node, "id": "/x/home-kv", "name": "home-kv", "resource_group": "Shop-RG"},
+             {**node, "id": "/x/dns", "name": "privatelink.vaultcore", "resource_group": "hub-dns-rg"}]
+    page.run(f"""exportLabel = () => {{}}; filtersOn = () => [];
+        renderGroupTable({{ kind: "group", root_id: "/subscriptions/s1/resourceGroups/shop-rg", nodes: {json.dumps(nodes)} }});""")
+    html = page.js('$("graph").innerHTML')
+    assert "<th>Resource group</th>" not in html
+    assert "in hub-dns-rg" in html and "in Shop-RG" not in html  # the checked group, whatever its case, says nothing
+
+
+def test_a_group_checks_why_is_the_signals_own_words(page):
+    signal = {"name": "DeadletteredMessages (Average)", "status": "warning", "detail": "", "why": "DeadletteredMessages: 37 (yellow above 0)"}
+    assert page.call("nodeWhy", {"signals": [signal], "readable": True}) == "DeadletteredMessages: 37 (yellow above 0)"
+    del signal["why"]  # a check kept from before: never "name: " with nothing after it
+    assert page.call("nodeWhy", {"signals": [signal], "readable": True}) == "DeadletteredMessages (Average)"
+
+
+def test_facts_of_several_kinds_name_each_ones_kind_first(page):
+    facts = [{"label": "orders", "value": "40 waiting", "status": "warning", "kind": "Queue"},
+             {"label": "events / billing", "value": "3 dead-lettered", "status": "warning", "kind": "Subscription"}]
+    html = page.call("factsHtml", {"facts": facts})
+    assert html.count("<th>") == 0 and '<span class="muted">Subscription</span></td><td>events / billing</td>' in html
+    plain = page.call("factsHtml", {"facts": [{"label": "SKU", "value": "Standard", "status": None}]})
+    assert "muted" not in plain and plain.count("<td") == 3  # facts without a kind keep their three columns

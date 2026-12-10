@@ -47,7 +47,7 @@ function readField(field) {
 const SETTING_LABELS = {
   "triage.scope": "When the page opens", "triage.auto_refresh_minutes": "Refresh Triage by itself", "triage.changes_hours": "Changes shown on problems, looking back (hours)",
   "triage.include_system_changes": "Include changes made by Azure itself", "triage.secret_scan_max_vaults": "Scan Key Vaults automatically up to (vaults)",
-  "triage.azure_status_feed": "Read the public Azure status feed", "updates.check": "Tell me when a new version is out",
+  "triage.azure_status_feed": "Read the public Azure status feed", "triage.aks_pod_check": "Check AKS pods whenever Triage loads", "updates.check": "Tell me when a new version is out",
   "page.remember_views": "Open where I left off",
   "graph.auto": "Draw dependencies on every click", "graph.depth": "Hops to follow", "graph.max_nodes": "Stop drawing at (resources)",
   "graph.inbound": "Also find what points at a resource", "graph.inbound_limit": "At most this many inbound resources",
@@ -58,6 +58,8 @@ const SETTING_LABELS = {
   "health.heuristic_limit": "Metrics picked for types without a profile", "health.expiry_warning_days": "Expiry turns yellow (days before)",
   "health.expiry_critical_days": "Expiry turns red (days before)", "health.detectors": "Run Azure's detectors in each check",
   "network.subnet_warning_percent": "Subnet turns yellow at (% of IPs used)", "network.subnet_critical_percent": "Subnet turns red at (% of IPs used)",
+  "servicebus.full_warning_percent": "Queue or topic turns yellow at (% full)", "servicebus.full_critical_percent": "Queue or topic turns red at (% full)",
+  "servicebus.idle_minutes": "Messages waiting unread for (minutes)",
   "aks.fetch_credentials": "Fetch the AKS user credential when no kubeconfig matches",
   "aks.memory_near_limit_percent": "Memory near its limit at (% of the limit)", "aks.cpu_near_limit_percent": "CPU throttled at (% of the limit)",
   "aks.cpu_above_request_percent": "CPU above its request at (% of the request)", "aks.cpu_idle_percent": "CPU unused below (% of the request)",
@@ -69,15 +71,15 @@ const SETTING_LABELS = {
   "aks.restarts_look_back_hours": "Look back's default for restarts", "aks.oom_look_back_hours": "Look back's default for OOM kills",
   "aks.events_look_back_hours": "Look back's default for warning events",
   "aks.oom_near_limit_percent": "OOM kill: probably its own limit at (% of the limit)", "aks.oom_node_full_percent": "OOM kill: probably the node at (% of node memory)",
-  "appinsights.failed_min": "Spike: failed requests at least", "appinsights.failed_rate_points": "Spike: failure rate up by (points)",
-  "appinsights.exceptions_min": "Spike: exceptions at least", "appinsights.exceptions_percent": "Spike: exceptions at (% of last week)",
-  "appinsights.critical_rate_percent": "Spike turns red at (% failure rate)", "appinsights.critical_failed_min": "...with failed requests at least",
+  "appinsights.failed_min": "Listed at failed requests (last hour)", "appinsights.exceptions_min": "Listed at exceptions (last hour)",
+  "appinsights.critical_rate_percent": "Red at failure rate (%)", "appinsights.critical_failed_min": "Red at failure rate, with failed requests at least",
+  "appinsights.failed_rate_points": "Red when the failure rate is up by (points)", "appinsights.exceptions_percent": "Red when exceptions reach (% of last week)",
   "security.risky_ports": "Ports that are a warning when open to the internet",
   "triage.capacity_near_max_percent": "Autoscale near its maximum at (% of the maximum)", "triage.resolved_hours": "Show resolved Service Health issues for (hours)",
   "health.baseline_change_percent": "Moved against last week at (% of last week)", "cost.spike_percent": "Cost spike at (% of a usual day)",
   "vulnerabilities.eol_warning_days": "Runtime end of support turns yellow (days before)",
   "summary.top_items": "Items listed per card", "summary.readiness_quick": "Run Readiness's quick checks on open",
-  "summary.budget_warn_percent": "Budget turns yellow at (% spent)", "summary.compare_hours": "What changed compares with (hours ago)",
+  "summary.budget_warn_percent": "Budget turns yellow at (% spent)", "summary.compare_hours": "New and resolved compares with (hours ago)",
   "logs.dir": "Log folder", "logs.keep_days": "Days the log keeps",
   "summary.keep_days": "Keep summaries for (days)",
   "audit.keep_days": "Keep the last result for (days, 0 = never)",
@@ -96,7 +98,7 @@ const OPTION_LABELS = {
     { 1: "1 hour", 6: "6 hours", 24: "24 hours", 72: "3 days", 168: "7 days", 336: "14 days", 720: "30 days" }])),
   persona: { "": "ask on first run" },
 };
-const PANE_OF = { updates: "general", page: "general", triage: "general", summary: "general", alerts: "general", audit: "general", app_roles: "general", secrets: "general", health: "thresholds", network: "thresholds", alert_check: "thresholds", cost: "thresholds", vulnerabilities: "thresholds",
+const PANE_OF = { updates: "general", page: "general", triage: "general", summary: "general", alerts: "general", audit: "general", app_roles: "general", secrets: "general", health: "thresholds", network: "thresholds", servicebus: "thresholds", alert_check: "thresholds", cost: "thresholds", vulnerabilities: "thresholds",
   appinsights: "thresholds", security: "thresholds", graph: "graph", aks: "aks", files: "files", persona: "persona", logs: "files" };
 
 function settingRows(fields) {
@@ -163,11 +165,14 @@ async function afterScopeSettings(payload, message) {
   flash(message, false, 4000);
 }
 
+// Open with is the tenant's, saved through its own call, but waits for Save like every setting on its pane.
+function openWithChange() {
+  const el = $("set-open-with");
+  return el && state.settings && el.value !== (state.settings.open_with || "") ? el.value : null;
+}
 async function saveOpenWith(value) {
-  try {
-    await afterScopeSettings(await api("api/open-with", { method: "POST", body: { open_with: value } }),
-      `The page now opens with ${{ none: "nothing selected", all: "every subscription" }[value] || `the saved scope ${value}`}.`);
-  } catch (error) { showMessage(`Not saved: ${error.message}`, true); }
+  await afterScopeSettings(await api("api/open-with", { method: "POST", body: { open_with: value } }),
+    `The page now opens with ${{ none: "nothing selected", all: "every subscription" }[value] || `the saved scope ${value}`}.`);
 }
 
 async function moveLegacyScope() {
@@ -181,8 +186,12 @@ document.addEventListener("click", (event) => {
   if (event.target.closest("#triage-notice [data-move-legacy], #saved-panel [data-move-legacy]")) moveLegacyScope();
 });
 
-// The Thresholds pane's sections, in order; one mapped in PANE_OF but missing here would never be drawn (tested).
-const THRESHOLD_SECTIONS = [["health", "Health"], ["network", "Network"], ["appinsights", "App Insights: failure spikes"],
+// The Thresholds pane's sections, in order, with an optional line on how their settings combine; one mapped in
+// PANE_OF but missing here would never be drawn (tested).
+const THRESHOLD_SECTIONS = [["health", "Health"], ["network", "Network"], ["servicebus", "Service Bus"], ["appinsights", "App Insights: failing now",
+  `A component is listed (Triage, Summary, Investigate) when its last hour reaches either "Listed at" minimum, whatever
+  last week did. It's red when it fails a lot (the failure rate and its count) or more than the same hour last week
+  (either "Red when" setting); otherwise yellow.`],
   ["path", "Path of a workload"], ["cost", "Cost"], ["security", "Security"], ["vulnerabilities", "Vulnerabilities"],
   ["alert_check", "Is this alert right?"]];
 
@@ -199,10 +208,10 @@ function renderSettings() {
       <h3>Persona</h3>${settingRows(panes.persona)}
       <h3>Scopes <span class="muted">for ${esc(t.name)}</span></h3>
       ${legacyScopeHtml()}
-      <div class="set-row"><label for="set-open-with">Open with</label>
+      <div class="set-row field" data-name="open_with"><label for="set-open-with">Open with</label>
         <div><select id="set-open-with">${openWithOptions(s.open_with)}</select></div>
         <div class="help">What the page looks at when it opens. <strong>Nothing</strong> queries nothing until you pick a
-          scope. Saved as soon as you change it. <code>open_with</code></div></div>
+          scope. <code>open_with</code></div></div>
       <div id="settings-scopes">${savedScopeList(s.saved_scopes)}</div>
       <h3>Triage</h3>${settingRows(bySection("general", "triage"))}
       <h3>Summary</h3>${settingRows(bySection("general", "summary"))}
@@ -212,8 +221,9 @@ function renderSettings() {
       <h3>Page</h3>${settingRows(bySection("general", "page"))}
       <h3>Updates</h3>${settingRows(bySection("general", "updates"))}
     </div>
-    <div class="settings-section" data-pane="thresholds">${THRESHOLD_SECTIONS.map(([section, title]) =>
-      bySection("thresholds", section).length ? `<h3>${esc(title)}</h3>${settingRows(bySection("thresholds", section))}` : "").join("")}
+    <div class="settings-section" data-pane="thresholds">${THRESHOLD_SECTIONS.map(([section, title, intro]) =>
+      bySection("thresholds", section).length ? `<h3>${esc(title)}</h3>${intro ? `<p class="muted">${esc(intro)}</p>` : ""}${
+        settingRows(bySection("thresholds", section))}` : "").join("")}
     </div>
     <div class="settings-section" data-pane="graph"><h3>Dependency graph</h3>${settingRows(panes.graph)}</div>
     <div class="settings-section" data-pane="aks"><h3>AKS</h3>${settingRows(panes.aks)}
@@ -280,8 +290,9 @@ function settingsChanges() {
 
 function markSettingsDirty() {
   const values = settingsChanges();
+  if (openWithChange() !== null) values.open_with = openWithChange();
   document.querySelectorAll("#settings-body .field").forEach((el) => el.classList.toggle("changed", el.dataset.name in values));
-  const names = Object.keys(values).map((n) => SETTING_LABELS[n] || n);
+  const names = Object.keys(values).map((n) => (n === "open_with" ? "Open with" : SETTING_LABELS[n] || n));
   updateSettingsHead(names);
 }
 
@@ -289,7 +300,6 @@ $("settings-discard").addEventListener("click", () => { renderSettings(); $("set
 
 $("settings-body").addEventListener("input", markSettingsDirty);
 $("settings-body").addEventListener("change", (event) => {
-  if (event.target.id === "set-open-with") { saveOpenWith(event.target.value); return; }
   markSettingsDirty();
 });
 $("settings-body").addEventListener("click", (event) => {
@@ -304,16 +314,21 @@ $("settings-body").addEventListener("click", (event) => {
 });
 
 $("settings-save").addEventListener("click", async () => {
-  const values = settingsChanges();
+  const values = settingsChanges(), openWith = openWithChange();
   $("settings-save").disabled = true;
   $("settings-message").innerHTML = loading("Saving…");
   try {
-    const result = await api("api/settings", { method: "POST", body: { values } });
-    state.settings = result.settings;
-    if ("page.remember_views" in values) state.rememberViews = values["page.remember_views"] === true;  // applies now (a reset is off)
-    await loadPersonas();  // a new Open as applies now, not only at the next start
+    if (openWith !== null) await saveOpenWith(openWith);  // redraws the page: the other changes were read above
+    let backup = "";
+    if (Object.keys(values).length) {
+      const result = await api("api/settings", { method: "POST", body: { values } });
+      state.settings = result.settings;
+      backup = result.backup;
+      if ("page.remember_views" in values) state.rememberViews = values["page.remember_views"] === true;  // applies now (a reset is off)
+      await loadPersonas();  // a new Open as applies now, not only at the next start
+    }
     renderSettings();
-    $("settings-message").innerHTML = `<p class="message">Saved and applied. The previous file is kept as ${esc(result.backup)}.</p>`;
+    $("settings-message").innerHTML = `<p class="message">Saved and applied.${backup ? ` The previous file is kept as ${esc(backup)}.` : ""}</p>`;
   } catch (error) {
     $("settings-message").innerHTML = `<p class="notice">Not saved: ${esc(error.message)}</p>`;
     markSettingsDirty();

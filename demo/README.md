@@ -31,7 +31,9 @@ cluster isn't up: run `up.sh` (with Docker Desktop running) first.
 
 **Kubernetes** (`cluster/`): a [kind](https://kind.sigs.k8s.io/) cluster, `healthconsole-demo`, with 2 real nodes and
 39 fake ones from [KWOK](https://kwok.sigs.k8s.io/), labelled like AKS nodes in 7 pools (`fake_cluster.py`: pools,
-workloads, what each reserves and uses). metrics-server reads the fake nodes' usage from KWOK, so *Used now* works.
+workloads, what each reserves and uses). The real worker is pool `apps`, with a scale set in the fake Azure like the
+others; the control-plane node has no pool, and a real AKS cluster never shows one. metrics-server reads the fake nodes'
+usage from KWOK, so *Used now* works.
 
 | Shows | How |
 |---|---|
@@ -42,21 +44,42 @@ workloads, what each reserves and uses). metrics-server reads the fake nodes' us
 | Real OOM kills, again and again | `shop-demo/image-resizer` (6 pods, 128 MiB limit) |
 | Crash loop, not ready, Pending, failed Job | `cart-api`, `payments-api`, `analytics-worker`, `nightly-import` |
 | A node on a degraded host with a redeploy date | one web node (`scenario.DEGRADED_NODE_INDEX`), 10 days ahead |
+| Service Bus: nearly full, a stuck reader, dead letters, failed forwarding | `demo-shop-bus` Details (`scenario._bus_lists`) |
+| A fired alert and a failed deployment (Triage) | a Sev1 alert on the cluster (`scenario.ALERTS`), `demo-shop-ingress-ip` Failed |
 
 **Azure** (`fake_azure.py`, `scenario.py`, `kql.py`): tenant *Contoso Demo*, subscription `demo-prod-001`, resource
 group `demo-shop-rg` with the cluster, a workspace, VNet, registry, Key Vault and identity, and the node resource
 group's scale sets (one per pool, instances named like the nodes; the node group's `managedBy` is the cluster, so its Overview lists them under *What it runs on*, with Resource Health now for each set and instance). Resource Graph queries run through a small KQL
-evaluator over those rows (where, extend, project, mv-expand, order, take, distinct). The demo user is Reader on
+evaluator over those rows (where, extend, project, mv-expand, order, take, distinct, summarize with count, make_set(_if), min, max and sum;
+times as ISO text with `ago()`, `now()`, `todatetime()` and `24h`-style spans), in Resources, ResourceContainers,
+HealthResources and AlertsManagementResources. The demo user is Reader on
 the subscription. The console reads Kubernetes with a read-only ServiceAccount token (`.state/kubeconfig`); your
 `~/.kube/config`, `az login` and real config are never read (`.state/` holds the demo's own config, cache and logs).
+
+## Link check
+
+Clicks every link and button of the console and reports what's broken: page errors, a control that does nothing, a
+link that lands under the pinned header, and Back that doesn't return to the same spot. It starts its own demo
+console (port 8811) and headless Chrome (a throwaway profile), so a demo you have open on 8799 is left alone.
+
+```bash
+.venv/bin/python -m demo.linkcheck                       # every view, then each demo resource's tabs; Panes, then Classic
+.venv/bin/python -m demo.linkcheck --layout panes --only browse
+.venv/bin/python -m demo.linkcheck --route '#/triage'    # one page; repeatable
+```
+
+The report goes to `.state/linkcheck.txt`, one line per control: `ok`, `!!` (flagged, and why), `XX` (lost the
+page) or `?`. A full run takes a few hours. It follows what an in-page click reveals (a group opened, a filter) two
+levels down. Needs Google Chrome (`--chrome PATH` otherwise). The Key Vault, registry and network are fake entries, so
+only their navigation is checked, not rows real Azure would return.
 
 ## When something shows empty
 
 Every request the fake can't answer is answered empty and written to `.state/unknown-calls.log` (method, path,
 parameters, the full KQL). Add the answer in `scenario.py` (`arm_get` for ARM paths, a resource in `RESOURCES` for
 Resource Graph, `kql.py` for a KQL feature), and a line in `tests/test_demo.py` when a console read depends on it.
-Not answered today: joins and `summarize` (the access audit, Triage's AKS card, autoscale), cost, alerts, Service
-Health, metrics and Container Insights (the cluster's tabs fall back to the Kubernetes API, as on a cluster without it).
+Not answered today: joins (the access audit, autoscale), cost, an alert's own details, Service Health, metrics and
+Container Insights (the cluster's tabs fall back to the Kubernetes API, as on a cluster without it).
 
 ## Known differences from AKS
 

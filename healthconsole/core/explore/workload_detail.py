@@ -193,16 +193,24 @@ def last_rollout(kind, name, replicasets):
     return max(filter(None, owned), default=None)
 
 
-def read(client, cluster_id, namespace, kind, name, kube_settings=None):
+def workload(client, cluster_id, namespace, kind, name, kube_settings=None):
+    """The cluster's API and the workload's object, or why it can't be read: (k, obj, None) or (k or None, None, why)."""
     k, why = aks._connect(client, cluster_id, kube_settings)
     if k is None:
-        return {"available": False, "reason": why}
+        return None, None, why
     try:
         obj = k.get(f"/apis/apps/v1/namespaces/{namespace}/{kind.lower()}s/{name}")
     except kube.KubeUnavailable as error:
-        return {"available": False, "reason": str(error)}
+        return k, None, str(error)
     if obj is None:
-        return {"available": False, "reason": f"There's no {kind} {name} in {namespace} now."}
+        return k, None, f"There's no {kind} {name} in {namespace} now."
+    return k, obj, None
+
+
+def read(client, cluster_id, namespace, kind, name, kube_settings=None):
+    k, obj, why = workload(client, cluster_id, namespace, kind, name, kube_settings)
+    if why:
+        return {"available": False, "reason": why}
     selector = _selector(obj)
     lists = {"pods": (f"/api/v1/namespaces/{namespace}/pods", {"labelSelector": selector} if selector else None),
              "replicasets": (f"/apis/apps/v1/namespaces/{namespace}/replicasets", None),

@@ -336,14 +336,14 @@ def test_quiet_components_sort_by_5xx_with_their_share_of_scope(monkeypatch):
         {"id": small, "name": "shop-appi"}, {"id": big, "name": "edge-appi"}])])
     from healthconsole.core import investigate
     from healthconsole.core.explore import appinsights as ai
-    steady = {"requests/count": (1000, 1000), "requests/failed": (15, 19), "exceptions/count": (0, 0),
-              "trend": {"requests/failed": [19, 15]}}
+    steady = {"requests/count": (1000, 1000), "requests/failed": (3, 4), "exceptions/count": (0, 0),
+              "trend": {"requests/failed": [4, 3]}}  # under failed_min: quiet
     monkeypatch.setattr(ai, "last_hour", lambda c, rows: [(r, steady, None) for r in rows])
     monkeypatch.setattr(ai, "server_errors", lambda c, rows: {small: (10, None, {"500": 10}), big: (30, None, {"502": 30})})
     found = investigate.components(client, [SUB])
     assert [c["name"] for c in found["components"]] == ["edge-appi", "shop-appi"]
     assert [c["share"] for c in found["components"]] == [75.0, 25.0] and found["components"][0]["status"] is None
-    assert found["components"][0]["trend"] == [19, 15]
+    assert found["components"][0]["trend"] == [4, 3]
 
 
 def test_an_unreadable_5xx_split_leaves_the_column_empty_and_says_so(monkeypatch):
@@ -414,8 +414,8 @@ def test_the_start_list_puts_the_failing_app_first_with_its_last_hour(monkeypatc
     found = investigate.components(client, [SUB])["components"]
     assert [c["name"] for c in found] == ["shop-appi", "a-quiet-appi"]
     first = found[0]
-    assert first["status"] == "warning" and first["failed_pct"] == 10.0 and first["week"]["failed_pct"] == 0.5
-    assert first["causes"] == ["failed", "exceptions"]
+    assert first["status"] == "critical" and first["failed_pct"] == 10.0 and first["week"]["failed_pct"] == 0.5
+    assert first["causes"] == ["failed", "exceptions", "up", "exceptions_up"]
     assert first["apps"] == ["shop-api"] and found[1]["status"] is None and found[1]["causes"] == []
 
 
@@ -490,7 +490,7 @@ def test_the_start_list_comes_at_once_and_each_batch_is_measured_on_its_own(monk
     app = Flask("test")
     app.register_blueprint(create_blueprint(lambda tenant: client, config.load("/nonexistent"), authorize=lambda: None))
     reply = app.test_client().get(f"/api/investigate/measure?id={APP}&id={quiet}").get_json()["components"]
-    assert set(reply) == {APP, quiet} and reply[quiet]["status"] == "warning"
+    assert set(reply) == {APP, quiet} and reply[quiet]["status"] == "critical"
 
 
 def test_request_counts_weigh_each_sampled_row_by_its_item_count():

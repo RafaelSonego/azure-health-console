@@ -725,12 +725,16 @@ def test_settings_know_what_each_tool_answers():
 
 # ------------------------------------------------------------------ saved scopes
 
-def test_saved_scopes_are_per_tenant_and_validated(tmp_path):
+def test_saved_scopes_are_per_tenant_and_validated(tmp_path, monkeypatch):
+    from healthconsole.core import alerts
+    woken = []
+    monkeypatch.setattr(alerts.AlertRunner, "wake", lambda self: woken.append(1))
     web, settings = tenant_app(tmp_path)
     prod = {"name": "Prod", "subscriptions": ["app-prod-*"], "resource_groups": [], "tag_filters": {"env": "prod"},
             "connections": {"servicenow": "SN Prod", "newrelic": "NR Prod"}}
     saved = web.post("/api/saved-scopes", json={"scopes": [prod]}).get_json()
     assert saved["saved_scopes"] == [prod]
+    assert woken == [1]  # a rule on an updated scope starts again now, not at its next check
     assert config.saved_scopes(settings, WORK) == [prod] and config.saved_scopes(settings, HOME) == []
     assert "resource_groups" not in (tmp_path / "c.yaml").read_text()  # empty parts aren't written
     for bad in ([{"name": ""}], [{"name": "a"}, {"name": "A"}], [{"name": "a", "subscriptions": "x"}],

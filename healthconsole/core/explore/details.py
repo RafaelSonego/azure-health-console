@@ -2,15 +2,19 @@
 a handler per type adds what only that type has. Unknown types still get the generic part."""
 import contextvars
 import json
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from .. import ids
+from .. import config, ids
+from ..alert_detail import duration
 from ..arm import AccessDenied, ArmError
 from ..model import CRITICAL, HEALTHY, WARNING
 from . import keyvault
 
 CERT_WARN_DAYS = 30
 CERT_CRIT_DAYS = 7
+SERVICE_BUS_PARALLEL = 8
 
 
 def fact(label, value, status=None):
@@ -20,17 +24,26 @@ def fact(label, value, status=None):
 _errors = contextvars.ContextVar("details_errors", default=None)
 
 
-def _get(client, path, version, **kwargs):
+def _tolerant(read, empty):
     """Missing child data shouldn't sink the tab; a 403 is reported with the role it needs."""
     try:
-        return client.get(path, version, tolerate=(400, 404, 409), **kwargs) or {}
+        return read() or empty
     except AccessDenied as error:
         errors = _errors.get()
         if errors is not None and str(error) not in errors:
             errors.append(str(error))
-        return {}
+        return empty
     except ArmError:
-        return {}
+        return empty
+
+
+def _get(client, path, version, **kwargs):
+    return _tolerant(lambda: client.get(path, version, tolerate=(400, 404, 409), **kwargs), {})
+
+
+def _list(client, path, version):
+    """Every page of a child list (`value`), with `_get`'s tolerance."""
+    return _tolerant(lambda: client.get_paged(path, version), [])
 
 
 def _row(client, resource_id):
@@ -40,14 +53,21 @@ def _row(client, resource_id):
     return rows[0] if rows else None
 
 
-def _days_left(value):
+def _moment(value):
+    """An Azure timestamp as an aware datetime; None when missing, unreadable or one of Azure's "never" placeholders
+    (year 1, or 1970-01-01 for a Service Bus entity nothing has used)."""
     try:
         moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return (moment - datetime.now(timezone.utc)).days
+    if moment.year < 2000:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _days_left(value):
+    moment = _moment(value)
+    return None if moment is None else (moment - datetime.now(timezone.utc)).days
 
 
 def _expiry_fact(label, value):
@@ -228,34 +248,165 @@ def _storage(client, row):
     ]}]
 
 
-def _messaging(client, row):
-    version = client.api_version(row["id"])
-    sections = []
-    if row["type"] == "microsoft.servicebus/namespaces":
-        queues = _get(client, f"{row['id']}/queues", version).get("value") or []
-        if queues:
-            sections.append({"title": f"Queues ({len(queues)})", "table": {
-                "columns": ["Queue", "Status", "Active", "Dead-lettered", "Scheduled"],
-                "rows": [[q.get("name"), (q.get("properties") or {}).get("status"),
-                          ((q.get("properties") or {}).get("countDetails") or {}).get("activeMessageCount"),
-                          ((q.get("properties") or {}).get("countDetails") or {}).get("deadLetterMessageCount"),
-                          ((q.get("properties") or {}).get("countDetails") or {}).get("scheduledMessageCount")]
-                         for q in sorted(queues, key=_dead_letters)]}})
-        topics = _get(client, f"{row['id']}/topics", version).get("value") or []
-        if topics:
-            sections.append({"title": f"Topics ({len(topics)})", "table": {
-                "columns": ["Topic", "Status", "Subscriptions", "Size (MB)"],
-                "rows": [[t.get("name"), (t.get("properties") or {}).get("status"),
-                          (t.get("properties") or {}).get("subscriptionCount"),
-                          round(((t.get("properties") or {}).get("sizeInBytes") or 0) / 2**20, 1)] for t in topics]}})
-    else:
-        hubs = _get(client, f"{row['id']}/eventhubs", version).get("value") or []
-        if hubs:
-            sections.append({"title": f"Event hubs ({len(hubs)})", "table": {
-                "columns": ["Event hub", "Status", "Partitions", "Retention (days)"],
-                "rows": [[h.get("name"), (h.get("properties") or {}).get("status"),
-                          (h.get("properties") or {}).get("partitionCount"),
-                          (h.get("properties") or {}).get("messageRetentionInDays")] for h in hubs]}})
+def _event_hubs(client, row):
+    hubs = _get(client, f"{row['id']}/eventhubs", client.api_version(row["id"])).get("value") or []
+    if not hubs:
+        return []
+    return [{"title": f"Event hubs ({len(hubs)})", "table": {
+        "columns": ["Event hub", "Status", "Partitions", "Retention (days)"],
+        "rows": [[h.get("name"), (h.get("properties") or {}).get("status"),
+                  (h.get("properties") or {}).get("partitionCount"),
+                  (h.get("properties") or {}).get("messageRetentionInDays")] for h in hubs]}}]
+
+
+# ------------------------------------------------------------- Service Bus
+
+STATUS_MEANS = {"Disabled": "nothing can send to it or read from it", "SendDisabled": "senders are refused",
+                "ReceiveDisabled": "nothing can read from it"}
+
+
+def _entity(kind, name, props):
+    """A queue, topic or subscription as the page shows it: counts, how full, when it was last used."""
+    counts = props.get("countDetails") or {}
+    size, max_mb = props.get("sizeInBytes"), props.get("maxSizeInMegabytes")
+    return {"kind": kind, "name": name, "props": props, "status": props.get("status"),
+            "active": counts.get("activeMessageCount"), "dead": counts.get("deadLetterMessageCount"),
+            "transfer_dead": counts.get("transferDeadLetterMessageCount"), "scheduled": counts.get("scheduledMessageCount"),
+            "full": size * 100 / (max_mb * 2**20) if size is not None and max_mb else None, "max_mb": max_mb,
+            "used": _moment(props.get("accessedAt"))}
+
+
+def _age(moment, now):
+    """"40 min", "3 h", "2 days"; None under a minute."""
+    minutes = int((now - moment).total_seconds() // 60)
+    if minutes < 1:
+        return None
+    if minutes < 120:
+        return f"{minutes} min"
+    return f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} days"
+
+
+def _ago(moment, now):
+    """"just now", "40 min ago", "12 days ago"; past 60 days the day itself, which reads better than a count."""
+    if moment is None:
+        return "never"
+    if (now - moment).days > 60:
+        return f"on {moment.date().isoformat()}"
+    age = _age(moment, now)
+    return f"{age} ago" if age else "just now"
+
+
+def _size(megabytes):
+    return f"{megabytes / 1024:g} GB" if megabytes >= 1024 else f"{megabytes:g} MB"
+
+
+def _full_text(entity):
+    return f"{entity['full']:.0f}% of {_size(entity['max_mb'])}" if entity["full"] is not None else None
+
+
+def _problems(entity, options, now):
+    """(status, urgency, what's wrong) for one entity, most urgent first (0): not Active, nearly full, a reader
+    that stopped, messages it couldn't forward, then dead letters (they stay until cleared, so they can be old)."""
+    found, status, full, idle = [], entity["status"], entity["full"], options["idle_minutes"]
+    if status not in (None, "Active"):
+        found.append((WARNING, 0, f"{status}: {STATUS_MEANS.get(status, 'not Active')}"))
+    if full is not None and full >= options["full_warning_percent"]:
+        found.append((CRITICAL if full >= options["full_critical_percent"] else WARNING, 1,
+                      f"{_full_text(entity)} full: senders are refused once it's full"))
+    if idle and entity["active"] and entity["used"] and (now - entity["used"]).total_seconds() > idle * 60:
+        found.append((WARNING, 2, f"{entity['active']:,} waiting, nothing sent or read for {_age(entity['used'], now)}: "
+                                  "is its reader running?"))
+    if entity["transfer_dead"]:
+        found.append((WARNING, 3, f"{entity['transfer_dead']:,} couldn't be forwarded"))
+    if entity["dead"]:
+        found.append((WARNING, 4, f"{entity['dead']:,} dead-lettered"))
+    return found
+
+
+ATTENTION_NOTES = {
+    3: "Couldn't be forwarded: messages it failed to pass on to the queue in Forwards to.",
+    4: "Dead-lettered: messages Service Bus gave up delivering, after the tries in Delivery rules below. They stay "
+       "until someone clears them, so a count can be old.",
+}
+
+
+def _attention(entities, options, now):
+    """One row per queue, topic or subscription, its problems joined: red first, then the most urgent problem, then
+    the most dead-lettered. What a dead letter is, is said once above the rows."""
+    rank, rows, kinds = {CRITICAL: 0, WARNING: 1}, [], set()
+    for entity in entities:
+        found = _problems(entity, options, now)
+        if not found:
+            continue
+        kinds |= {urgency for _, urgency, _ in found}
+        worst = min((status for status, _, _ in found), key=rank.get)
+        key = (rank[worst], min(urgency for _, urgency, _ in found), -(entity["dead"] or 0))
+        rows.append((key, {**fact(entity["name"], " · ".join(text for *_, text in found), worst), "kind": entity["kind"]}))
+    if not rows:
+        return {"title": "Needs attention", "facts": [
+            fact("Queues, topics and subscriptions", "nothing full, waiting unread, failing to forward or dead-lettered", HEALTHY)]}
+    note = " ".join(text for urgency, text in sorted(ATTENTION_NOTES.items()) if urgency in kinds)
+    return {"title": "Needs attention", "note": note, "facts": [row for _, row in sorted(rows, key=lambda r: r[0])]}
+
+
+def _lifetime(text):
+    """A message time to live: Azure writes "never" as about 29,000 years."""
+    match = re.match(r"^P(\d+)D", text or "")
+    return "never" if match and int(match.group(1)) > 36500 else duration(text)
+
+
+def _rules_row(entity):
+    props, ttl = entity["props"], _lifetime(entity["props"].get("defaultMessageTimeToLive"))
+    expired = ("never expire" if ttl == "never" else f"dead-lettered after {ttl}"
+               if props.get("deadLetteringOnMessageExpiration") else f"dropped after {ttl}")
+    tries = props.get("maxDeliveryCount")
+    return [f"{entity['kind']} {entity['name']}", f"{tries} tries" if tries else None, duration(props.get("lockDuration")),
+            expired, props.get("forwardTo"), props.get("forwardDeadLetteredMessagesTo") or "its own dead-letter queue"]
+
+
+def _subscriptions(client, namespace_id, topics, version):
+    """Each topic's subscriptions, read side by side: that's where a topic's messages wait and dead-letter."""
+    def read(topic):
+        return [_entity("Subscription", f"{topic} / {s.get('name')}", s.get("properties") or {})
+                for s in _list(client, f"{namespace_id}/topics/{topic}/subscriptions", version)]
+    with ThreadPoolExecutor(max_workers=SERVICE_BUS_PARALLEL) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, read, t["name"]) for t in topics]
+        return [entity for future in futures for entity in future.result()]
+
+
+def _most_dead_lettered(entity):
+    return -(entity["dead"] or 0)
+
+
+def _service_bus(client, row, options, now=None):
+    """`options`: the `servicebus` settings (how full is yellow or red, and how long unread counts as stuck)."""
+    now, version = now or datetime.now(timezone.utc), client.api_version(row["id"])
+    queues = sorted((_entity("Queue", q.get("name"), q.get("properties") or {})
+                     for q in _list(client, f"{row['id']}/queues", version)), key=_most_dead_lettered)
+    topics = [_entity("Topic", t.get("name"), t.get("properties") or {}) for t in _list(client, f"{row['id']}/topics", version)]
+    subs = sorted(_subscriptions(client, row["id"], topics, version), key=_most_dead_lettered)
+    if not (queues or topics):
+        return []
+    sections = [_attention(queues + topics + subs, options, now)]
+    if queues:
+        sections.append({"title": f"Queues ({len(queues)})", "table": {
+            "columns": ["Queue", "Status", "Active", "Dead-lettered", "Couldn't forward", "Scheduled", "Full", "Last used"],
+            "rows": [[q["name"], q["status"], q["active"], q["dead"], q["transfer_dead"], q["scheduled"], _full_text(q),
+                      _ago(q["used"], now)] for q in queues]}})
+    if topics:
+        sections.append({"title": f"Topics ({len(topics)})", "table": {
+            "columns": ["Topic", "Status", "Subscriptions", "Full", "Last used"],
+            "rows": [[t["name"], t["status"], t["props"].get("subscriptionCount"), _full_text(t), _ago(t["used"], now)]
+                     for t in topics]}})
+    if subs:
+        sections.append({"title": f"Topic subscriptions ({len(subs)})", "table": {
+            "columns": ["Topic / subscription", "Status", "Active", "Dead-lettered", "Couldn't forward", "Last used"],
+            "rows": [[s["name"], s["status"], s["active"], s["dead"], s["transfer_dead"], _ago(s["used"], now)] for s in subs]}})
+    if queues or subs:
+        sections.append({"title": "Delivery rules", "table": {
+            "columns": ["Queue or subscription", "Dead-lettered after", "Lock", "Expired messages", "Forwards to",
+                        "Dead letters go to"],
+            "rows": [_rules_row(e) for e in queues + subs]}})
     return sections
 
 
@@ -357,8 +508,7 @@ HANDLERS = {
     "microsoft.cache/redis": _redis,
     "microsoft.documentdb/databaseaccounts": _cosmos,
     "microsoft.storage/storageaccounts": _storage,
-    "microsoft.servicebus/namespaces": _messaging,
-    "microsoft.eventhub/namespaces": _messaging,
+    "microsoft.eventhub/namespaces": _event_hubs,
     "microsoft.keyvault/vaults": _key_vault,
     "microsoft.compute/virtualmachines": _vm,
     "microsoft.dbforpostgresql/flexibleservers": _flexible_server,
@@ -368,12 +518,7 @@ HANDLERS = {
 }
 
 
-def _dead_letters(queue):
-    """Sort key: the most dead-lettered queue first."""
-    return -(((queue.get("properties") or {}).get("countDetails") or {}).get("deadLetterMessageCount") or 0)
-
-
-def details(client, resource_id, expiry_warning_days=CERT_WARN_DAYS, expiry_critical_days=7):
+def details(client, resource_id, expiry_warning_days=CERT_WARN_DAYS, expiry_critical_days=7, service_bus=None):
     try:
         row = _row(client, resource_id)
     except ArmError as error:
@@ -387,6 +532,8 @@ def details(client, resource_id, expiry_warning_days=CERT_WARN_DAYS, expiry_crit
     try:
         if row["type"] == "microsoft.keyvault/vaults":
             sections += _key_vault(client, row, expiry_warning_days, expiry_critical_days)
+        elif row["type"] == "microsoft.servicebus/namespaces":
+            sections += _service_bus(client, row, service_bus or config.DEFAULTS["servicebus"])
         elif handler:
             sections += handler(client, row)
     except ArmError as error:

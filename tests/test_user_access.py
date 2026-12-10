@@ -199,7 +199,7 @@ def test_single_cluster_check_only_checks_that_cluster(monkeypatch):
 
     seen = {}
 
-    def fleet(client, subscriptions, groups=None, with_detectors=False, progress=None, only_id=None, leftover_hours=24):
+    def fleet(client, subscriptions, groups=None, with_detectors=False, progress=None, only_id=None, leftover_hours=24, kube_settings=None):
         seen.update(subscriptions=subscriptions, groups=groups, only_id=only_id, detectors=with_detectors)
         return {"clusters": 1, "rows": [], "counts": {}}
 

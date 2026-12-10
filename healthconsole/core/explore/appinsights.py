@@ -166,7 +166,8 @@ def _group_key(resource_id):
     return f"{parts[2].lower()}/{parts[4].lower()}"
 
 
-# ------------------------------------------------------------------ Triage: failure spikes from metrics
+# ------------------------------------------------------------------ Triage: failing now, from metrics
+FAILING_TITLE = "App Insights: failing now"
 MAX_COMPONENTS = 1000  # Triage's card measures every component; this only bounds a huge tenant
 METRICS = "requests/count,requests/failed,exceptions/count"
 TREND_HOURS = 24
@@ -227,61 +228,39 @@ RULES = {"failed_min": 5, "failed_rate_points": 1, "exceptions_min": 10, "except
          "critical_rate_percent": 20, "critical_failed_min": 20}  # settings' appinsights.*, when none are given
 
 
-def failing_more(failed, rate, rate_wk, rules=None):
-    """The failure rule shared by the spike card, Investigate and Path's requests hop (appinsights.* settings)."""
-    r = {**RULES, **(rules or {})}
-    return failed >= r["failed_min"] and (rate_wk is None or (rate or 0) > rate_wk + r["failed_rate_points"])
-
-
-def failing_critical(failed, rate, rules=None):
-    r = {**RULES, **(rules or {})}
-    return (rate or 0) >= r["critical_rate_percent"] and failed >= r["critical_failed_min"]
-
-
-def assess(counts, rules=None):
-    """(status, detail, causes) when failures or exceptions are up on last week, else None; causes names which
-    ("failed", "exceptions")."""
+def verdict(counts, rules=None):
+    """(status, detail, causes) when a component is failing now (its last hour, whatever last week did), else None.
+    Red when it fails a lot or more than last week; `causes` name the settings that decided it (docs/features/settings.md)."""
     r = {**RULES, **(rules or {})}
     (total, total_wk), (failed, failed_wk), (exc, exc_wk) = (counts.get(m, (0, 0)) for m in METRICS.split(","))
     rate, rate_wk = pct(failed, total), pct(failed_wk, total_wk)
-    failing = failing_more(failed, rate, rate_wk, r)
-    throwing = exc >= r["exceptions_min"] and exc >= r["exceptions_percent"] / 100 * exc_wk
+    failing, throwing = failed >= r["failed_min"], exc >= r["exceptions_min"]
     if not failing and not throwing:
         return None
+    lot = failing and (rate or 0) >= r["critical_rate_percent"] and failed >= r["critical_failed_min"]
+    up = failing and rate_wk is not None and (rate or 0) > rate_wk + r["failed_rate_points"]
+    exc_up = throwing and exc >= r["exceptions_percent"] / 100 * exc_wk
     parts = []
     if failing:
-        parts.append(f"failing more: {rate}% of requests vs {rate_wk if rate_wk is not None else 0}% last week "
-                     f"({failed:,} of {total:,} failed)")
+        parts.append(f"{failed:,} of {total:,} requests failed ({rate if rate is not None else 0}%), "
+                     f"{rate_wk if rate_wk is not None else 0}% the same hour last week{', up' if up else ''}")
     if throwing:
-        parts.append(f"exceptions {exc / exc_wk:.1f}× last week ({exc:,} vs {exc_wk:,})" if exc_wk
-                     else f"exceptions: {exc:,}, none last week")
-    critical = failing and failing_critical(failed, rate, r)
-    causes = [name for name, hit in (("failed", failing), ("exceptions", throwing)) if hit]
-    return ("critical" if critical else "warning"), "; ".join(parts), causes
-
-
-def steady(counts, rules=None):
-    """("warning", detail, ["steady"]) when a component fails a lot but no more than last week: `assess` only sees
-    change, so an app failing 70% of its requests every hour would read as fine. Same critical rate and count."""
-    r = {**RULES, **(rules or {})}
-    (total, _), (failed, failed_wk), _ = (counts.get(m, (0, 0)) for m in METRICS.split(","))
-    rate, rate_wk = pct(failed, total), pct(failed_wk, (counts.get(METRICS.split(",")[0]) or (0, 0))[1])
-    if not failing_critical(failed, rate, r):
-        return None
-    return ("warning", f"failing a lot, as last week: {rate}% of requests ({failed:,} of {total:,} failed), "
-                       f"last week {rate_wk if rate_wk is not None else 0}%", ["steady"])
+        parts.append(f"{exc:,} exceptions, {exc_wk:,} the same hour last week{', up' if exc_up else ''}")
+    causes = [name for name, hit in (("failed", failing), ("exceptions", throwing), ("critical_rate", lot),
+                                     ("up", up), ("exceptions_up", exc_up)) if hit]
+    return ("critical" if lot or up or exc_up else "warning"), "; ".join(parts), causes
 
 
 def summary(counts, rules=None):
-    """One component's last hour against the same hour last week, its verdict (worse than last week, else failing a
-    lot as last week) and 24 h trend, from last_hour. Triage's spike card uses `assess` alone: it is about change."""
+    """One component's last hour against the same hour last week, its verdict and 24 h trend, from last_hour: the
+    same rule Triage's card lists by."""
     (total, total_wk), (failed, failed_wk), (exceptions, exceptions_wk) = (counts.get(m, (0, 0)) for m in METRICS.split(","))
-    verdict = assess(counts, rules) or steady(counts, rules)
+    found = verdict(counts, rules)
     return {"requests": total, "failed": failed, "failed_pct": pct(failed, total), "exceptions": exceptions,
             "week": {"requests": total_wk, "failed": failed_wk, "failed_pct": pct(failed_wk, total_wk),
                      "exceptions": exceptions_wk},
-            "status": verdict[0] if verdict else None, "why": verdict[1] if verdict else "",
-            "causes": verdict[2] if verdict else [], "trend": (counts.get("trend") or {}).get("requests/failed", [])}
+            "status": found[0] if found else None, "why": found[1] if found else "",
+            "causes": found[2] if found else [], "trend": (counts.get("trend") or {}).get("requests/failed", [])}
 
 
 def measure(client, component_id, rules=None):
@@ -313,30 +292,30 @@ def last_hour(client, rows):
         return list(pool.map(read, rows))
 
 
-def spikes(client, subscriptions, rg_clause="", rules=None):
-    """The Triage card: components in scope whose last hour fails or throws more than the same hour last week."""
+def failing(client, subscriptions, rg_clause="", rules=None):
+    """The Triage card: components in scope failing or throwing now (`verdict`), red first."""
     rows = client.query("Resources | where type =~ 'microsoft.insights/components'"
                         f" | project id, name, type, kind, resourceGroup, subscriptionId{rg_clause} | order by name asc",
                         subscriptions=list(subscriptions) or None)
     checked = rows[:MAX_COMPONENTS]
     items, unread = [], 0
     for row, counts, error in last_hour(client, checked):
-        verdict = assess(counts, rules) if counts is not None else None
+        found = verdict(counts, rules) if counts is not None else None
         if error:
             unread += 1
-        elif verdict:
+        elif found:
             items.append({"id": row["id"], "name": row["name"], "display_type": "Application Insights",
                           "resource_group": row.get("resourceGroup") or "",
                           "subscription_id": (row.get("subscriptionId") or "").lower(),
-                          "status": verdict[0], "detail": verdict[1]})
+                          "status": found[0], "detail": found[1]})
     items.sort(key=lambda i: (i["status"] != "critical", i["name"].lower()))
     notes = []
     if len(rows) > MAX_COMPONENTS:
         notes.append(f"Checked {MAX_COMPONENTS} of {len(rows)} components in scope (alphabetically); narrow the scope to check the rest.")
     if unread:
         notes.append(f"{unread} component(s) couldn't be read (no access or no metrics).")
-    return {"key": "appinsights", "title": "App Insights: failure spikes",
-            "description": "Last hour's failed requests or exceptions up on the same hour last week",
+    return {"key": "appinsights", "title": FAILING_TITLE,
+            "description": "Components with failed requests or exceptions in the last hour; the same hour last week alongside",
             "items": items, "error": " ".join(notes) or None, "checked": len(checked), "total": len(rows),
             "rules": {**RULES, **(rules or {})},
             "status": next((s for s in ("critical", "warning") if any(i["status"] == s for i in items)), None)}

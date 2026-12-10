@@ -446,3 +446,16 @@ def test_the_overview_is_done_only_once_last_month_is_in_too(tmp_path, quick_wat
     result = cost.overview(FakeClient(posts={"CostManagement/query": slow_last_month}), [SUB], store_at(tmp_path), today=TODAY)
     sub = result["subscriptions"][0]
     assert result["done"] and sub["last_month_same_days"] == 13 * 11 and sub["month"]["last_month"] == 31 * 11
+
+
+def test_a_scope_without_a_subscription_is_refused_with_its_reason(tmp_path):
+    """Query and JSON body go through one check (`required_scope`); a route can add why it needs one."""
+    settings = config.load(tmp_path / "none.yaml")
+    app = Flask("test", static_folder=None)
+    app.register_blueprint(create_blueprint(lambda tenant: FakeClient(), settings, config_file=tmp_path / "c.yaml", authorize=lambda: None))
+    web = app.test_client()
+    for answer in (web.get("/api/cost/waste"), web.get("/api/security"), web.post("/api/cost", json={})):
+        assert answer.status_code == 400 and answer.get_json()["error"] == "Pick at least one subscription."
+    user = {"id": "00000000-0000-0000-0000-000000000001"}
+    answer = web.post("/api/access/user", json={"user": user, "subscriptions": []})
+    assert answer.status_code == 400 and answer.get_json()["error"].startswith("Pick at least one subscription in the Scope bar: roles")

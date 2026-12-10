@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 from ..health import METRICS_API_VERSION
+from ..times import iso_z
 
 RANGES = {  # label -> (window, grain)
     "1h": (timedelta(hours=1), "PT1M"),
@@ -33,14 +34,10 @@ def definitions(client, resource_id):
     return sorted(out, key=lambda m: m["label"].lower())
 
 
-def _iso(moment):
-    return moment.isoformat().replace("+00:00", "Z")
-
-
 def read(client, resource_id, metric, aggregation, start, end, grain, namespace=None, metric_filter=None, top=None):
     """(payload, [{"label", "points": [[time, value], ...]}]) for one metric: the one read every chart and check uses.
     Azure answers 400 for a metric/aggregation/filter it doesn't offer; the payload is then empty."""
-    params = {"metricnames": metric, "aggregation": aggregation, "timespan": f"{_iso(start)}/{_iso(end)}", "interval": grain}
+    params = {"metricnames": metric, "aggregation": aggregation, "timespan": f"{iso_z(start)}/{iso_z(end)}", "interval": grain}
     if namespace:
         params["metricnamespace"] = namespace
     if metric_filter:

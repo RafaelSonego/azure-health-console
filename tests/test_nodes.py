@@ -59,6 +59,15 @@ def test_each_node_lists_its_pods_and_the_events_of_both():
     assert c["pod_list"] == [] and c["events"] == [] and c["pods"]["not_ready"] == 0
 
 
+def test_pods_no_node_holds_yet_are_listed_so_the_overview_counts_them_like_triage():
+    now = datetime(2026, 12, 1, 10, 30, tzinfo=timezone.utc)
+    pods = [named(pod(None, phase="Pending"), "waiting"), named(pod("a", phase="Pending"), "placed"),
+            named(pod(None, phase="Succeeded"), "done")]
+    (row,) = aks.unplaced_pods(pods, 24, now)
+    assert row["pod"] == "waiting" and row["workload"] == "Deployment/web" and not row["leftover"]
+    assert sum(p["pods"] for p in aks.pod_readiness(pods, 24, now)) == 2  # Triage's count: the same two pods
+
+
 def test_node_rows():
     nodes = [node("a"), node("b", ready=False, reason="KubeletNotReady"), node("c", pressure="MemoryPressure"),
              node("d", cordoned=True, taints=[{"key": "gpu", "value": "true", "effect": "NoSchedule"}]),

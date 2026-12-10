@@ -125,7 +125,10 @@ def fmem(v):
 NOW, CONFIG = "now", "config"
 
 
-def finding(sev, cat, problem, why="", action="", ns="", workload="", container="", kind=NOW, signal="", basis=None):
+PENDING_NAMED = 10  # pods a cluster-wide Pending finding names, so a person can open each one
+
+
+def finding(sev, cat, problem, why="", action="", ns="", workload="", container="", kind=NOW, signal="", basis=None, pods=None):
     """`kind` is NOW (happening at this moment) or CONFIG (a setup risk); a CONFIG finding is yellow at
     most, since healthy clusters often have them."""
     if kind == CONFIG and sev == "HIGH":
@@ -133,7 +136,8 @@ def finding(sev, cat, problem, why="", action="", ns="", workload="", container=
     return {"severity": sev, "category": cat, "problem": problem, "why": why, "action": action,
             "namespace": ns, "workload": workload, "container": container, "kind": kind,
             **({"signal": signal} if signal else {}),  # `signal`: what Container Insights also counts (restarts, oom)
-            **({"rule": basis} if basis else {})}
+            **({"rule": basis} if basis else {}),
+            **({"pods": pods} if pods else {})}  # [{namespace, pod}]: the pods behind a cluster-wide count
 
 
 # ------------------------------------------------------------------ workloads
@@ -537,10 +541,11 @@ def capacity(nodes, pods, node_metrics, cfg, profiles=None):
         pool["alloc_mem"] += parse_mem(n["status"]["allocatable"]["memory"])
         if not any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"].get("conditions", [])):
             pool["not_ready"] += 1
-    pending = 0
+    pending = []
     for pod in pods:
         phase = pod.get("status", {}).get("phase")
-        pending += phase == "Pending"
+        if phase == "Pending":
+            pending.append({"namespace": pod["metadata"].get("namespace", ""), "pod": pod["metadata"].get("name", "")})
         if phase not in ("Running", "Pending"):
             continue
         cpu, mem = pod_requests(pod["spec"])
@@ -557,9 +562,11 @@ def capacity(nodes, pods, node_metrics, cfg, profiles=None):
 
     f = []
     if pending:
-        f.append(finding("HIGH", "capacity", f"{pending} pod(s) are Pending",
+        f.append(finding("HIGH", "capacity", f"{len(pending)} pod(s) are Pending",
                          "pods that cannot be placed do not serve traffic",
-                         "Check FailedScheduling events for the reason.", basis=rule(KUBERNETES, "lifecycle")))
+                         "Open the pod: its events say why it can't be placed (FailedScheduling).", basis=rule(KUBERNETES, "lifecycle"),
+                         pods=sorted(pending, key=lambda p: (p["namespace"], p["pod"]))[:PENDING_NAMED]))
+        f[-1]["pods_more"] = max(0, len(pending) - PENDING_NAMED)
     not_ready = sum(p["not_ready"] for p in pools.values())
     if not_ready:
         f.append(finding("HIGH", "capacity", f"{not_ready} node(s) are NotReady",
@@ -882,5 +889,7 @@ def analyze(objs, pods, replicasets, jobs, hpas, pdbs, nodes, pod_metrics, node_
             "pools": pool_rows, "pool_requests_warn": cfg.pool_requests, "usage_available": bool(pod_metrics),
             "not_running": not_running(pods, in_scope), "pod_rows": pod_rows(pods, pod_owner, in_scope),
             "job_rows": job_rows(jobs, in_scope),
-            "top": top_consumers(pods, pod_metrics, pod_owner, in_scope, node_pool={n["metadata"]["name"]: _pool_of(n) for n in nodes}),
+            "top": {**top_consumers(pods, pod_metrics, pod_owner, in_scope, node_pool={n["metadata"]["name"]: _pool_of(n) for n in nodes}),
+                    "cpu_idle": cfg.cpu_idle,  # the per-container rule, so the list and the findings agree
+                    "cpu_idle_rule": rule(THRESHOLD, "aks-resources", "cpu_idle_percent", f"under {cfg.cpu_idle:.0%} of the request")},
             "system_namespaces": [{"namespace": ns, "why": why} for ns, why in sorted(system.items())]}

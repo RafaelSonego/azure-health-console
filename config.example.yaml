@@ -95,6 +95,12 @@ network:
   subnet_warning_percent: 80   # share of a subnet's usable IPs in use that turns it yellow
   subnet_critical_percent: 90  # ...and red
 
+# A Service Bus namespace's page (Details tab): Needs attention.
+servicebus:
+  full_warning_percent: 80     # a queue or topic this full (% of its maximum size) turns yellow
+  full_critical_percent: 95    # ...and red; once full, senders get QuotaExceeded
+  idle_minutes: 60             # messages waiting and nothing sent or read for this long: its reader may be down; 0 = off
+
 # ---------------------------------------------------------------- AKS
 aks:
   # Local kubeconfig contexts are tried first: $KUBECONFIG (or ~/.kube/config) and

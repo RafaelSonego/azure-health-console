@@ -24,23 +24,45 @@ const instanceText = (i) => (i.instance === "" ? "The scale set as a whole" : i.
 
 function scaleSetHealthHtml(data, id) {
   const days = data.days || 30, history = data.history || [], instances = data.instances || [], gone = data.gone || [];
+  const azure = [...instances, ...gone].filter((r) => (r.azure || []).length);
+  return `${noticesHtml(data.errors)}${data.partial ? noticeHtml("The Activity Log had more events than were read: the oldest days may miss some instances' events.") : ""}
+    <p>${scaleSetNowHtml(data.now)}${azure.length ? `<br>${pill("warning")} Azure raised events itself about ${azure.map((r) => `<strong>${esc(r.name)}</strong>${gone.includes(r) ? " (removed since)" : ""}`).join(", ")}` : ""}</p>
+    <h4>Instances now</h4>${instancesTable(instances, days)}
+    ${gone.length ? removedHtml(gone, days) : ""}
+    <h4>Day by day <span class="muted">(last ${fmt(days)} days)</span></h4>${scaleSetHistoryHtml(history, days, id)}`;
+}
+
+// What Resource Health says about the scale set now: what you came for, ahead of its history.
+function scaleSetNowHtml(now) {
+  if (!now) return '<span class="muted">Resource Health gave no state for it now.</span>';
+  const status = UNDER_STATE[now.state] || "unknown";
+  return `${pill(status)} <strong>${now.state === "Available" ? "Available now" : `${esc(now.state)} now`}</strong>${now.since
+    ? ` <span class="muted">· since ${agoHtml(now.since)}</span>` : ""}${now.summary ? `<br><span class="muted">${esc(now.summary)}</span>` : ""}`;
+}
+
+// Instances replaced in these days: one row each, folded, since they're often many and none of them runs now.
+function removedHtml(gone, days) {
+  const azure = gone.filter((g) => (g.azure || []).length).length;
+  return `<h4 data-fold>Removed since <span class="muted">(${fmt(gone.length)} instance${gone.length === 1 ? "" : "s"} replaced in ${fmt(days)} days${azure ? `, ${fmt(azure)} after Azure's own events` : ""})</span></h4>
+    ${table(["Instance (node)", `Health events, ${days} days`, "Raised by Azure"], gone.map((g) => [markup(`<strong>${esc(g.name)}</strong>`),
+      markup(fmt(g.events || 0)), markup(azureCell(g.azure))]), "scale-set-removed")}`;
+}
+
+function scaleSetHistoryHtml(history, days, id) {
   const bad = history.filter((d) => d.worst === "critical" || d.worst === "warning");
   const events = history.reduce((n, d) => n + d.count, 0);
-  const azure = [...instances, ...gone].filter((r) => (r.azure || []).length);
-  const how = kubeHowButton("scale-set", scaleSetHow(id));
   const head = bad.length
     ? `${pill(bad.some((d) => d.worst === "critical") ? "critical" : "warning")} <strong>Its health changed on ${fmt(bad.length)} of the last ${fmt(days)} days</strong>
       <span class="muted">· ${fmt(events)} health event${events === 1 ? "" : "s"}</span>`
     : `<span class="ok">✓ No health problem in the last ${fmt(days)} days</span>`;
-  return `${noticesHtml(data.errors)}${data.partial ? noticeHtml("The Activity Log had more events than were read: the oldest days may miss some instances' events.") : ""}
-    <p>${head} ${how}${azure.length ? `<br>${pill("warning")} Azure raised events itself about ${azure.map((r) => `<strong>${esc(r.name)}</strong>${gone.includes(r) ? " (removed since)" : ""}`).join(", ")}` : ""}
+  return `<p>${head} ${kubeHowButton("scale-set", scaleSetHow(id))}
       <br><span class="muted">A health event is Azure noting a change, such as one virtual machine becoming unavailable. Days are in UTC, like the portal's.</span></p>
-    ${gone.length ? `<h4>Removed since</h4><p class="muted">Instances replaced in these ${fmt(days)} days, often after the very events Azure raised about them.</p>
-      ${gone.map((g) => `<h5>${esc(g.name)} <span class="muted">· ${fmt(g.events)} health event${g.events === 1 ? "" : "s"}</span></h5>${(g.azure || []).length ? azureEventsTable(g.azure) : '<p class="muted">None raised by Azure itself.</p>'}`).join("")}` : ""}
-    <h4>Instances now</h4>${instancesTable(instances, days)}
-    <h4>Day by day</h4>${history.length ? `<p class="muted">Newest first, only days with something. Open a day to see which instance and what happened.</p>
+    ${history.length ? `<p class="muted">Newest first, only days with something. Open a day to see which instance and what happened.</p>
       ${history.map(dayHtml).join("")}` : `<p class="muted">Nothing in the last ${fmt(days)} days.</p>`}`;
 }
+
+const azureCell = (azure) => ((azure || []).length ? `<details><summary class="txt-warning">${esc(azure[0].title)}${azure.length > 1 ? ` +${azure.length - 1}` : ""}</summary>${azureEventsTable(azure)}</details>`
+  : '<span class="muted">nothing</span>');
 
 function instancesTable(rows, days) {
   return table(["Instance (node)", "Power", "Health now", `Health events, ${days} days`, "Raised by Azure"], rows.map((r) => [
@@ -48,7 +70,7 @@ function instancesTable(rows, days) {
     markup(r.power === "running" ? esc(r.power) : `<span class="txt-warning">${esc(r.power || "unknown")}</span>`),
     markup(r.health ? `<span class="${r.health === "Available" ? "ok" : "txt-critical"}" title="${esc(r.health_summary || "")}">${esc(r.health)}</span>` : '<span class="muted">–</span>'),
     markup(fmt(r.events || 0)),
-    markup((r.azure || []).length ? `<details><summary class="txt-warning">${esc(r.azure[0].title)}${r.azure.length > 1 ? ` +${r.azure.length - 1}` : ""}</summary>${azureEventsTable(r.azure)}</details>` : '<span class="muted">nothing</span>')]),
+    markup(azureCell(r.azure))]),
   "scale-set-instances");
 }
 

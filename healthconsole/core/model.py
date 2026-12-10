@@ -10,6 +10,14 @@ UNKNOWN = "unknown"
 INFO = "info"
 
 _RANK = {CRITICAL: 3, WARNING: 2, HEALTHY: 1}
+UNITS = {"Percent": "%", "MilliSeconds": " ms", "Seconds": " s", "Bytes": " B", "BytesPerSecond": " B/s",
+         "CountPerSecond": "/s", "Count": ""}
+
+
+def amount(value, unit=""):
+    """A metric value as a person reads it: "99%", "1,240", "0.5 ms"."""
+    number = f"{value:,.2f}".rstrip("0").rstrip(".") if isinstance(value, float) else f"{value:,}"
+    return number + UNITS.get(unit, f" {unit}" if unit else "")
 
 
 def worst(statuses):
@@ -39,6 +47,16 @@ class Signal:
     label: str = ""  # Azure's display name for a metric ("Overall Vault Saturation" for SaturationShoebox)
     aggregation: str = ""  # a metric's: how its points over the window were combined
     window_minutes: int | None = None  # a metric's look-back
+    crossed: str = ""  # the line a metric crossed, in words: "red above 90%", "alert rule 'cpu-high': above 80"
+
+    def why(self):
+        """What's wrong in one line: a metric by its own name, its value and the line it crossed; else as it says."""
+        if not self.aggregation or self.value is None:
+            return f"{self.name}: {self.detail}" if self.detail else self.name
+        week = f"{amount(self.baseline, self.unit)} a week ago" if self.baseline is not None else ""
+        reasons = "; ".join(filter(None, [self.crossed, week]))
+        name = self.label or self.name.split(" (")[0]
+        return f"{name}: {amount(self.value, self.unit)}" + (f" ({reasons})" if reasons else "")
 
 
 @dataclass
@@ -63,7 +81,7 @@ class Node:
 
     def to_dict(self):
         data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "properties"}
-        data["signals"] = [asdict(signal) for signal in self.signals]
+        data["signals"] = [{**asdict(signal), "why": signal.why()} for signal in self.signals]
         return data
 
     def problems(self):

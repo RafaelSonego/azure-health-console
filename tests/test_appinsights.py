@@ -117,34 +117,44 @@ def test_link_prefers_the_hidden_link_tag_then_an_exact_name_then_asks():
 
 
 @pytest.mark.parametrize("counts,expected", [
-    ({"requests/count": (100, 100), "requests/failed": (30, 1), "exceptions/count": (0, 0)}, "critical"),
-    ({"requests/count": (100, 100), "requests/failed": (6, 1), "exceptions/count": (0, 0)}, "warning"),
-    ({"requests/count": (100, 100), "requests/failed": (6, 6), "exceptions/count": (0, 0)}, None),
-    ({"requests/count": (100, 100), "requests/failed": (4, 0), "exceptions/count": (0, 0)}, None),
-    ({"requests/count": (0, 0), "requests/failed": (0, 0), "exceptions/count": (40, 10)}, "warning"),
-    ({"requests/count": (0, 0), "requests/failed": (0, 0), "exceptions/count": (40, 30)}, None),
+    ({"requests/count": (100, 100), "requests/failed": (30, 1), "exceptions/count": (0, 0)}, "critical"),  # a lot, and up
+    ({"requests/count": (100, 100), "requests/failed": (6, 1), "exceptions/count": (0, 0)}, "critical"),  # 6% vs 1%: up
+    ({"requests/count": (100, 100), "requests/failed": (6, 6), "exceptions/count": (0, 0)}, "warning"),  # failing, as before
+    ({"requests/count": (100, 100), "requests/failed": (4, 0), "exceptions/count": (0, 0)}, None),  # under failed_min
+    ({"requests/count": (0, 0), "requests/failed": (0, 0), "exceptions/count": (40, 10)}, "critical"),  # 4× last week
+    ({"requests/count": (0, 0), "requests/failed": (0, 0), "exceptions/count": (40, 30)}, "warning"),  # throwing, as before
+    ({"requests/count": (0, 0), "requests/failed": (0, 0), "exceptions/count": (9, 0)}, None),  # under exceptions_min
 ])
-def test_spike_rule(counts, expected):
-    verdict = appinsights.assess(counts)
-    assert (verdict[0] if verdict else None) == expected
+def test_failing_now_rule(counts, expected):
+    found = appinsights.verdict(counts)
+    assert (found[0] if found else None) == expected
 
 
-def test_an_exceptions_spike_names_exceptions_as_its_only_cause():
-    status, _, causes = appinsights.assess({"requests/count": (796, 639), "requests/failed": (0, 0),
-                                            "exceptions/count": (240, 0)})
-    assert status == "warning" and causes == ["exceptions"]
+def test_failing_less_than_last_week_is_still_listed():
+    # 100,000 failed now against 1,000,000 last week: better, but still failing now
+    found = appinsights.verdict({"requests/count": (5_000_000, 5_000_000), "requests/failed": (100_000, 1_000_000),
+                                 "exceptions/count": (0, 0)})
+    assert found[0] == "warning" and found[2] == ["failed"]
+    assert found[1] == "100,000 of 5,000,000 requests failed (2.0%), 20.0% the same hour last week"
+
+
+def test_exceptions_alone_name_exceptions_and_why_red():
+    status, why, causes = appinsights.verdict({"requests/count": (796, 639), "requests/failed": (0, 0),
+                                               "exceptions/count": (240, 0)})
+    assert status == "critical" and causes == ["exceptions", "exceptions_up"]
+    assert why == "240 exceptions, 0 the same hour last week, up"
 
 
 def series(*counts):
     return {"timeseries": [{"data": [{"count": c} for c in counts]}]}
 
 
-def test_spikes_card_reads_last_and_week_buckets_and_counts_what_it_could_not_read():
+def test_failing_card_reads_last_and_week_buckets_and_counts_what_it_could_not_read():
     metrics = {"shop-appi": {"value": [{"name": {"value": "requests/count"}, **series(100, 0, 100)},
                                        {"name": {"value": "requests/failed"}, **series(1, 0, 30)},
                                        {"name": {"value": "exceptions/count"}, **series(0, 0, 0)}]}}
     rows = [component("shop-appi"), component("quiet-appi"), component("secret-appi")]
-    card = appinsights.spikes(GraphClient(rows, metrics, fail=("secret-appi",)), ["s"])
+    card = appinsights.failing(GraphClient(rows, metrics, fail=("secret-appi",)), ["s"])
     assert [(i["name"], i["status"]) for i in card["items"]] == [("shop-appi", "critical")]
     assert card["status"] == "critical" and card["checked"] == 3 and "1 component(s) couldn't be read" in card["error"]
 
@@ -153,17 +163,17 @@ def counts_of(total, total_wk, failed, failed_wk, exc=0, exc_wk=0):
     return {"requests/count": (total, total_wk), "requests/failed": (failed, failed_wk), "exceptions/count": (exc, exc_wk)}
 
 
-def test_a_component_failing_a_lot_as_last_week_is_amber_with_its_reason():
+def test_a_component_failing_a_lot_as_last_week_is_red_with_its_reason():
     same = counts_of(2_000, 2_000, 1_500, 1_520, 900, 900)  # 75.0% now, 76.0% last week
-    assert appinsights.assess(same) is None  # the spike rule sees no change
     found = appinsights.summary(same)
-    assert (found["status"], found["causes"]) == ("warning", ["steady"])
-    assert found["why"].startswith("failing a lot, as last week: 75.0% of requests (1,500 of 2,000 failed)")
-    assert appinsights.summary(counts_of(1000, 1000, 100, 100))["status"] is None  # 10% stays under the critical rate
+    assert (found["status"], found["causes"]) == ("critical", ["failed", "exceptions", "critical_rate"])
+    assert found["why"].startswith("1,500 of 2,000 requests failed (75.0%), 76.0% the same hour last week;")
+    assert appinsights.summary(counts_of(1000, 1000, 100, 100))["status"] == "warning"  # 10%: listed, under the red rate
 
 
 def test_the_reason_says_what_moved_against_last_week():
     more = appinsights.summary(counts_of(100, 50, 60, 10))
-    assert more["status"] == "critical" and more["why"] == "failing more: 60.0% of requests vs 20.0% last week (60 of 100 failed)"
+    assert more["status"] == "critical" and more["why"] == "60 of 100 requests failed (60.0%), 20.0% the same hour last week, up"
     throwing = appinsights.summary(counts_of(1_000, 1_000, 50, 300, 300, 100))
-    assert throwing["status"] == "warning" and throwing["why"] == "exceptions 3.0× last week (300 vs 100)"
+    assert throwing["status"] == "critical" and throwing["why"] == (
+        "50 of 1,000 requests failed (5.0%), 30.0% the same hour last week; 300 exceptions, 100 the same hour last week, up")
