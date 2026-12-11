@@ -164,9 +164,66 @@ def add_rows(result, rows, errors=()):
     return result
 
 
-def aks_fleet(client, subscriptions, group_keys=None, with_detectors=False, progress=None, only_id=None, leftover_hours=24):
-    """Every cluster: power, provisioning, version, pools at max, pods by phase, optionally detectors. `only_id`
-    checks just that cluster (a cluster's own page)."""
+NO_READINESS = "pods not checked for readiness, only Azure's counts of failed and pending ones"
+
+
+def _pods_from_kubernetes(client, cluster_id, row, leftover_hours, kube_settings):
+    """Pods not ready now, by the rule the cluster's page counts by; False when the Kubernetes API can't be read, which
+    leaves the cluster unknown: Azure's pod counts (the fallback) can't see a pod that runs but isn't ready."""
+    k, why = aks._connect(client, cluster_id, kube_settings)
+    if k is None:
+        row["problems"].append((UNKNOWN, f"{NO_READINESS}: the Kubernetes API couldn't be reached from this computer "
+                                         f"(a private cluster needs its network, such as a VPN): {str(why).splitlines()[0]}"))
+        return False
+    data, failed = aks.read_lists(k, ["pods"])
+    if "pods" in failed:
+        row["problems"].append((UNKNOWN, f"{NO_READINESS}: {str(failed['pods']).splitlines()[0]}"))
+        return False
+    found = aks.pod_readiness(data["pods"], leftover_hours)
+    if found:
+        where = ", ".join(f"{r['namespace']} ({r['pods']})" for r in found[:3]) + (f" +{len(found) - 3} namespaces" if len(found) > 3 else "")
+        count = sum(r["pods"] for r in found)
+        row["problems"].append((CRITICAL, f"{count} pod{'' if count == 1 else 's'} not ready: {where}"))
+    return True
+
+
+def _pods_from_metric(client, cluster_id, row, leftover_hours):
+    """Pods by phase from the metric every AKS cluster emits: Pending, Unknown and newly Failed ones."""
+    try:
+        phases = aks.pod_phases(client, cluster_id)
+        for phase in phases:
+            if phase["phase"] in aks.PROBLEM_PHASES and phase["phase"] != "Failed":
+                row["problems"].append((WARNING, f"{phase['pods']} {phase['phase'].lower()} in {phase['namespace']}"))
+        for f in aks.failed_split(client, cluster_id, phases, leftover_hours):
+            text = f"{f['pods']} failed in {f['namespace']}"
+            row["problems"].append((WARNING, text if f["new"] == f["pods"] else f"{text}, {f['new']} in the last {leftover_hours} h")
+                                   if f["new"] else (INFO, f"{text}, none in the last {leftover_hours} h: left over"))
+    except ArmError as error:
+        row["problems"].append((UNKNOWN, f"pods: {str(error).splitlines()[0]}"))
+
+
+def _node_vm_events(client, cluster_id, row):
+    """Azure's own events about the node VMs (a failing server, a move it has dated), as the cluster's page shows them."""
+    host = aks.host_events(client, cluster_id)
+    if not host.get("available", True):
+        row["problems"].append((UNKNOWN, f"node VMs' events from Azure: {host.get('reason') or 'not read'}"))
+        return
+    here = {name: v for name, v in (host.get("nodes") or {}).items() if not v.get("gone")}
+    for name, v in here.items():
+        due = next((e["deadline"] for e in v["events"] if e.get("deadline") and not e.get("deadline_passed")), None)
+        if due:
+            when = datetime.fromisoformat(due.replace("Z", "+00:00")).strftime("%b %d, %Y %H:%M UTC")
+            row["problems"].append((CRITICAL, f"Azure moves node {name} off a failing server by {when}"))
+    other = sum(1 for v in here.values() if not any(e.get("deadline") and not e.get("deadline_passed") for e in v["events"]))
+    if other:
+        row["problems"].append((WARNING, f"{other} node{'' if other == 1 else 's'} Azure reported problems with, last {host.get('days', 30)} days"))
+
+
+def aks_fleet(client, subscriptions, group_keys=None, with_detectors=False, progress=None, only_id=None, leftover_hours=24,
+              kube_settings=None):
+    """Every cluster: power, provisioning, version, pools at max, its pods (not ready, from the Kubernetes API, else by
+    phase from Azure's metric), Azure's own events about its node VMs, optionally detectors. `only_id` checks just
+    that cluster (a cluster's own page)."""
     report = progress or (lambda message: None)
     report("Listing AKS clusters")
     clusters = _resources(client, "microsoft.containerservice/managedclusters", subscriptions, group_keys)
@@ -187,17 +244,9 @@ def aks_fleet(client, subscriptions, group_keys=None, with_detectors=False, prog
         for pool in props.get("agentPoolProfiles") or []:
             if pool.get("enableAutoScaling") and pool.get("maxCount") and (pool.get("count") or 0) >= pool["maxCount"]:
                 row["problems"].append((CRITICAL, f"pool {pool.get('name')} at max ({pool['maxCount']} nodes)"))
-        try:
-            phases = aks.pod_phases(client, cluster["id"])
-            for phase in phases:
-                if phase["phase"] in aks.PROBLEM_PHASES and phase["phase"] != "Failed":
-                    row["problems"].append((WARNING, f"{phase['pods']} {phase['phase'].lower()} in {phase['namespace']}"))
-            for f in aks.failed_split(client, cluster["id"], phases, leftover_hours):
-                text = f"{f['pods']} failed in {f['namespace']}"
-                row["problems"].append((WARNING, text if f["new"] == f["pods"] else f"{text}, {f['new']} in the last {leftover_hours} h")
-                                       if f["new"] else (INFO, f"{text}, none in the last {leftover_hours} h: left over"))
-        except ArmError as error:
-            row["problems"].append((UNKNOWN, f"pods: {str(error).splitlines()[0]}"))
+        if not _pods_from_kubernetes(client, cluster["id"], row, leftover_hours, kube_settings):
+            _pods_from_metric(client, cluster["id"], row, leftover_hours)
+        _node_vm_events(client, cluster["id"], row)
         if with_detectors:
             result = detectors.run(client, cluster["id"], words=("health", "risk"))
             for item in result.get("results", []):

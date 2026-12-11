@@ -240,6 +240,14 @@ def history(statuses, events, names, current, days, now):
     return out
 
 
+def health_now(statuses):
+    """The scale set's Resource Health now: the status Azure names "current"; None when it isn't there."""
+    current = next((s for s in statuses if (s.get("id") or "").lower().endswith("/availabilitystatuses/current")), None)
+    props = (current or {}).get("properties") or {}
+    return {"state": props.get("availabilityState") or "Unknown", "summary": props.get("summary") or "",
+            "since": props.get("occuredTime") or props.get("occurredTime") or ""} if current else None  # Azure's spelling
+
+
 def health(client, vmss_id, days=30, now=None):
     """A scale set's instances now and its last `days` of health, day by day, plus Azure's own events per instance
     (a failing host, a redeploy and its deadline), instances already removed included. Read on demand only."""
@@ -275,6 +283,7 @@ def health(client, vmss_id, days=30, now=None):
         if instance and instance not in names:
             names[instance] = computer_name(prefix, instance).lower()
     out["history"] = history(got["statuses"] or [], events, names, current, days, now)
+    out["now"] = health_now(got["statuses"] or [])
     per_instance = defaultdict(list)
     for event in events:
         per_instance[instance_of(event.get("resourceId"))].append(event)

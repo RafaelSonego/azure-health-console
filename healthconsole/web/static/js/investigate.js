@@ -36,6 +36,7 @@ function invStep(id, html) {
   box.innerHTML = html;
   $(id).classList.remove("hidden");
   renderInvTrail();
+  if (!inv.restoring) navRecord(true);  // each step is a page: Back returns to the one before
   $(id).scrollIntoView({ behavior: "smooth", block: "start" });
   return box;
 }
@@ -94,6 +95,7 @@ function invBackToSamples() {
   const row = inv.followedRow;
   if (row && row.isConnected) row.scrollIntoView({ behavior: "smooth", block: "center" });
   else $("inv-samples").scrollIntoView({ behavior: "smooth", block: "start" });
+  spotlight(row && row.isConnected ? row : $("inv-samples"));
 }
 
 function invUnfold() {
@@ -102,6 +104,7 @@ function invUnfold() {
   const row = inv.picked && inv.picked.row;
   if (row && row.isConnected) row.scrollIntoView({ behavior: "smooth", block: "center" });
   else $("inv-ops").scrollIntoView({ behavior: "smooth", block: "start" });
+  spotlight(row && row.isConnected ? row : $("inv-ops"));
 }
 
 // "40 failed of 400 (10%)", against the same hour last week.
@@ -215,15 +218,13 @@ function invMeasureNotes() {
     unsplit ? `The 5xx count couldn't be read for ${unsplit} component(s); their Server errors column is empty.` : ""].filter(Boolean);
 }
 
-// Step 1 lists the components that need a look (a red or amber status, or any server errors in the last hour); the
-// quiet ones are counted and one click away, and typing a name searches them all (component or reporting app).
-const invNeedsLook = (c) => Boolean(c.status) || (c.server_errors || 0) > 0;
-// No pill says why: no worse than last week, so a row with 5xx is listed for those alone.
+// Step 1 lists the components failing now, by Triage's rule (a status); the quiet ones are counted and one click
+// away, and typing a name searches them all (component or reporting app).
+const invNeedsLook = (c) => Boolean(c.status);
 function invStatusHtml(c) {
   if (c.status) return `${pillHtml(c.status, c.status, { title: c.why || "" })}${aiWhyHtml(c)}`;
   if (!c.measured) return '<span class="muted">–</span>';
-  return `<span class="muted" data-v="2" title="Failures and exceptions are no worse than the same hour last week">no worse than last week${
-    c.server_errors ? "<br>listed for its 5xx" : ""}</span>`;
+  return '<span class="muted" data-v="2" title="Fewer failed requests and exceptions in the last hour than Settings → Thresholds → App Insights lists at">quiet</span>';
 }
 function invAppsShown(all) {
   const find = (inv.appFind || "").trim().toLowerCase();
@@ -236,7 +237,7 @@ function renderInvAppsTools(all, shown) {
   $("inv-apps-shown").textContent = !all.length ? ""
     : find ? `${shown.length.toLocaleString()} of ${all.length.toLocaleString()} match "${find}"`
       : inv.appsAll ? `All ${all.length.toLocaleString()} components`
-        : `${shown.length.toLocaleString()} need a look (a red or amber status, or server errors in the last hour)`
+        : `${shown.length.toLocaleString()} failing now (failed requests or exceptions in the last hour, as Triage lists them)`
           + (hidden ? ` · ${hidden.toLocaleString()} ${measuring ? "not measured yet or quiet" : "quiet"}, hidden` : "");
   $("inv-apps-all").textContent = inv.appsAll ? "Only the ones that need a look" : `Show all ${all.length.toLocaleString()}`;
   $("inv-apps-all").classList.toggle("hidden", Boolean(find) || !all.length || (!inv.appsAll && !hidden));
@@ -772,7 +773,7 @@ async function loadInvPod(p) {
     ${f ? factsHtml({ facts: [["Cluster", f.cluster_name], ["Namespace", f.namespace], ["State then", f.status],
       ["Started", f.started ? `${new Date(f.started).toLocaleString()} (${ago(f.started)})` : "–"], ["Restarts", f.restarts ?? "–"],
       ["Owner", [f.controller_kind, f.controller].filter(Boolean).join(" ")], ["Node", f.node]].map(([label, value]) => ({ label, value })) })
-      + (f.cluster_id ? `<p class="muted">${portalLinkHtml(f.cluster_id, { label: "Cluster in the portal ↗" })}
+      + (f.cluster_id ? `${invPodPagesHtml(f)}<p class="muted">${portalLinkHtml(f.cluster_id, { label: "Cluster in the portal ↗" })}
           ${portalLinkHtml(f.cluster_id, { label: "Its workloads ↗", page: "workloads", title: "The cluster's Workloads page in the Azure portal" })}</p>` : "")
       : `<p class="notice">No cluster's Container Insights knows a pod named ${esc(p.instance)} around then. If it ran on one of these, pick it and its namespace.</p>`}
     ${data.clusters.length ? picker : '<p class="muted">No AKS cluster in scope.</p>'}
@@ -782,6 +783,15 @@ async function loadInvPod(p) {
   const read = () => loadInvPodDetail({ ...p, cluster: $("inv-cluster").value, namespace: $("inv-ns").value.trim(), owner });
   if ($("inv-pod-read")) $("inv-pod-read").addEventListener("click", read);
   if (f) read();
+}
+
+// The pod's workload and node, each on its page in the console (the cluster's Workloads and Nodes tabs).
+function invPodPagesHtml(f) {
+  const owner = podWorkload(f.controller_kind, f.controller), cluster = { kind: "resource", id: f.cluster_id, name: f.cluster_name };
+  const go = (label, tab, sub) => `<button type="button" class="link" data-inv-page="${esc(JSON.stringify({ cluster, tab, sub }))}">${esc(label)} ›</button>`;
+  const links = [owner && f.namespace ? go(`Its workload, ${owner.kind}/${owner.name}`, "workloads", { wl: wlKey({ namespace: f.namespace, kind: owner.kind, workload: owner.name }) }) : "",
+    f.node ? go(`Its node, ${f.node}`, "nodes", { node: f.node }) : ""].filter(Boolean);
+  return links.length ? `<p class="inv-pod-pages">${links.join(" · ")}</p>` : "";
 }
 
 // The workload behind a pod's owner: a ReplicaSet's Deployment (its name less the pod-template hash), else the owner.
@@ -880,6 +890,43 @@ function showInvSub(sub) {
   else if (inv.component && $("inv-ops").classList.contains("hidden") && !inv.pending) loadInvOperations();
 }
 
+// The open steps as an address (#/investigate?app=…&op=…&req=…&pod=…); none while Search logs is shown.
+function invRoute() {
+  if (!inv.component || inv.sub === "search") return null;
+  const open = (id) => !$(id).classList.contains("hidden");
+  const route = { app: inv.component };
+  if (open("inv-samples") && inv.op) { route.op = inv.op; if (inv.opAll) route.all = true; }
+  if (open("inv-request") && inv.request) route.req = inv.request;
+  if (open("inv-pod") && inv.pod) route.pod = inv.pod;
+  return route;
+}
+
+// Back, Forward or an address: steps already open with the same picks stay as they are (deeper ones close), the
+// first that differs and those after it are read again.
+async function restoreInvestigate(want) {
+  const open = (id) => !$(id).classList.contains("hidden"), same = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+  const steps = [["inv-samples", want.op, inv.op, () => loadInvSamples(want.op, !!want.all)],
+    ["inv-request", want.req, inv.request, () => loadInvRequest(want.req)], ["inv-pod", want.pod, inv.pod, () => loadInvPod(want.pod)]];
+  inv.restoring = true;
+  try {
+    showInvSub("flow");
+    let from = 0;
+    if (!sameId(inv.component, want.app) || !open("inv-ops")) {
+      await loadInvestigate();
+      invPick(want.app);
+      await loadInvOperations();
+    } else {
+      while (from < steps.length && steps[from][1] && open(steps[from][0]) && same(steps[from][1], steps[from][2])) from++;
+    }
+    for (const [id, wanted, , load] of steps.slice(from)) {
+      if (!wanted) { invReset(id); break; }
+      await load();
+    }
+    const deepest = [...steps].reverse().find(([id, wanted]) => wanted && open(id));
+    $(deepest ? deepest[0] : "inv-ops").scrollIntoView({ block: "start" });
+  } finally { inv.restoring = false; navRecord(false); }
+}
+
 // Refresh: the component list again, then every step that's open, in order, with the same picks.
 async function refreshInvestigate() {
   if (inv.sub === "search") {
@@ -889,6 +936,7 @@ async function refreshInvestigate() {
   const open = (id) => !$(id).classList.contains("hidden");
   const keep = { component: inv.component, name: inv.componentName, op: open("inv-samples") ? inv.op : null, all: inv.opAll,
     request: open("inv-request") ? inv.request : null, pod: open("inv-pod") ? inv.pod : null };
+  inv.restoring = true;  // the same steps again: not new pages
   await freshly(async () => {
     inv.loaded = "";
     await loadInvestigate();
@@ -898,7 +946,7 @@ async function refreshInvestigate() {
     if (keep.op) await loadInvSamples(keep.op, keep.all);
     if (keep.request) await loadInvRequest(keep.request);
     if (keep.pod) await loadInvPod(keep.pod);
-  });
+  }).finally(() => { inv.restoring = false; });
 }
 
 // From another tab (App Insights' failing operations): open Investigate on that component and operation.
@@ -981,6 +1029,7 @@ $("view-investigate").addEventListener("click", (event) => {
     loadInvRequest(JSON.parse(b.dataset.invFollow));
   }
   else if ((b = hit("data-inv-pod"))) loadInvPod(JSON.parse(b.dataset.invPod));
+  else if ((b = hit("data-inv-page"))) { const { cluster, tab, sub } = JSON.parse(b.dataset.invPage); openResource(cluster, { tab, sub }); }
   else if ((b = hit("data-inv-gwlogs"))) loadInvGatewayLogs(JSON.parse(b.dataset.invGwlogs));
 });
 

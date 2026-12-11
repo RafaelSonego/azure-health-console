@@ -295,8 +295,7 @@ def use_system_certificates():
     return True
 
 
-def main(argv=None):
-    use_system_certificates()
+def build_parser():
     parser = argparse.ArgumentParser(prog="azure-health-console",
                                      description="Read-only Azure health view from your az login session.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -312,6 +311,13 @@ def main(argv=None):
     serve.add_argument("--open", action="store_true", help="Open the page in your browser once it's ready")
     serve.set_defaults(handler=cmd_serve)
 
+    _report_commands(commands)
+    _tool_commands(commands)
+    return parser
+
+
+def _report_commands(commands):
+    """What writes a file or prints a draft: export, readiness, bench, profile-draft."""
     export = commands.add_parser("export", help="Snapshot one resource to Markdown and/or PDF")
     export.add_argument("resource_id")
     export.add_argument("--format", choices=("md", "pdf", "both"), default="md")
@@ -347,6 +353,9 @@ def main(argv=None):
     draft.add_argument("resource_id")
     draft.set_defaults(handler=cmd_profile_draft)
 
+
+def _tool_commands(commands):
+    """Config, alert checks, identity, and checking or installing a release."""
     show = commands.add_parser("config", help="Show what your config resolves to: file, tenant entry, saved scopes, Open with")
     show.set_defaults(handler=cmd_config)
 
@@ -372,6 +381,10 @@ def main(argv=None):
     upgrade.add_argument("--to", metavar="VERSION", help="A release to install instead of the newest (e.g. 1.2.0)")
     upgrade.add_argument("--dry-run", action="store_true", help="Download and check, show the commands, install nothing")
 
+
+def main(argv=None):
+    use_system_certificates()
+    parser = build_parser()
     if argv is None:
         argv = sys.argv[1:]
     if not argv:

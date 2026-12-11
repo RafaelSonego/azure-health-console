@@ -1,11 +1,13 @@
 import types
 import base64
+from datetime import datetime, timezone
 
 import pytest
 
-from healthconsole.core.arm import WriteBlocked, check_read_only
+from healthconsole.core.arm import AccessDenied, WriteBlocked, check_read_only
 from healthconsole.core import yamlio
 from healthconsole.core.explore import aks_checks, detectors, kube, scaling
+from healthconsole.core.explore import details as details_module
 from healthconsole.core.explore.details import _generic
 from healthconsole.core.model import CRITICAL, HEALTHY, INFO, WARNING
 
@@ -338,6 +340,88 @@ def test_private_endpoint_connection_states():
     assert facts == {"pe-ok": HEALTHY, "pe-new": WARNING}
 
 
+SB = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/bus"
+SB_NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+SB_OPTIONS = {"full_warning_percent": 80, "full_critical_percent": 95, "idle_minutes": 60}
+
+
+def _sb(name, accessed="2026-12-10T14:55:00Z", status="Active", active=0, dead=0, transfer_dead=0, **props):
+    return {"name": name, "properties": {"status": status, "accessedAt": accessed, "countDetails": {
+        "activeMessageCount": active, "deadLetterMessageCount": dead, "transferDeadLetterMessageCount": transfer_dead,
+        "scheduledMessageCount": 0}, "maxDeliveryCount": 10, "lockDuration": "PT30S",
+        "defaultMessageTimeToLive": "P10675199DT2H48M5.4775807S", **props}}
+
+
+class ServiceBusArm:
+    """Lists a namespace's queues, topics and each topic's subscriptions; a 403 on one topic's subscriptions."""
+    def __init__(self, lists):
+        self.lists, self.read = lists, []
+
+    def api_version(self, resource_id):
+        return "2021-11-01"
+
+    def get_paged(self, path, version):
+        self.read.append(path.removeprefix(SB))
+        if path.endswith("/topics/locked/subscriptions"):
+            raise AccessDenied("403 on locked: needs Reader on the namespace")
+        return self.lists.get(path.removeprefix(SB), [])
+
+
+def _service_bus(lists):
+    client = ServiceBusArm(lists)
+    token = details_module._errors.set(errors := [])
+    try:
+        sections = details_module._service_bus(client, {"id": SB}, SB_OPTIONS, now=SB_NOW)
+    finally:
+        details_module._errors.reset(token)
+    return {s["title"]: s for s in sections}, errors, client.read
+
+
+def test_service_bus_reads_topic_subscriptions_and_says_what_needs_attention():
+    sections, errors, read = _service_bus({
+        "/queues": [_sb("orders", active=40, accessed="2026-12-10T11:00:00Z", sizeInBytes=0, maxSizeInMegabytes=1024),
+                    _sb("payments", dead=7, sizeInBytes=1020 * 2**20, maxSizeInMegabytes=1024,
+                        forwardDeadLetteredMessagesTo="payments-dlq"),
+                    _sb("idle", accessed="0001-01-01T00:00:00", status="SendDisabled"),
+                    _sb("unused", accessed="1970-01-01T00:00:00Z"), _sb("old", accessed="2026-03-02T09:00:00Z")],
+        "/topics": [_sb("events", subscriptionCount=2, sizeInBytes=850 * 2**20, maxSizeInMegabytes=1024),
+                    _sb("locked", subscriptionCount=1)],
+        "/topics/events/subscriptions": [_sb("billing", dead=3, transfer_dead=2, forwardTo="ledger",
+                                             deadLetteringOnMessageExpiration=True, defaultMessageTimeToLive="P14D"),
+                                         _sb("audit")]})
+    assert {"/topics/events/subscriptions", "/topics/locked/subscriptions"} <= set(read)
+    assert len(errors) == 1 and "Reader" in errors[0]  # the 403 is reported, the rest still shown
+    needs = sections["Needs attention"]
+    rows = [(f["kind"], f["label"], f["status"], f["value"]) for f in needs["facts"]]
+    assert rows == [  # one row each: red first, then the most urgent problem, then the most dead-lettered
+        ("Queue", "payments", CRITICAL, "100% of 1 GB full: senders are refused once it's full · 7 dead-lettered"),
+        ("Queue", "idle", WARNING, "SendDisabled: senders are refused"),
+        ("Topic", "events", WARNING, "83% of 1 GB full: senders are refused once it's full"),
+        ("Queue", "orders", WARNING, "40 waiting, nothing sent or read for 4 h: is its reader running?"),
+        ("Subscription", "events / billing", WARNING, "2 couldn't be forwarded · 3 dead-lettered")]
+    assert needs["note"].startswith("Couldn't be forwarded:") and "so a count can be old" in needs["note"]  # said once
+    queues = {r[0]: r[-1] for r in sections["Queues (5)"]["table"]["rows"]}
+    assert sections["Queues (5)"]["table"]["rows"][0][0] == "payments"  # most dead-lettered first
+    assert queues["idle"] == queues["unused"] == "never"  # both of Azure's "never" placeholders
+    assert queues["old"] == "on 2026-03-02" and queues["orders"] == "4 h ago"
+    subs = sections["Topic subscriptions (2)"]["table"]["rows"]
+    assert subs[0] == ["events / billing", "Active", 0, 3, 2, "5 min ago"]
+    rules = {r[0]: r[1:] for r in sections["Delivery rules"]["table"]["rows"]}
+    assert rules["Subscription events / billing"] == ["10 tries", "30 s", "dead-lettered after 14 days", "ledger",
+                                                     "its own dead-letter queue"]
+    assert rules["Queue payments"][2:] == ["never expire", None, "payments-dlq"]
+
+
+def test_service_bus_with_nothing_wrong_says_so_and_idle_check_can_be_off():
+    sections, _, _ = _service_bus({"/queues": [_sb("quiet", active=5, accessed="2026-12-09T15:00:00Z")]})
+    needs = sections["Needs attention"]
+    assert [f["status"] for f in needs["facts"]] == [WARNING] and needs["note"] == ""  # 5 waiting a day; no dead letters
+    client = ServiceBusArm({"/queues": [_sb("quiet", active=5, accessed="2026-12-09T15:00:00Z")]})
+    quiet = details_module._service_bus(client, {"id": SB}, {**SB_OPTIONS, "idle_minutes": 0}, now=SB_NOW)
+    assert quiet[0]["facts"][0]["status"] == HEALTHY and "nothing full" in quiet[0]["facts"][0]["value"]
+    assert _service_bus({})[0] == {}  # an empty namespace adds no sections
+
+
 @pytest.mark.parametrize("path,role_fragment", [
     (f"{AKS}/listClusterUserCredential", "Cluster User Role"),
     (f"{AKS}/providers/microsoft.insights/logs", "Log Analytics Reader"),
@@ -620,7 +704,9 @@ def test_a_detector_answer_is_read_once_for_the_check_the_tab_and_its_count(monk
     fresh.is_fresh = True
     fail.append(True)
     assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 3  # Refresh asks again
-    assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 4  # and a failed read isn't kept
+    assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 4  # a Refresh always asks
+    kept = detectors.run_one(Arm(), "/r", "oomkilled")
+    assert kept["failed_at"] and len(calls) == 4  # a visit reuses the failure for a few minutes, no second 30 s wait
 
 
 def test_a_pod_pending_for_a_moment_is_not_a_pending_pod(monkeypatch):
@@ -643,3 +729,24 @@ def test_a_pod_pending_for_a_moment_is_not_a_pending_pod(monkeypatch):
     monkeypatch.setattr(aks, "failed_split", lambda *a: [])
     (signal,) = health._aks_signals(None, types.SimpleNamespace(id="/c"))
     assert signal.status == HEALTHY and signal.value == 12
+
+
+def test_a_detector_finding_has_a_time_only_when_azure_gave_it_one():
+    params = {"startTime": "2026-12-06T17:30:00Z", "endTime": "2026-12-07T17:31:00Z"}
+    insights = [{"status": CRITICAL, "text": "As of 2026-12-07 17:30:00, exceptions", "details": [
+                    {"name": "Sample", "value": "{ 12/07/2026 08:40:15 Unable to acquire Singleton lock }"}]},
+                {"status": HEALTHY, "text": "fine", "details": [{"name": "Window", "value": "ending 2026-12-07 17:30:00Z"}]}]
+
+    def table(rendering, columns, rows):
+        return {"renderingProperties": {"type": rendering}, "table": {
+            "columns": [{"columnName": n, "dataType": t} for n, t in columns], "rows": rows}}
+    events = table(2, [("Timestamp", "DateTime"), ("EventName", "String"), ("Count", "Int64")],
+                   [["2026-12-07T08:40:00Z", "AppCrashed", 1], ["2026-12-07T09:00:00Z", "AppCrashed", 0],
+                    ["2026-12-01T08:00:00Z", "AppCrashed", 3]])
+    series = table(8, [("PreciseTimeStamp", "DateTime"), ("Hits", "Int64")],
+                   [[f"2026-12-07T0{h % 10}:00:00Z", 5] for h in range(detectors.EVENT_TABLE_MAX_ROWS + 1)])
+    times = detectors._event_times([events, series], insights, params)
+    # the Message's "As of", a healthy finding, a zero count, outside the window and a metric series don't count
+    assert times == ["2026-12-07T08:40:00Z", "2026-12-07T08:40:15Z"]
+    assert detectors._event_times([], [{"status": WARNING, "text": "Health Check is off", "details": []}], params) == []
+

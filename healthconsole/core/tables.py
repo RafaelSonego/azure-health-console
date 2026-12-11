@@ -5,9 +5,7 @@ import io
 import re
 from datetime import datetime, timezone
 
-from fpdf.fonts import FontFace
-
-from .pdf import MARGIN, MUTED, PAGE_W, _neutral, _Report, _status_face
+from .pdf import HEADINGS, MARGIN, MUTED, PAGE_W, _neutral, _Report, _status_face
 from .report import STATUS_ICONS, _cell
 
 FORMATS = ("md", "csv", "pdf")
@@ -96,8 +94,7 @@ def to_pdf(doc, font_path=None):
         status_col = section.get("status_column")
         pdf.font(7)
         _neutral(pdf)
-        with pdf.table(col_widths=widths, line_height=3.8, text_align="LEFT",
-                       headings_style=FontFace(emphasis="BOLD", fill_color=(246, 248, 250))) as table:
+        with pdf.table(col_widths=widths, line_height=3.8, text_align="LEFT", headings_style=HEADINGS) as table:
             table.row([pdf.clean(c) for c in section["columns"]])
             for values in section["rows"]:
                 row = table.row()

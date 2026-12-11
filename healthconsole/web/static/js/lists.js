@@ -181,7 +181,69 @@ function trailHtml(crumbs) {
     ${attr} title="${esc(label)}" ${i === crumbs.length - 1 ? 'aria-current="step"' : ""}>${esc(label)}</button>`).join("");
 }
 const FOLLOWED_HTML = '<span class="seen-mark">✓ followed</span>';
-function markCameFrom(root, row) {
+function markCameFrom(root, row, { spot = false } = {}) {
   root.querySelectorAll("tr.came-from").forEach((r) => r.classList.remove("came-from"));
   if (row) row.classList.add("came-from");
+  if (spot) spotlight(row);
+}
+// What a click led to, outlined for a moment so the eye finds it (Summary's cards, a list or row jumped to).
+function spotlight(el, ms = 2400) {
+  if (!el) return;
+  el.classList.remove("spotlight");
+  void el.offsetWidth;  // restarts the outline on a second click
+  el.classList.add("spotlight");
+  clearTimeout(el.spotTimer);
+  el.spotTimer = setTimeout(() => el.classList.remove("spotlight"), ms);
+}
+
+// Card grids packed (class "packed"): each card spans as many CARD_ROW-px grid rows as it's tall, so a short card's neighbour below
+// moves up under it, still placed left to right in order. Measured again whenever a card grows, shrinks or arrives.
+const CARD_ROW = 4;
+const CARD_GAP = 12;  // style.css .packed > * margin-bottom
+const cardSpan = (height) => (height ? Math.ceil((height + CARD_GAP) / CARD_ROW) : 1);
+function packCards(grid) {
+  if (!grid || typeof ResizeObserver === "undefined") return;
+  const sizes = new ResizeObserver((entries) => entries.forEach(({ target }) => {
+    target.style.gridRowEnd = `span ${cardSpan(target.getBoundingClientRect().height)}`;
+  }));
+  const watch = () => [...grid.children].forEach((card) => sizes.observe(card));
+  new MutationObserver(watch).observe(grid, { childList: true });
+  watch();
+}
+document.querySelectorAll(".packed").forEach(packCards);
+
+// A tool's page (ServiceNow, a monitoring tool): its own clicks first (`own` returns true when it took one), then
+// "show the rest", a resource chip and a link to a view; Refresh reads again and the filters redraw.
+function wireToolView({ body, refresh, filters, scopeOnly, remember, render, load, own = () => false }) {
+  $(body).addEventListener("click", (event) => {
+    if (own(event)) return;
+    if (event.target.dataset && event.target.dataset.showAll !== undefined) {
+      $(scopeOnly).checked = false;
+      remember();
+      render();
+      return;
+    }
+    const chip = event.target.closest("[data-open]");
+    if (chip) { openResource(JSON.parse(chip.dataset.open)); return; }
+    if (event.target.dataset && event.target.dataset.goto) showView(event.target.dataset.goto);
+  });
+  $(refresh).addEventListener("click", () => load(true));
+  for (const id of filters) $(id).addEventListener("input", debounce(render, 150));
+}
+
+// One chip per card, coloured by its status, with its count when it has one; a click shows the card. Summary's
+// status line and Triage's bar.
+function cardChipsHtml(chips) {
+  return chips.map(({ key, title, tone, count, pressed, word }) => `<button type="button" class="status-chip ${esc(tone)}"
+    data-card-jump="${esc(key)}" aria-pressed="${pressed ? "true" : "false"}" title="${esc(word)}: show its card">
+    <span class="dot ${esc(tone)}" aria-hidden="true"></span>${esc(title)}${count ? ` <span class="chip-n">${esc(count)}</span>` : ""}</button>`).join("");
+}
+
+// A chip's card: scrolled to unless its heading is in view below the bar, outlined a moment, its chip marked.
+function spotlightCard(card, bar, key) {
+  if (!card) return;
+  const top = card.getBoundingClientRect().top;
+  if (top < Math.max(0, bar.getBoundingClientRect().bottom) || top > window.innerHeight * 0.6) card.scrollIntoView({ behavior: "smooth", block: "start" });
+  spotlight(card);
+  for (const chip of bar.querySelectorAll("[data-card-jump]")) chip.setAttribute("aria-pressed", String(chip.dataset.cardJump === key));
 }

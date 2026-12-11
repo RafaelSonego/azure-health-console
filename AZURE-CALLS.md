@@ -69,7 +69,7 @@ export.
 | `GET {sqlDatabase}/replicationLinks` | provider's latest | geo-replication state | `core/explore/details.py` |
 | `GET {redis}/patchSchedules/default` | provider's latest | maintenance window | `core/explore/details.py` |
 | `GET {redis}/linkedServers` | provider's latest | geo-replication | `core/explore/details.py` |
-| `GET {serviceBusNamespace}/queues`, `/topics` | provider's latest | message and dead-letter counts | `core/explore/details.py` |
+| `GET {serviceBusNamespace}/queues`, `/topics`, `/topics/{topic}/subscriptions` (one per topic, side by side; every page) | provider's latest | message, dead-letter and transfer dead-letter counts, size against the maximum, last used (`accessedAt`), delivery rules (max deliveries, lock, expiry, forwarding): the Details tab's *Needs attention*. Names and settings only, never a message | `core/explore/details.py` |
 | `GET {eventHubNamespace}/eventhubs` | provider's latest | partitions, status | `core/explore/details.py` |
 | `GET {keyVault}/secrets`, `GET {keyVault}/keys` | 2023-07-01 | names, enabled, content type and expiry dates, to flag expired or soon-expiring secrets, keys and certificates (a certificate is the secret whose content type is PKCS#12 or PEM). Azure Resource Manager's list **never returns secret values**; the vault's own API isn't called. A vault's own page reads at most 40 pages (1,000 items) of each list and says when there are more; **Secrets & certificates** reads every page | `core/explore/keyvault.py` |
 | `GET {virtualNetwork}/usages` | 2024-05-01 | IPs in use per subnet, when one VNet is opened on the Network tab, and for each AKS VNet in the readiness report | `core/network.py`, `core/readiness.py` |
@@ -162,8 +162,10 @@ Nothing new in kind:
   query, so its *public* chips cost nothing extra. When the results include Web Apps with public
   network access on, all three add one `appserviceresources` query (500 sites per batch) for their
   `config/web` access restrictions (site and SCM), projecting only those fields.
-- **Check pods and detectors** on Triage's AKS card repeats the per-resource reads above (the AKS pod-phase metric, detectors),
-  once per cluster in scope.
+- **Check pods and detectors** on Triage's AKS card, once per cluster in scope: the pod list from the cluster's Kubernetes
+  API (`GET /api/v1/pods`, as the Nodes tab reads it; the AKS pod-phase metric instead when the API can't be reached),
+  Azure's own events about the node machines (the Nodes tab's node resource group reads and one Activity Log read per
+  scale set), and the detectors when ticked. Triage's AKS card query now reads every cluster in scope, to count them.
 - **A graph on screen checks again by itself** every `graph.refresh_minutes` (default 5; 0 is off): the same calls as
   **Check again** for that resource with its dependencies, or that group, only while the graph is visible and no
   other check runs. Measured live, cold: a 320-resource group (161 checked) 62.7 s, a resource with 2 hops 20.8 s.

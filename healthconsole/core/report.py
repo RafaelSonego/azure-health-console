@@ -49,7 +49,7 @@ def signal_detail(signal):
 def summary(node):
     problems = node.problems()
     if problems:
-        return "; ".join(f"{s.name}: {s.detail or s.status}" for s in problems[:3])
+        return "; ".join(s.why() for s in problems[:3])
     if not node.readable:
         return node.signals[0].detail if node.signals else "Not readable with this session"
     return ""

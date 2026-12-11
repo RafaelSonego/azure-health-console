@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from . import alert_check
-from .alert_detail import DURATION
+from .alert_detail import duration_parts
 from .arm import ArmError, kql_string, odata_string
 from .explore import metrics
 
@@ -34,10 +34,10 @@ class CheckError(ArmError):
 
 
 def _minutes(iso):
-    match = DURATION.match(iso or "")
-    if not match or not any(match.groups()):
+    parts = duration_parts(iso)
+    if parts is None:
         return None
-    days, hours, minutes = (int(g) if g else 0 for g in match.groups())
+    days, hours, minutes, _seconds = parts
     return days * 1440 + hours * 60 + minutes
 
 

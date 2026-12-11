@@ -8,18 +8,27 @@ FIELDS = (" alert_id=id, rule=tostring(e.alertRule), signal=tostring(e.signalTyp
           " window=tostring(properties.context.context.condition.windowSize)")
 OPERATORS = {"greaterthan": ">", "greaterthanorequal": "≥", "lessthan": "<", "lessthanorequal": "≤", "equals": "=",
              "notequals": "≠", "greaterorlessthan": "outside"}
-DURATION = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$", re.I)
+DURATION = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$", re.I)
 PORTAL = re.compile(r"^https://portal\.azure\.com[/#]", re.I)
 
 
-def duration(text):
-    """"PT5M" → "5 min", "PT1H" → "1 h", "P1D" → "1 day"; anything else as given."""
+def duration_parts(text):
+    """An ISO 8601 duration as (days, hours, minutes, seconds); None when it isn't one."""
     match = DURATION.match(text or "")
     if not match or not any(match.groups()):
+        return None
+    *whole, seconds = match.groups()
+    return (*(int(g) if g else 0 for g in whole), float(seconds or 0))
+
+
+def duration(text):
+    """"PT5M" → "5 min", "PT1H" → "1 h", "P1D" → "1 day", "PT30S" → "30 s"; anything else as given."""
+    parts = duration_parts(text)
+    if parts is None:
         return text or ""
-    days, hours, minutes = (int(g) if g else 0 for g in match.groups())
+    days, hours, minutes, seconds = parts
     return " ".join(part for part in (f"{days} day{'s' if days > 1 else ''}" if days else "", f"{hours} h" if hours else "",
-                                      f"{minutes} min" if minutes else "") if part)
+                                      f"{minutes} min" if minutes else "", f"{seconds:g} s" if seconds else "") if part)
 
 
 def _number(value):

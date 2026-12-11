@@ -126,8 +126,36 @@ def _graph(pdf, snapshot):
 def render(snapshot, font_path=None):
     pdf = _Report(font_path)
     pdf.add_page()
-    counts = snapshot.counts()
+    _summary_line(pdf, snapshot)
+    if snapshot.service_health:
+        _service_health(pdf, snapshot.service_health)
+    if snapshot.baseline.get("movers"):
+        _movers(pdf, snapshot.baseline)
+    pdf.ln(2)
+    _heading(pdf, "Dependency graph")
+    _graph(pdf, snapshot)
+    _resources(pdf, snapshot.nodes)
+    for node in snapshot.nodes:
+        _node_section(pdf, node)
+    if snapshot.warnings:
+        pdf.ln(3)
+        _heading(pdf, "Notes")
+        pdf.font(8)
+        for warning in snapshot.warnings:
+            pdf.multi_cell(0, 4, pdf.clean(f"- {warning}"), new_x="LMARGIN", new_y="NEXT")
+    return bytes(pdf.output())
 
+
+HEADINGS = FontFace(emphasis="BOLD", fill_color=(246, 248, 250))
+
+
+def _heading(pdf, text):
+    pdf.font(11, bold=True)
+    pdf.cell(0, 6, text, new_x="LMARGIN", new_y="NEXT")
+
+
+def _summary_line(pdf, snapshot):
+    counts = snapshot.counts()
     pdf.font(16, bold=True)
     pdf.cell(0, 8, pdf.clean(f"Health snapshot: {report_title(snapshot)}"), new_x="LMARGIN", new_y="NEXT")
     pdf.pill(snapshot.status)
@@ -137,89 +165,74 @@ def render(snapshot, font_path=None):
         f"{counts[HEALTHY]} healthy, {counts[UNKNOWN]} unknown - taken {snapshot.taken_at} by {snapshot.taken_by}"
         f" - depth {snapshot.depth} - {snapshot.arm_calls} Azure calls, read-only"), new_x="LMARGIN", new_y="NEXT")
 
-    if snapshot.service_health:
-        pdf.ln(2)
-        pdf.font(11, bold=True)
-        pdf.cell(0, 6, "Active Service Health events", new_x="LMARGIN", new_y="NEXT")
-        pdf.font(8)
-        for event in snapshot.service_health:
-            many = f", {len(event['tracking_ids'])} events" if len(event.get("tracking_ids", [])) > 1 else ""
-            pdf.multi_cell(0, 4, pdf.clean(f"- {event['type']}: {event['title']}{many} ({', '.join(event['services'])}; "
-                                           f"{', '.join(event['regions']) or 'all regions'})"),
-                           new_x="LMARGIN", new_y="NEXT")
 
-    if snapshot.baseline.get("movers"):
-        b = snapshot.baseline
-        pdf.ln(2)
-        pdf.font(11, bold=True)
-        pdf.cell(0, 6, f"Against last week (same {b['window_minutes']} minutes, a week earlier)", new_x="LMARGIN", new_y="NEXT")
-        pdf.font(7.5)
-        _neutral(pdf)
-        with pdf.table(col_widths=(60, 80, 40, 40, 53), line_height=4, text_align="LEFT",
-                       headings_style=FontFace(emphasis="BOLD", fill_color=(246, 248, 250))) as table:
-            table.row(["Resource", "Metric", "Now", "Last week", "Change"])
-            for m in b["movers"]:
-                table.row([pdf.clean(m["name"]), pdf.clean(m["signal"]), pdf.clean(f"{_fmt(m['value'])} {m['unit']}".strip()),
-                           pdf.clean(_fmt(m["baseline"])), pdf.clean(baseline.describe(m))])
-
+def _service_health(pdf, events):
     pdf.ln(2)
-    pdf.font(11, bold=True)
-    pdf.cell(0, 6, "Dependency graph", new_x="LMARGIN", new_y="NEXT")
-    _graph(pdf, snapshot)
+    _heading(pdf, "Active Service Health events")
+    pdf.font(8)
+    for event in events:
+        many = f", {len(event['tracking_ids'])} events" if len(event.get("tracking_ids", [])) > 1 else ""
+        pdf.multi_cell(0, 4, pdf.clean(f"- {event['type']}: {event['title']}{many} ({', '.join(event['services'])}; "
+                                       f"{', '.join(event['regions']) or 'all regions'})"),
+                       new_x="LMARGIN", new_y="NEXT")
 
-    pdf.font(11, bold=True)
-    pdf.cell(0, 6, "Resources", new_x="LMARGIN", new_y="NEXT")
+
+def _movers(pdf, b):
+    pdf.ln(2)
+    _heading(pdf, f"Against last week (same {b['window_minutes']} minutes, a week earlier)")
     pdf.font(7.5)
     _neutral(pdf)
-    with pdf.table(col_widths=(16, 52, 32, 52, 121), line_height=4, text_align="LEFT",
-                   headings_style=FontFace(emphasis="BOLD", fill_color=(246, 248, 250))) as table:
+    with pdf.table(col_widths=(60, 80, 40, 40, 53), line_height=4, text_align="LEFT", headings_style=HEADINGS) as table:
+        table.row(["Resource", "Metric", "Now", "Last week", "Change"])
+        for m in b["movers"]:
+            table.row([pdf.clean(m["name"]), pdf.clean(m["signal"]), pdf.clean(f"{_fmt(m['value'])} {m['unit']}".strip()),
+                       pdf.clean(_fmt(m["baseline"])), pdf.clean(baseline.describe(m))])
+
+
+def _resources(pdf, nodes):
+    _heading(pdf, "Resources")
+    pdf.font(7.5)
+    _neutral(pdf)
+    with pdf.table(col_widths=(16, 52, 32, 52, 121), line_height=4, text_align="LEFT", headings_style=HEADINGS) as table:
         table.row(["Status", "Name", "Type", "Resource group", "Why"])
-        for node in snapshot.nodes:
+        for node in nodes:
             row = table.row()
             row.cell(node.status, style=_status_face(node.status))
             for value in (node.name, node.display_type, node.resource_group, summary(node)):
                 row.cell(pdf.clean(value))
 
-    for node in snapshot.nodes:
-        if pdf.get_y() > PAGE_H - 50:
-            pdf.add_page()
-        pdf.ln(3)
-        pdf.font(10, bold=True)
-        pdf.cell(pdf.get_string_width(pdf.clean(node.name)) + 3, 6, pdf.clean(node.name))
-        pdf.pill(node.status)
-        _neutral(pdf)
-        pdf.ln(6)
-        pdf.font(6.5, colour=MUTED)
-        pdf.multi_cell(0, 3.2, pdf.clean(f"{node.display_type} - {node.id}"), new_x="LMARGIN", new_y="NEXT")
-        if node.signals:
-            pdf.font(7)
-            _neutral(pdf)
-            with pdf.table(col_widths=(48, 20, 16, 26, 30, 18, 115), line_height=3.6, text_align="LEFT",
-                           headings_style=FontFace(emphasis="BOLD", fill_color=(246, 248, 250))) as table:
-                table.row(["Signal", "Source", "Status", "Value", "Threshold", "Last week", "Detail"])
-                for s in node.signals:
-                    row = table.row()
-                    row.cell(pdf.clean(s.name))
-                    row.cell(pdf.clean(s.source))
-                    row.cell(s.status, style=_status_face(s.status))
-                    row.cell(pdf.clean(f"{_fmt(s.value)} {s.unit}".strip() if s.value is not None else "-"))
-                    row.cell(pdf.clean(s.threshold))
-                    row.cell(pdf.clean(_fmt(s.baseline)))
-                    row.cell(pdf.clean(signal_detail(s)))
-        if node.changes:
-            pdf.font(7.5, bold=True)
-            pdf.cell(0, 5, "Recent changes", new_x="LMARGIN", new_y="NEXT")
-            pdf.font(7)
-            for change in node.changes[:10]:
-                fields = f" ({', '.join(change['fields'])})" if change["fields"] else ""
-                pdf.multi_cell(0, 3.6, pdf.clean(f"- {change['at']}: {change['type']} by {change['by'] or 'unknown'}{fields}"),
-                               new_x="LMARGIN", new_y="NEXT")
 
-    if snapshot.warnings:
-        pdf.ln(3)
-        pdf.font(11, bold=True)
-        pdf.cell(0, 6, "Notes", new_x="LMARGIN", new_y="NEXT")
-        pdf.font(8)
-        for warning in snapshot.warnings:
-            pdf.multi_cell(0, 4, pdf.clean(f"- {warning}"), new_x="LMARGIN", new_y="NEXT")
-    return bytes(pdf.output())
+def _node_section(pdf, node):
+    """One resource: its name and status, its signals, then its recent changes."""
+    if pdf.get_y() > PAGE_H - 50:
+        pdf.add_page()
+    pdf.ln(3)
+    pdf.font(10, bold=True)
+    pdf.cell(pdf.get_string_width(pdf.clean(node.name)) + 3, 6, pdf.clean(node.name))
+    pdf.pill(node.status)
+    _neutral(pdf)
+    pdf.ln(6)
+    pdf.font(6.5, colour=MUTED)
+    pdf.multi_cell(0, 3.2, pdf.clean(f"{node.display_type} - {node.id}"), new_x="LMARGIN", new_y="NEXT")
+    if node.signals:
+        pdf.font(7)
+        _neutral(pdf)
+        with pdf.table(col_widths=(48, 20, 16, 26, 30, 18, 115), line_height=3.6, text_align="LEFT", headings_style=HEADINGS) as table:
+            table.row(["Signal", "Source", "Status", "Value", "Threshold", "Last week", "Detail"])
+            for s in node.signals:
+                row = table.row()
+                row.cell(pdf.clean(s.name))
+                row.cell(pdf.clean(s.source))
+                row.cell(s.status, style=_status_face(s.status))
+                row.cell(pdf.clean(f"{_fmt(s.value)} {s.unit}".strip() if s.value is not None else "-"))
+                row.cell(pdf.clean(s.threshold))
+                row.cell(pdf.clean(_fmt(s.baseline)))
+                row.cell(pdf.clean(signal_detail(s)))
+    if node.changes:
+        pdf.font(7.5, bold=True)
+        pdf.cell(0, 5, "Recent changes", new_x="LMARGIN", new_y="NEXT")
+        pdf.font(7)
+        for change in node.changes[:10]:
+            fields = f" ({', '.join(change['fields'])})" if change["fields"] else ""
+            pdf.multi_cell(0, 3.6, pdf.clean(f"- {change['at']}: {change['type']} by {change['by'] or 'unknown'}{fields}"),
+                           new_x="LMARGIN", new_y="NEXT")

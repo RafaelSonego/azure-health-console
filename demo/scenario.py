@@ -45,6 +45,10 @@ VNET_ID = rid(RG, "Microsoft.Network/virtualNetworks", "demo-shop-vnet")
 CLUSTER_ID = rid(RG, "Microsoft.ContainerService/managedClusters", CLUSTER)
 
 
+# The kind worker (kind.yaml) is a real node in pool "apps"; Azure has a scale set for it, as for every AKS pool.
+KIND_POOL, KIND_SIZE, KIND_NODE = "apps", "Standard_D4ds_v5", "healthconsole-demo-worker"
+
+
 def _pool_profiles():
     profiles = []
     for pool, (size, mode, _cores, _gib, max_pods, count, zones) in POOLS.items():
@@ -57,6 +61,9 @@ def _pool_profiles():
             "type": "VirtualMachineScaleSets", "vnetSubnetID": f"{VNET_ID}/subnets/aks-nodes",
             "nodeTaints": ["sku=gpu:NoSchedule"] if pool == "gpu" else None,
         })
+    profiles.append({**profiles[-1], "name": KIND_POOL, "count": 1, "vmSize": KIND_SIZE, "maxPods": 110,
+                     "enableAutoScaling": False, "minCount": None, "maxCount": None, "availabilityZones": ["1"],
+                     "nodeTaints": None})
     return profiles
 
 
@@ -83,12 +90,13 @@ def _cluster():
 def _node_sets():
     """One scale set per pool in the node resource group, each instance named like its Kubernetes node."""
     sets, instances = [], {}
-    for pool, name in node_names():
+    for pool, name in [*node_names(), (KIND_POOL, KIND_NODE)]:
         scale_set = name.rsplit("-", 1)[0] + "-vmss"
         set_id = rid(NODE_RG, "Microsoft.Compute/virtualMachineScaleSets", scale_set)
+        size, count = (POOLS[pool][0], POOLS[pool][5]) if pool in POOLS else (KIND_SIZE, 1)
         if set_id not in instances:
             sets.append({**_resource(NODE_RG, "Microsoft.Compute/virtualMachineScaleSets", scale_set,
-                                     sku={"name": POOLS[pool][0], "capacity": POOLS[pool][5]}, tags={"aks-managed-poolName": pool}),
+                                     sku={"name": size, "capacity": count}, tags={"aks-managed-poolName": pool}),
                          "id": set_id})
             instances[set_id] = []
         index = len(instances[set_id])
@@ -121,7 +129,22 @@ RESOURCES = [
     _resource(RG, "Microsoft.ManagedIdentity/userAssignedIdentities", "demo-shop-aks-identity", properties={
         "principalId": "6b5a4938-2716-4e5d-9c8b-7a6948372615", "clientId": "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9",
         "tenantId": TENANT_ID}),
+    _resource(RG, "Microsoft.ServiceBus/namespaces", "demo-shop-bus", sku={"name": "Standard", "tier": "Standard"},
+              properties={"provisioningState": "Succeeded", "status": "Active", "minimumTlsVersion": "1.2",
+                          "publicNetworkAccess": "Enabled", "disableLocalAuth": True}),
+    _resource(RG, "Microsoft.Network/publicIPAddresses", "demo-shop-ingress-ip", sku={"name": "Standard"},
+              properties={"provisioningState": "Failed", "publicIPAllocationMethod": "Static"}),  # a deployment that failed
 ] + NODE_SETS
+
+# One alert still firing on the cluster, so Triage's Fired alerts card has something to show.
+ALERTS = [{"id": f"{CLUSTER_ID}/providers/Microsoft.AlertsManagement/alerts/7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+           "name": "Pods restarting in shop-demo", "type": "microsoft.alertsmanagement/alerts", "subscriptionId": SUBSCRIPTION_ID,
+           "properties": {"essentials": {
+               "severity": "Sev1", "monitorCondition": "Fired", "alertState": "New", "isStatefulAlert": True,
+               "startDateTime": (datetime.now(timezone.utc) - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "targetResource": CLUSTER_ID, "targetResourceGroup": RG,
+               "targetResourceType": "microsoft.containerservice/managedclusters", "signalType": "Metric",
+               "alertRule": rid(RG, "Microsoft.Insights/metricAlerts", "pods-restarting")}}}]
 
 CONTAINERS = [
     {"id": SUB, "name": SUBSCRIPTION_NAME, "type": "microsoft.resources/subscriptions", "subscriptionId": SUBSCRIPTION_ID,
@@ -137,7 +160,8 @@ HEALTH = [{"id": f"{target}/providers/Microsoft.ResourceHealth/availabilityStatu
                           "summary": f"There aren't any known Azure platform problems affecting this {what}."}}
           for set_id, vms in NODE_INSTANCES.items()
           for target, what in [(set_id, "virtual machine scale set")] + [(vm["id"], "virtual machine") for vm in vms]]
-TABLES = {"resources": RESOURCES, "resourcecontainers": CONTAINERS, "healthresources": HEALTH}
+TABLES = {"resources": RESOURCES, "resourcecontainers": CONTAINERS, "healthresources": HEALTH,
+          "alertsmanagementresources": ALERTS}
 BY_ID = {r["id"].lower(): r for r in RESOURCES + CONTAINERS}
 
 
@@ -197,17 +221,21 @@ def _host_events(resource_uri):
 
 
 def _health_history(set_id):
-    """The scale set's Resource Health history while the replaced node went up and down; nothing for the other sets."""
+    """The scale set's Resource Health now, then its history while the replaced node went up and down (that set only)."""
+    current = {"id": f"{set_id}/providers/Microsoft.ResourceHealth/availabilityStatuses/current",
+               "properties": {"availabilityState": "Available", "title": "Available", "summary": "There aren't any known "
+                              "Azure platform problems affecting this virtual machine scale set.",
+                              "occuredTime": _iso(datetime.now(timezone.utc) - timedelta(days=3))}}
     if set_id.lower() != _degraded()[1].lower():
-        return []
+        return [current]
     now, size = datetime.now(timezone.utc), len(NODE_INSTANCES[_degraded()[1]])
     rows = [{"properties": {"occuredTime": _iso(now - timedelta(days=9.5 - h / 24)), "title": title, "summary":
                             f"Your virtual machine scale set is {title.lower()} because 1 out of {size} virtual "
                             "machines are unavailable."}}
             for h in range(0, 60, 2) for title in ("Degraded", "Unhealthy")]
-    return rows + [{"properties": {"occuredTime": _iso(now - timedelta(days=6.8)), "title": "Available",
-                                   "availabilityState": "Available", "summary": "There aren't any known Azure "
-                                   "platform problems affecting this virtual machine scale set."}}]
+    back = {"properties": {"occuredTime": _iso(now - timedelta(days=6.8)), "title": "Available", "availabilityState": "Available",
+                           "summary": "There aren't any known Azure platform problems affecting this virtual machine scale set."}}
+    return [current] + rows + [back]
 
 
 PROVIDER_VERSIONS = {
@@ -218,7 +246,35 @@ PROVIDER_VERSIONS = {
     "Microsoft.KeyVault": {"vaults": "2024-11-01"},
     "Microsoft.ManagedIdentity": {"userAssignedIdentities": "2024-11-30"},
     "Microsoft.Compute": {"virtualMachineScaleSets": "2024-07-01"},
+    "Microsoft.ServiceBus": {"namespaces": "2021-11-01"},
 }
+BUS_ID = rid(RG, "Microsoft.ServiceBus/namespaces", "demo-shop-bus")
+
+
+def _bus_entity(name, minutes_ago, active=0, dead=0, transfer_dead=0, **props):
+    """A queue, topic or subscription as ARM lists it; `minutes_ago` is its accessedAt."""
+    used = _iso(datetime.now(timezone.utc) - timedelta(minutes=minutes_ago))
+    counts = {"activeMessageCount": active, "deadLetterMessageCount": dead, "scheduledMessageCount": 0,
+              "transferDeadLetterMessageCount": transfer_dead}
+    return {"name": name, "properties": {"status": "Active", "accessedAt": used, "maxDeliveryCount": 10, "lockDuration": "PT1M",
+                                         "defaultMessageTimeToLive": "P10675199DT2H48M5.4775807S", "countDetails": counts,
+                                         **props}}
+
+
+def _bus_lists():
+    """A stuck reader (orders), a nearly full queue with dead letters (payments), and a topic whose billing
+    subscription dead-letters and fails to forward, so every Needs attention rule has a case."""
+    gb = 1024
+    return {
+        "/queues": [_bus_entity("orders", 180, active=1240, sizeInBytes=40 * 2**20, maxSizeInMegabytes=gb),
+                    _bus_entity("payments", 2, active=12, dead=37, sizeInBytes=870 * 2**20, maxSizeInMegabytes=gb,
+                                deadLetteringOnMessageExpiration=True, defaultMessageTimeToLive="P1D"),
+                    _bus_entity("email", 1, sizeInBytes=2 * 2**20, maxSizeInMegabytes=gb)],
+        "/topics": [_bus_entity("order-events", 1, subscriptionCount=2, sizeInBytes=12 * 2**20, maxSizeInMegabytes=gb)],
+        "/topics/order-events/subscriptions": [
+            _bus_entity("billing", 1, dead=5, transfer_dead=3, forwardTo="ledger", lockDuration="PT30S"),
+            _bus_entity("analytics", 1)],
+    }
 
 
 def arm_get(path, query):
@@ -257,6 +313,10 @@ def arm_get(path, query):
         return {"id": path, "properties": {"availabilityState": "Available", "summary": "There aren't any known Azure "
                                            "platform problems affecting this resource.", "reasonType": "",
                                            "occuredTime": _iso(datetime.now(timezone.utc) - timedelta(days=3))}}
+    if lowered.startswith(BUS_ID.lower() + "/"):
+        found = _bus_lists().get(path[len(BUS_ID):].rstrip("/"))
+        if found is not None:
+            return {"value": found}
     if lowered in BY_ID:
         return BY_ID[lowered]
     raise Unknown(f"GET {path}")

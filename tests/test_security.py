@@ -91,12 +91,13 @@ def test_the_change_query_avoids_by_as_a_column_and_joins_on_the_server():
     assert "join kind=inner (Resources" in kql
 
 
-def test_triage_card_lists_every_exposure_warning_once_per_resource_as_info():
+def test_triage_card_lists_every_exposure_warning_once_per_resource_as_a_warning():
+    """Info on Triage but yellow on Summary's Security card read as two answers for one app (2026-12-09)."""
     from healthconsole.core import triage
     items = triage._public_access(posture_client(), [SUB], "", {})
-    assert sorted(i["name"] for i in items) == ["nsg", "open-st"] and {i["status"] for i in items} == {"info"}
+    assert sorted(i["name"] for i in items) == ["nsg", "open-st"] and {i["status"] for i in items} == {"warning"}
     assert "SSH (22)" in next(i["detail"] for i in items if i["name"] == "nsg")
-    # Info for Triage's counts, but labelled and coloured as Security labels the same finding
+    # labelled and coloured as Security labels the same finding
     assert {(i["badge"]["tone"], i["badge"]["label"]) for i in items} == {("warning", security.EXPOSED)}
 
 

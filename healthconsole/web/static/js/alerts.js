@@ -18,7 +18,8 @@ function duration(seconds) {
   const minutes = Math.round(Math.max(0, seconds) / 60);
   if (minutes < 1) return "under a minute";
   if (minutes < 60) return `${minutes} min`;
-  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  return `about ${Math.round(minutes / 1440)} days`;  // the exact time is beside it; hours stop mattering here
 }
 
 function startAlerts() {
@@ -162,7 +163,7 @@ function notifyAlerts(a) {
       const note = new Notification(e.title, { body: e.rule ? `${e.rule}: ${e.detail || ""}` : e.detail, tag: `ahc-${runner}-${e.seq}` });
       note.onclick = () => {
         window.focus();
-        if (e.resource_id) startSnapshot({ kind: "resource", id: e.resource_id, name: e.name || e.resource_id.split("/").pop() });
+        if (e.resource_id) openResource({ kind: "resource", id: e.resource_id, name: e.name || e.resource_id.split("/").pop() });
       };
     }
   } catch { /* notifications unavailable */ }
@@ -196,7 +197,7 @@ $("alert-bar").addEventListener("click", async (event) => {
     return;
   }
   const row = event.target.closest("tr[data-open]");
-  if (row) startSnapshot(JSON.parse(row.dataset.open));
+  if (row) openResource(JSON.parse(row.dataset.open));
 });
 
 // ---- Settings → Alerts

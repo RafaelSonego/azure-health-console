@@ -86,6 +86,5 @@ document.addEventListener("click", (event) => {
   const button = event.target.closest("[data-open-under]");
   if (!button) return;
   const { id, tab } = JSON.parse(button.dataset.openUnder);
-  state.pendingDetail = { node: id.toLowerCase(), tab };
-  startSnapshot({ kind: "resource", id, name: id.split("/").pop() });
+  openResource({ kind: "resource", id, name: id.split("/").pop() }, { node: id.toLowerCase(), tab });
 });

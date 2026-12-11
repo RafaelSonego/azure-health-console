@@ -13,6 +13,7 @@ from ..arm import ArmError
 from ..cache import TtlCache
 from ..config import LOOK_BACK_HOURS
 from ..health import METRICS_API_VERSION
+from ..times import iso_z
 from . import aks_checks, kube, vmss, workload_problems
 
 LOGS_API_VERSION = "2018-03-01-preview"
@@ -21,16 +22,12 @@ K8S_NAME = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
 PROBLEM_PHASES = ("Failed", "Pending", "Unknown")
 
 
-def _iso(moment):
-    return moment.isoformat().replace("+00:00", "Z")
-
-
 def pod_phases(client, cluster_id):
     """Pods per namespace and phase from the platform metric every AKS cluster emits."""
     end = datetime.now(timezone.utc).replace(microsecond=0)
     payload = client.get(f"{cluster_id}/providers/Microsoft.Insights/metrics", METRICS_API_VERSION, params={
         "metricnames": "kube_pod_status_phase", "aggregation": "Average", "interval": "PT5M",
-        "timespan": f"{_iso(end - timedelta(minutes=15))}/{_iso(end)}",
+        "timespan": f"{iso_z(end - timedelta(minutes=15))}/{iso_z(end)}",
         "$filter": "phase eq '*' and namespace eq '*'", "top": "200",
     }, tolerate=(400, 404)) or {}
     rows = []
@@ -49,7 +46,7 @@ def failed_lowest(client, cluster_id, hours=24):
     end = datetime.now(timezone.utc).replace(microsecond=0)
     payload = client.get(f"{cluster_id}/providers/Microsoft.Insights/metrics", METRICS_API_VERSION, params={
         "metricnames": "kube_pod_status_phase", "aggregation": "Average", "interval": "PT1H",
-        "timespan": f"{_iso(end - timedelta(hours=hours))}/{_iso(end)}",
+        "timespan": f"{iso_z(end - timedelta(hours=hours))}/{iso_z(end)}",
         "$filter": "phase eq 'Failed' and namespace eq '*'", "top": "200",
     }, tolerate=(400, 404)) or {}
     lowest = {}
@@ -176,8 +173,8 @@ def oom_query(hours=None, pod=None, around=None, limit=25):
     if around is None:
         inventory, killed = f"TimeGenerated > ago({hours}h)", f"KilledAt > ago({hours}h)"
     else:
-        start, end = _iso(around - OOM_BEFORE), _iso(around + OOM_AFTER)
-        inventory = f"TimeGenerated between (datetime({start}) .. datetime({_iso(around + timedelta(hours=6))}))"
+        start, end = iso_z(around - OOM_BEFORE), iso_z(around + OOM_AFTER)
+        inventory = f"TimeGenerated between (datetime({start}) .. datetime({iso_z(around + timedelta(hours=6))}))"
         killed = f"KilledAt between (datetime({start}) .. datetime({end}))"
     if pod is not None and not K8S_NAME.match(pod):
         raise ValueError(f"'{pod}' isn't a Kubernetes pod name")
@@ -249,7 +246,7 @@ def oom_kills(client, cluster_id, pod, around, aks_settings=None):
     """Investigate: the pod's OOM kills just before or after `around`, with their causes."""
     end = around + timedelta(hours=6)
     query = oom_query(pod=pod, around=around)
-    rows = resource_logs(client, cluster_id, query, f"{_iso(around - OOM_BEFORE - timedelta(minutes=10))}/{_iso(end)}")
+    rows = resource_logs(client, cluster_id, query, f"{iso_z(around - OOM_BEFORE - timedelta(minutes=10))}/{iso_z(end)}")
     return {"kills": oom_rows(rows, oom_thresholds(aks_settings)), "query": query}
 
 
@@ -371,7 +368,7 @@ def api_warning_events(items, hours, now=None):
         if last >= row["Last"]:
             row["Last"], row["Message"] = last, (e.get("message") or "")[:500]
     out = sorted(rows.values(), key=lambda r: (-r["Count"], r["Reason"], r["Object"]))
-    return [{**r, "Last": _iso(r["Last"])} for r in out]
+    return [{**r, "Last": iso_z(r["Last"])} for r in out]
 
 
 def _read_warning_events(k):
@@ -531,6 +528,7 @@ def nodes(client, cluster_id, kube_settings=None):
             leftover = aks_settings.get("leftover_hours", 24)
             attach_node_pods(rows, data["pods"], api_warning_events(event_items, hours), leftover)
             return {"available": True, "source": "kubernetes", "via": k.source, "nodes": rows,
+                    "unplaced": unplaced_pods(data["pods"], leftover),
                     "pool_workloads": pool_workloads(data["nodes"], data["pods"], data.get("pod_metrics") or []),
                     "pools": pools, "pool_requests_warn": aks_checks.Thresholds.from_settings(aks_settings).pool_requests,
                     "unreadable": unreadable_notes(failed), "events_hours": hours, "events_error": events_error,
@@ -664,6 +662,34 @@ def attach_node_pods(rows, pods, events, leftover_hours=24, now=None):
     return rows
 
 
+def unplaced_pods(pods, leftover_hours=24, now=None):
+    """Pods no node holds yet (Pending, waiting to be placed), as `attach_node_pods` lists a node's: counted with them."""
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for r in aks_checks.pod_rows(pods, {}, lambda ns: True):
+        if r["node"] or r["phase"] == "Succeeded":
+            continue
+        kind, _, name = r["owner"].partition("/")
+        r["workload"] = workload_problems.workload_of(kind, name)
+        r["leftover"] = workload_problems.is_leftover(r, now, timedelta(hours=leftover_hours))
+        out.append(r)
+    return out
+
+
+def pod_readiness(pods, leftover_hours=24, now=None):
+    """Pods not serving now, by namespace, most first: the rule the cluster's page counts by (`_not_ready`), pods not
+    placed on a node yet included. [{namespace, pods}]."""
+    now = now or datetime.now(timezone.utc)
+    counts = defaultdict(int)
+    for r in aks_checks.pod_rows(pods, {}, lambda ns: True):
+        if r["phase"] == "Succeeded":
+            continue
+        r["leftover"] = workload_problems.is_leftover(r, now, timedelta(hours=leftover_hours))
+        if _not_ready(r):
+            counts[r["namespace"]] += 1
+    return [{"namespace": ns, "pods": n} for ns, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
 def _not_ready(r):
     """A pod that isn't serving: Pending, Unknown, Failed (unless left over), or Running with a container not ready."""
     if r["leftover"]:
@@ -747,8 +773,8 @@ def _window_clause(around, spread):
     if around is None:
         return "TimeGenerated > ago(30m)", "PT1H", "in the last 30 minutes"
     start, end = around - timedelta(minutes=spread), around + timedelta(minutes=spread)
-    return (f"TimeGenerated between (datetime({_iso(start)}) .. datetime({_iso(end)}))", f"{_iso(start)}/{_iso(end)}",
-            f"within {spread} minutes of {_iso(around)}")
+    return (f"TimeGenerated between (datetime({iso_z(start)}) .. datetime({iso_z(end)}))", f"{iso_z(start)}/{iso_z(end)}",
+            f"within {spread} minutes of {iso_z(around)}")
 
 
 def _kube_lines(k, namespace, pod, container, lines, around, spread, previous=False):
@@ -760,7 +786,7 @@ def _kube_lines(k, namespace, pod, container, lines, around, spread, previous=Fa
     if around is None:
         params["tailLines"] = str(lines)
     else:
-        params.update(sinceTime=_iso(around - timedelta(minutes=spread)), timestamps="true", limitBytes=str(KUBE_LOG_BYTES))
+        params.update(sinceTime=iso_z(around - timedelta(minutes=spread)), timestamps="true", limitBytes=str(KUBE_LOG_BYTES))
     try:
         text = k.get(f"/api/v1/namespaces/{namespace}/pods/{pod}/log", params=params, raw=True)
     except requests.HTTPError:
@@ -770,7 +796,7 @@ def _kube_lines(k, namespace, pod, container, lines, around, spread, previous=Fa
     found = (text or "").splitlines()
     if around is None:
         return found[-lines:]
-    end = _iso(around + timedelta(minutes=spread))[:19]
+    end = iso_z(around + timedelta(minutes=spread))[:19]
     return [line for line in found if line[:19] <= end][:lines]
 
 

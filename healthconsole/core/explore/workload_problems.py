@@ -121,26 +121,55 @@ def problems(phases, ci, k, pod_owner=None, now=None, include_system=False, left
     `k` the Kubernetes API's result as `workloads()` returns them; `pod_owner` maps (namespace, pod) to (namespace,
     kind, name) when the API was read."""
     now = now or datetime.now(timezone.utc)
-    pod_owner = pod_owner or {}
-    groups = _Groups()
+    groups, owner = _Groups(), _Owners(pod_owner)
+    leftover = _not_running(groups, k, ci, owner, now, timedelta(hours=leftover_hours))
+    if ci.get("available"):
+        _ci_signals(groups, ci, owner)
+    if not ci.get("available") and k.get("available"):  # no Container Insights: the cluster's own (about an hour)
+        _add_events(groups, k.get("events") or [], owner, K8S, k.get("events_hours", 1))
+    if k.get("available"):
+        _k8s_findings(groups, k)
+    elif not ci.get("available") and isinstance(phases, list):
+        for r in phases:
+            if r.get("phase") not in ("Running", "Succeeded"):
+                groups.add(r.get("namespace") or "", "", "pods", f"{r['pods']} pod(s) {r['phase']}", PLATFORM,
+                           detail="only counted: which workload, and whether they're new or left over, needs the "
+                                  "Kubernetes API or Container Insights")
+    # System namespaces (the API's, else Kubernetes' own) are hidden unless asked for, whichever source saw them.
+    hidden = set() if include_system else ({s["namespace"] for s in k.get("system_namespaces") or []}
+                                           if k.get("available") else set(aks_checks.KUBERNETES_NAMESPACES))
+    rolled = rollouts_of(k)
+    out = _ranked(groups, hidden, rolled, k)
+    leftover = sorted((r for r in leftover if r["namespace"] not in hidden), key=lambda r: (r["namespace"], r["pod"]))
+    return {"groups": out, "leftover": leftover, "verdict": verdict(out, leftover, rolled, phases, ci, k),
+            "severity": SEVERITY}
 
-    seen = {}  # (namespace, pod) -> workload, from any row that named the pod's controller
 
-    def owner(namespace, pod, kind="", name="", label=""):
-        known = pod_owner.get((namespace, pod))
+class _Owners:
+    """The workload a pod belongs to: the API's owner map first, then what a row names (kept for the pod's other
+    rows), else the pod itself."""
+
+    def __init__(self, pod_owner):
+        self.pod_owner, self.seen = pod_owner or {}, {}
+
+    def __call__(self, namespace, pod, kind="", name="", label=""):
+        known = self.pod_owner.get((namespace, pod))
         if known:
             return f"{known[1]}/{known[2]}"
         found = workload_of(kind, name) or _owner_label(label)
         if found:
-            seen[(namespace, pod)] = found
-        return found or seen.get((namespace, pod)) or (f"Pod/{pod}" if pod else "")
+            self.seen[(namespace, pod)] = found
+        return found or self.seen.get((namespace, pod)) or (f"Pod/{pod}" if pod else "")
 
-    leftover, not_running = [], defaultdict(lambda: {"pods": set(), "reasons": defaultdict(int), "sources": set()})
-    leftover_pods = set()
+
+def _not_running(groups, k, ci, owner, now, leftover_after):
+    """Pods not running, per workload and source; returns the leftovers (failed long ago, already replaced) apart."""
+    leftover, leftover_pods = [], set()
+    not_running = defaultdict(lambda: {"pods": set(), "reasons": defaultdict(int), "sources": set()})
     if k.get("available"):
         for r in k.get("not_running") or []:
             workload = owner(r["namespace"], r["pod"], label=r.get("owner"))
-            if is_leftover(r, now, timedelta(hours=leftover_hours)):
+            if is_leftover(r, now, leftover_after):
                 leftover.append({**r, "workload": workload})
                 leftover_pods.add((r["namespace"], r["pod"]))
                 continue
@@ -162,67 +191,63 @@ def problems(phases, ci, k, pod_owner=None, now=None, include_system=False, left
         for source in sorted(n["sources"]):
             groups.add(ns, workload, "not_running", f"{len(n['pods'])} pod(s) not running: {_count_text(n['reasons'])}",
                        source, n["pods"])
+    return leftover
 
+
+def _ci_signals(groups, ci, owner):
+    """Container Insights' restarts, OOM kills, containers near their limits and warning events, each over its window."""
     hours = ci.get("hours") or {}
-    if ci.get("available"):
-        restarts = defaultdict(lambda: {"n": 0, "pods": set(), "containers": set()})
-        for r in _rows(ci, "restarts"):
-            ns, pod = r.get("Namespace") or "", r.get("Pod") or ""
-            x = restarts[(ns, owner(ns, pod, r.get("OwnerKind"), r.get("Owner")))]
-            x["n"] += int(r.get("Restarts") or 0)
-            x["pods"].add(pod)
-            x["containers"].add(r.get("Container") or "")
-        for (ns, workload), x in restarts.items():
-            groups.add(ns, workload, "restarts", f"{x['n']} restart(s), last {_span(hours.get('restarts', 1))}", CI, x["pods"],
-                       detail=f"containers {', '.join(sorted(filter(None, x['containers'])))}")
-        kills = defaultdict(lambda: {"n": 0, "pods": set(), "causes": defaultdict(int)})
-        for r in _rows(ci, "oomkilled"):
-            ns, pod = r.get("namespace") or "", r.get("pod") or ""
-            x = kills[(ns, owner(ns, pod, label=r.get("owner")) if pod else r.get("workload") or "")]
-            x["n"] += 1
-            x["pods"].add(pod)
-            x["causes"][CAUSES.get(r.get("cause"), "can't tell")] += 1
-        for (ns, workload), x in kills.items():
-            groups.add(ns, workload, "oom", f"{x['n']} OOM kill(s), last {_span(hours.get('oomkilled', 24))}", CI, x["pods"],
-                       detail=f"cause: {_count_text(x['causes'])}")
-        for r in _rows(ci, "hot_containers"):
-            ns, pod = r.get("Namespace") or "", r.get("Pod") or ""
-            figures = [f"{label} {fmt_pct(r.get(key))} of its limit" for label, key, limit in
-                       (("CPU", "CpuPctOfLimit", 80), ("memory", "MemPctOfLimit", 85)) if (r.get(key) or 0) > limit]
-            groups.add(ns, owner(ns, pod, r.get("OwnerKind"), r.get("Owner")), "near_limit",
-                       f"{r.get('Container') or 'a container'} near its limits: {', '.join(figures)}", CI, [pod])
-        _add_events(groups, _rows(ci, "events"), owner, CI, hours.get("events", 1))
-    if not ci.get("available") and k.get("available"):  # no Container Insights: the cluster's own (about an hour)
-        _add_events(groups, k.get("events") or [], owner, K8S, k.get("events_hours", 1))
+    restarts = defaultdict(lambda: {"n": 0, "pods": set(), "containers": set()})
+    for r in _rows(ci, "restarts"):
+        ns, pod = r.get("Namespace") or "", r.get("Pod") or ""
+        x = restarts[(ns, owner(ns, pod, r.get("OwnerKind"), r.get("Owner")))]
+        x["n"] += int(r.get("Restarts") or 0)
+        x["pods"].add(pod)
+        x["containers"].add(r.get("Container") or "")
+    for (ns, workload), x in restarts.items():
+        groups.add(ns, workload, "restarts", f"{x['n']} restart(s), last {_span(hours.get('restarts', 1))}", CI, x["pods"],
+                   detail=f"containers {', '.join(sorted(filter(None, x['containers'])))}")
+    kills = defaultdict(lambda: {"n": 0, "pods": set(), "causes": defaultdict(int)})
+    for r in _rows(ci, "oomkilled"):
+        ns, pod = r.get("namespace") or "", r.get("pod") or ""
+        x = kills[(ns, owner(ns, pod, label=r.get("owner")) if pod else r.get("workload") or "")]
+        x["n"] += 1
+        x["pods"].add(pod)
+        x["causes"][CAUSES.get(r.get("cause"), "can't tell")] += 1
+    for (ns, workload), x in kills.items():
+        groups.add(ns, workload, "oom", f"{x['n']} OOM kill(s), last {_span(hours.get('oomkilled', 24))}", CI, x["pods"],
+                   detail=f"cause: {_count_text(x['causes'])}")
+    for r in _rows(ci, "hot_containers"):
+        ns, pod = r.get("Namespace") or "", r.get("Pod") or ""
+        figures = [f"{label} {fmt_pct(r.get(key))} of its limit" for label, key, limit in
+                   (("CPU", "CpuPctOfLimit", 80), ("memory", "MemPctOfLimit", 85)) if (r.get(key) or 0) > limit]
+        groups.add(ns, owner(ns, pod, r.get("OwnerKind"), r.get("Owner")), "near_limit",
+                   f"{r.get('Container') or 'a container'} near its limits: {', '.join(figures)}", CI, [pod])
+    _add_events(groups, _rows(ci, "events"), owner, CI, hours.get("events", 1))
 
+
+def _k8s_findings(groups, k):
+    """The API's findings about now, except what a workload's rows already say."""
     signals_of = {key: {s["type"] for s in g["signals"]} for key, g in groups.groups.items()}
-    if k.get("available"):
-        for f in k.get("findings") or []:
-            if f.get("kind") != "now" or f.get("severity") not in ORDER:
-                continue
-            key = (f.get("namespace") or "", f.get("workload") or "")
-            already = signals_of.get(key, set())
-            if (f.get("signal") == "restarts" and "restarts" in already) or (f.get("signal") == "oom" and "oom" in already):
-                continue  # Container Insights already counts these over a window, not since the pod began
-            text = f"{f.get('container')}: {f['problem']}" if f.get("container") else f["problem"]
-            groups.add(*key, "k8s", text, K8S, severity=f["severity"], detail=f.get("why", ""), action=f.get("action", ""),
-                       rule=f.get("rule"))
-    elif not ci.get("available") and isinstance(phases, list):
-        for r in phases:
-            if r.get("phase") not in ("Running", "Succeeded"):
-                groups.add(r.get("namespace") or "", "", "pods", f"{r['pods']} pod(s) {r['phase']}", PLATFORM,
-                           detail="only counted: which workload, and whether they're new or left over, needs the "
-                                  "Kubernetes API or Container Insights")
+    for f in k.get("findings") or []:
+        if f.get("kind") != "now" or f.get("severity") not in ORDER or f.get("pods"):
+            continue  # a finding naming pods (Pending) repeats what their workloads' rows already say
+        key = (f.get("namespace") or "", f.get("workload") or "")
+        already = signals_of.get(key, set())
+        if (f.get("signal") == "restarts" and "restarts" in already) or (f.get("signal") == "oom" and "oom" in already):
+            continue  # Container Insights already counts these over a window, not since the pod began
+        text = f"{f.get('container')}: {f['problem']}" if f.get("container") else f["problem"]
+        groups.add(*key, "k8s", text, K8S, severity=f["severity"], detail=f.get("why", ""), action=f.get("action", ""),
+                   rule=f.get("rule"))
 
-    # System namespaces (the API's, else Kubernetes' own) are hidden unless asked for, whichever source saw them.
-    hidden = set() if include_system else ({s["namespace"] for s in k.get("system_namespaces") or []}
-                                           if k.get("available") else set(aks_checks.KUBERNETES_NAMESPACES))
-    groups.groups = {key: g for key, g in groups.groups.items() if key[0] not in hidden}
-    leftover = [r for r in leftover if r["namespace"] not in hidden]
-    rolled = rollouts_of(k)
+
+def _ranked(groups, hidden, rolled, k):
+    """The workloads outside `hidden` namespaces, worst first (cluster-wide rows lead), each with its size and rollout."""
     sized = {(w["namespace"], w["workload"]): w for w in k.get("workload_rows") or []}
     out = []
     for key, g in groups.groups.items():
+        if key[0] in hidden:
+            continue
         g["signals"].sort(key=lambda s: ORDER.index(s["severity"]))
         g["severity"] = g["signals"][0]["severity"]
         g["sources"] = sorted({src for s in g["signals"] for src in s["sources"]})
@@ -233,9 +258,7 @@ def problems(phases, ci, k, pod_owner=None, now=None, include_system=False, left
         out.append(g)
     out.sort(key=lambda g: (g["workload"] != CLUSTER or g["namespace"] != "", ORDER.index(g["severity"]), -len(g["signals"]),
                             g["namespace"], g["workload"]))
-    leftover.sort(key=lambda r: (r["namespace"], r["pod"]))
-    return {"groups": out, "leftover": leftover, "verdict": verdict(out, leftover, rolled, phases, ci, k),
-            "severity": SEVERITY}
+    return out
 
 
 CAUSES = {"container": "container limit", "node": "node memory", "unknown": "can't tell"}

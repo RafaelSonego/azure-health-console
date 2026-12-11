@@ -97,6 +97,21 @@ function renderGroups() {
     || (state.groups.length || currentScope().subscriptions.length ? '<p class="muted">Nothing matches.</p>'
       : pickScopeHtml("Browse lists the resource groups and resources in scope."));
   $("rg-count").textContent = `(${appliedGroups().length} groups)`;
+  spotInList();
+}
+
+// A resource or group a link opened (Search, Cost): its row in the Browse list, outlined once it's drawn there.
+// `{ id }` or `{ key }`; it waits up to 20 s for the group's resources, and stays outlined while the list redraws.
+function spotInList(spot) {
+  if (spot) state.listSpot = { ...spot, wait: Date.now() + 20000, shown: 0 };
+  const s = state.listSpot, now = Date.now();
+  if (!s || (s.shown ? now > s.shown + 2400 : now > s.wait)) { state.listSpot = null; return; }
+  const rows = [...document.querySelectorAll("#rgs .item, #resources .item")].filter((el) => el.offsetParent !== null);
+  const same = (el) => (s.id ? el.classList.contains("res") && sameId(el.dataset.id, s.id) : (el.dataset.key || "").toLowerCase() === s.key.toLowerCase());
+  const row = rows.find((el) => same(el) && !el.closest(".fav-list")) || rows.find(same);
+  if (!row) return;
+  if (!s.shown) { s.shown = now; row.scrollIntoView({ block: "nearest" }); }
+  spotlight(row, s.shown + 2400 - now);
 }
 
 // Favourites: resources you starred, listed at the top of In scope, kept in this browser.
@@ -303,41 +318,10 @@ window.addEventListener("pagehide", () => {
     body: JSON.stringify({ tenant: state.tenant }) }).catch(() => { /* best effort */ });
 });
 
-// Where a check was opened from another resource's page, for "← Back to …" in its header: newest last, up to
-// WAY_BACK_MAX. Opened from anywhere else (Triage, a list), the trail starts again.
-const WAY_BACK_MAX = 10;
-const sameTarget = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === "group" ? sameId(a.group, b.group) : sameId(a.id, b.id));
-
-function rememberWayBack(target, back) {
-  const trail = state.wayBack || [];
-  if (back) {  // the link or the browser's Back: drop the step it returns to
-    state.wayBack = sameTarget(trail.at(-1)?.target, target) ? trail.slice(0, -1) : trail;
-    return;
-  }
-  const from = state.view === "browse" && state.detailNode && state.snapshot
-    ? state.snapshot.nodes.find((n) => n.id === state.detailNode) : null;
-  if (!from) { state.wayBack = []; return; }
-  if (sameTarget(state.target, target)) return;  // checked again
-  state.wayBack = [...trail, { target: state.target, node: from.id, tab: state.detailTab || "overview", name: from.name }].slice(-WAY_BACK_MAX);
-}
-
-const wayBackHtml = () => {
-  const last = (state.wayBack || []).at(-1);
-  return last ? `<button type="button" class="link" data-way-back title="Opens it again on the tab you were on (checks it again)">← Back to ${esc(last.name)}</button> · ` : "";
-};
-
-document.addEventListener("click", (event) => {
-  const last = event.target.closest("[data-way-back]") && (state.wayBack || []).at(-1);
-  if (!last) return;
-  state.pendingDetail = { node: last.node, tab: last.tab };
-  startSnapshot(last.target, { back: true });
-});
-
 // A resource opens on its own health (fast); its dependencies are drawn when asked, or always with graph.auto.
 async function startSnapshot(value, options = {}) {
   if (state.busy) { lockHint(); return; }
   const target = { ...targetOf(value) };
-  rememberWayBack(target, options.back || navRestoring);
   if (target.kind === "resource") {
     const auto = state.graphAuto ? Number($("depth").value) : 0;
     target.depth = options.depth ?? target.depth ?? auto;
@@ -355,11 +339,12 @@ async function startSnapshot(value, options = {}) {
   state.cancelled = false;
   setBusy(true);
   showView("browse");
-  exploreCache.clear();
+  clearExploreCache();
   renderResources();
   followTarget(target).catch((e) => showMessage(e.message, true));
   for (const id of ["rerun", "deps", "deps-menu", "watch", "export-md", "export-pdf", "print", "export-menu"]) $(id).disabled = true;
   $("detail").classList.add("hidden");
+  pageResource(null);
   $("graph").classList.remove("as-table");
   document.querySelector(".workspace").classList.remove("solo");
   for (const id of ["summary", "notes"]) $(id).classList.add("hidden");
@@ -412,7 +397,7 @@ async function poll(jobId) {
         if (!state.quickDrawn) {  // health now, detectors later: unlock, so opening something else replaces this check
           state.quickDrawn = true; state.snapshot = job.partial; renderSnapshot();
           if (job.partial.kind === "group" && state.target && state.target.group) {  // kept even if another check replaces it
-            keepGroupCheck(state.target, { ...job.partial, pending: [], warnings: [...(job.partial.warnings || []),
+            keepCheck(state.target, { ...job.partial, pending: [], warnings: [...(job.partial.warnings || []),
               "Azure's detectors hadn't answered when this check was left; Check again to include them."] });
           }
           setBusy(false); state.loadingResource = null; renderResources(); $("rerun").disabled = false; updateBrowseControls();
@@ -425,11 +410,11 @@ async function poll(jobId) {
     }
     if (job.status === "cancelled") throw new Error("This check was cancelled: another check started (perhaps in another tab).");
     if (job.status === "failed") throw jobError(job, "The snapshot failed.");
-    if (state.quickDrawn && state.detailNode) state.pendingDetail = { node: state.detailNode, tab: state.detailTab };  // stay on your tab
+    if (state.quickDrawn && state.detailNode) state.pendingDetail = { node: state.detailNode, tab: state.detailTab, sub: state.subPage };  // stay on your tab
     state.quickDrawn = false;
     state.snapshot = job.snapshot;
     Object.assign(state, { jobDone: jobId, graphCheckedAt: Date.now() });
-    if (job.snapshot.kind === "group" && state.target && state.target.group) keepGroupCheck(state.target, job.snapshot);
+    if (state.target) keepCheck(state.target, job.snapshot);
     showMessage("");
     renderSnapshot();
     for (const id of ["export-md", "export-pdf", "print", "watch", "export-menu"]) $(id).disabled = false;
@@ -476,11 +461,12 @@ function renderSnapshot() {
   state.pendingDetail = null;
   const linked = pending && s.nodes.find((n) => sameId(n.id, pending.node));
   if (s.kind === "group") {
+    pageResource(null);
     $("detail").classList.remove("hidden");
     $("detail").innerHTML = `<p class="muted">Click any ${state.groupView === "table" ? "row" : "box"} to see its signals, metrics, details and more.</p>`;
-    if (linked) showDetail(linked.id, pending.tab);
+    if (linked) showDetail(linked.id, pending.tab, { sub: pending.sub });
   } else {
-    showDetail(linked ? linked.id : s.root_id, linked ? pending.tab : ((state.persona && state.persona.tabs[0]) || "overview"));
+    showDetail(linked ? linked.id : s.root_id, linked ? pending.tab : ((state.persona && state.persona.tabs[0]) || "overview"), { sub: linked ? pending.sub : {} });
   }
   updateBrowseControls();
 }
@@ -489,19 +475,22 @@ const STATUS_ORDER = { critical: 0, warning: 1, info: 2, healthy: 3, unknown: 4 
 
 function nodeWhy(node) {
   const problems = node.signals.filter((sig) => sig.status === "critical" || sig.status === "warning");
-  if (problems.length) return problems.slice(0, 2).map((sig) => `${sig.name}: ${sig.detail || sig.status}`).join("; ");
+  if (problems.length) return problems.slice(0, 2).map((sig) => sig.why || [sig.name, sig.detail].filter(Boolean).join(": ")).join("; ");
   if (!node.readable && node.signals[0]) return node.signals[0].detail;
   return node.signals.length ? "" : "checking…";
 }
 
-// A resource group reads best as a list, worst first; the graph is one click away.
+// A resource group reads best as a list, worst first; the graph is one click away. A resource it connects to in
+// another group says so under its name.
 function renderGroupTable(s) {
   state.diagramSeq = (state.diagramSeq || 0) + 1;  // a diagram still on its way doesn't replace the table
   const box = $("graph");
   box.classList.remove("has-diagram");
   box.classList.add("as-table");
   box.classList.toggle("graph-min", !!state.tableMin);
-  const groups = new Set(s.nodes.map((n) => n.resource_group.toLowerCase()));
+  const home = (s.root_id || "").split("/").pop().toLowerCase();
+  const elsewhere = (n) => (n.resource_group && n.resource_group.toLowerCase() !== home
+    ? `<div class="muted">in ${esc(n.resource_group)}</div>` : "");
   const rows = [...s.nodes].sort((a, b) => (STATUS_ORDER[a.status] ?? 5) - (STATUS_ORDER[b.status] ?? 5)
     || a.display_type.localeCompare(b.display_type) || a.name.localeCompare(b.name));
   const selected = state.exploreNode && state.exploreNode.id;
@@ -510,10 +499,10 @@ function renderGroupTable(s) {
   for (const m of b.movers || []) (moved[m.node_id] = moved[m.node_id] || []).push(m);
   box.innerHTML = `<div class="graph-note table-bar"><span>${rows.length} resource(s), worst first: critical, warning, info, healthy, then unknown (couldn't be read). Click a column header to sort by it.</span><span class="min-slot">${minButton("table")}</span></div>`
     + baselineHtml(s) + `<table class="data-table" data-list="group-resources"><thead><tr><th>Status</th><th>Name</th><th>Type</th>
-      ${groups.size > 1 ? "<th>Resource group</th>" : ""}<th>Why</th><th>Against last week</th><th></th></tr></thead><tbody>${rows.map((n) => `
+      <th>Why</th><th>Against last week</th><th></th></tr></thead><tbody>${rows.map((n) => `
     <tr class="clickable ${n.id === selected ? "selected" : ""}" data-node="${esc(n.id)}">
-      <td>${pill(n.status)}</td><td>${esc(n.name)}</td><td>${esc(n.display_type)}</td>
-      ${groups.size > 1 ? `<td>${esc(n.resource_group)}</td>` : ""}<td>${esc(nodeWhy(n))}</td>
+      <td>${pill(n.status)}</td><td>${esc(n.name)}${elsewhere(n)}</td><td>${esc(n.display_type)}</td>
+      <td>${esc(nodeWhy(n))}</td>
       <td>${(moved[n.id] || []).slice(0, 2).map((m) => `<span title="${esc(m.signal)}">${esc(m.label || m.signal.replace(/ \(.*\)$/, ""))}</span>
         <span class="muted">${esc(moveValues(m))} · ${esc(moveText(m))}</span>`).join("<br>")}</td>
       <td>${watchButton({ id: n.id, name: n.name, kind: "resource" })}</td></tr>`).join("")}</tbody></table>`;
@@ -747,7 +736,7 @@ async function graphRefreshTick() {
     }
     if (job.status !== "done" || !stillOurs()) return;  // you started another check, or this one failed: the next tick tries again
     Object.assign(state, { snapshot: job.snapshot, jobId, jobDone: jobId });
-    if (target.kind === "group") keepGroupCheck(target, job.snapshot);
+    keepCheck(target, job.snapshot);
     await drawDiagram(job.snapshot);
     markNewProblems(before, job.snapshot);
   } catch (error) {

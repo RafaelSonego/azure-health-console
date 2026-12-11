@@ -1,10 +1,13 @@
-"""Just enough KQL for the demo's Resource Graph: where, extend, project, project-away, mv-expand, order/sort, take/limit
-and distinct over plain rows, with the common functions and operators. Anything else raises Unsupported."""
+"""Just enough KQL for the demo's Resource Graph: where, extend, project, project-away, mv-expand, order/sort, take/limit,
+distinct and summarize over plain rows, with the common functions and operators. Anything else raises Unsupported.
+Times are ISO strings ("2026-12-06T10:00:00Z"), so they compare as text."""
 import json
 import re
+from datetime import datetime, timedelta, timezone
 
 _TOKEN = re.compile(r"""\s*(?:
     (?P<str>@?'(?:[^'\\]|\\.)*'|@?"(?:[^"\\]|\\.)*")
+  | (?P<span>\d+(?:\.\d+)?(?:d|h|m|s)\b)
   | (?P<num>\d+(?:\.\d+)?)
   | (?P<op>!in~|!in|in~|==|!=|=~|!~|>=|<=|!contains|!has|!startswith|[()\[\],.=<>+\-*/])
   | (?P<name>[A-Za-z_][\w-]*)
@@ -25,6 +28,8 @@ def tokens(text):
             raise Unsupported(f"can't read: {text[pos:pos + 40]}")
         kind = found.lastgroup
         value = found.group(kind)
+        if kind == "span":
+            value = timedelta(**{_SPAN_UNITS[value[-1]]: float(value[:-1])})
         if kind == "str":
             verbatim = value.startswith("@")
             inner = value[2:-1] if verbatim else value[1:-1]
@@ -32,6 +37,20 @@ def tokens(text):
         out.append((kind, value))
         pos = found.end()
     return out
+
+
+_SPAN_UNITS = {"d": "days", "h": "hours", "m": "minutes", "s": "seconds"}
+
+
+def _iso(moment):
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _todatetime(value):
+    try:
+        return _iso(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+    except ValueError:
+        return None
 
 
 def _get(value, key):
@@ -89,6 +108,10 @@ FUNCTIONS = {
     "not": lambda v: not v,
     "split": lambda v, sep: _text(v).split(sep),
     "tostring_array": lambda v: v,
+    "substring": lambda v, start, length=None: _text(v)[int(start):] if length is None else _text(v)[int(start):int(start) + int(length)],
+    "todatetime": _todatetime,
+    "now": lambda: _iso(datetime.now(timezone.utc)),
+    "ago": lambda span: _iso(datetime.now(timezone.utc) - span),
 }
 
 
@@ -185,6 +208,9 @@ class Parser:
             self.take()
             number = float(value) if "." in value else int(value)
             return lambda r, v=number: v
+        if kind == "span":
+            self.take()
+            return lambda r, v=value: v
         if kind == "name":
             lowered = value.lower()
             if lowered in ("true", "false"):
@@ -285,6 +311,58 @@ def _assignments(text):
     return out
 
 
+def _unique(values, limit=None):
+    out = []
+    for v in values:
+        if v is not None and v not in out:
+            out.append(v)
+    return out[:limit] if limit else out
+
+
+def _limit(args, row):
+    return int(args[-1](row)) if row is not None else None
+
+
+_AGGREGATES = {
+    "count": lambda rows, args: len(rows),
+    "make_set": lambda rows, args: _unique([args[0](r) for r in rows], _limit(args, rows[0]) if len(args) > 1 else None),
+    "make_set_if": lambda rows, args: _unique([args[0](r) for r in rows if args[1](r)], _limit(args, rows[0]) if len(args) > 2 else None),
+    "min": lambda rows, args: min((v for v in (args[0](r) for r in rows) if v is not None), default=None),
+    "max": lambda rows, args: max((v for v in (args[0](r) for r in rows) if v is not None), default=None),
+    "sum": lambda rows, args: sum(v for v in (args[0](r) for r in rows) if v is not None),
+}
+
+
+def _summarize(rows, text):
+    """summarize name=aggregate(args), … [by column, …]: count, make_set(_if), min, max and sum."""
+    parser, aggs, keys = Parser(text), [], []
+    while not parser.done() and str(parser.peek()[1]).lower() != "by":
+        name = f"Column{len(aggs) + 1}"
+        if parser.peek(1)[1] == "=":
+            name = parser.take()[1]
+            parser.take("=")
+        func, args = str(parser.take()[1]).lower(), []
+        if func not in _AGGREGATES:
+            raise Unsupported(f"summarize {func}")
+        parser.take("(")
+        while parser.peek()[1] != ")":
+            args.append(parser.expr())
+            if parser.peek()[1] == ",":
+                parser.take()
+        parser.take(")")
+        aggs.append((name, func, args))
+        if parser.peek()[1] == ",":
+            parser.take()
+    if not parser.done():
+        parser.take("by")
+        keys = [(name, func) for name, func in _assignments(" ".join(str(v) for _, v in parser.toks[parser.i:]))]
+    groups = {}
+    for r in rows:
+        groups.setdefault(json.dumps([f(r) for _, f in keys], default=str), []).append(r)
+    return [{**{name: f(members[0]) for name, f in keys}, **{name: _AGGREGATES[func](members, args) for name, func, args in aggs}}
+            for members in groups.values()]
+
+
 def split_pipes(kql):
     parts, depth, quote, start = [], 0, None, 0
     for i, ch in enumerate(kql):
@@ -330,6 +408,8 @@ def run(rows, stages):
                           reverse=direction.strip().lower() != "asc")
         elif verb in ("take", "limit", "top") and rest.strip().isdigit():
             rows = rows[:int(rest)]
+        elif verb == "summarize":
+            rows = _summarize(rows, rest)
         elif verb == "distinct":
             names = [n.strip() for n in rest.split(",")]
             seen, out = set(), []

@@ -329,7 +329,7 @@ $("vuln-body").addEventListener("click", async (event) => {
     if (isResource) {
       const r = state.vuln.resources[index];
       const data = await exploreGet("vulnerabilities", { id: r.parent });
-      cell.innerHTML = `<div class="vuln-open"><button type="button" class="link" data-open-vuln="${esc(r.parent)}" data-name="${esc(r.name)}">Open ${esc(r.name)}</button></div>
+      cell.innerHTML = `<div class="vuln-open"><button type="button" class="link" data-open-vuln="${esc(r.parent)}" data-name="${esc(r.name)}" title="Open its page in Browse, on Vulnerabilities">Open</button></div>
         ${vulnFindingsHtml(data.findings, data.truncated, r.parent)}`;
     } else {
       const sw = state.vuln.software[index];
@@ -347,7 +347,7 @@ $("vuln-body").addEventListener("click", async (event) => {
 
 document.addEventListener("click", (event) => {
   const open = event.target.closest("[data-open-vuln]");
-  if (open) startSnapshot({ kind: "resource", id: open.dataset.openVuln, name: open.dataset.name });
+  if (open) openResource({ kind: "resource", id: open.dataset.openVuln, name: open.dataset.name }, { tab: "vulnerabilities" });
 });
 
 function renderVulnCoverage() {
@@ -370,7 +370,7 @@ function renderVulnCoverage() {
 
 $("vuln-platform").addEventListener("click", (event) => {
   const item = event.target.closest("li[data-open]");
-  if (item) startSnapshot(JSON.parse(item.dataset.open));
+  if (item) openResource(JSON.parse(item.dataset.open));
 });
 for (const el of document.querySelectorAll("[data-vuln-sev], #vuln-fixable, #vuln-cvss, #vuln-type, #vuln-running")) {
   el.addEventListener("change", () => { saveVulnFilters(); loadVulnerabilities({ findingsOnly: true }); });

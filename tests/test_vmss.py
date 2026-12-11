@@ -35,7 +35,8 @@ class Client:
 
     def __init__(self, refuse=()):
         self.refuse, self.asked = refuse, []
-        self.statuses = [status("2026-11-30T17:46:50Z", "Available", "Available", "No problems."),
+        self.statuses = [{**status("2026-11-30T17:46:50Z", "Available", "Available", "No problems."),
+                          "id": f"{SET}/providers/Microsoft.ResourceHealth/availabilityStatuses/current"},
                          status("2026-11-30T12:20:00Z", "Unhealthy"), status("2026-11-30T12:19:00Z", "Degraded"),
                          status("2026-11-28T13:50:00Z", "Degraded"),
                          status("2026-10-01T00:00:00Z", "Degraded")]  # before the window
@@ -131,6 +132,12 @@ def test_a_read_that_fails_is_named_and_the_rest_still_shows():
     out = vmss.health(Client(refuse=("record", "activity")), SET, days=30, now=NOW)
     assert out["errors"] == ["The scale set: record refused", "Activity Log: activity refused"]
     assert out["gone"] == [] and out["history"][0]["day"] == "2026-11-30"
+
+
+def test_the_scale_set_says_its_health_now_from_the_current_status():
+    out = vmss.health(Client(), SET, days=30, now=NOW)
+    assert out["now"] == {"state": "Available", "summary": "No problems.", "since": "2026-11-30T17:46:50Z"}
+    assert vmss.health(Client(refuse=("statuses",)), SET, days=30, now=NOW)["now"] is None  # unread, not "Unknown"
 
 
 def test_fewer_days_keep_only_those():

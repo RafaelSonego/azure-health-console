@@ -1,10 +1,10 @@
 import types
 import pytest
 
-from healthconsole.core import health, profiles
+from healthconsole.core import health, profiles, report
 from healthconsole.core.arm import ArmError
 from healthconsole.core.health import HealthOptions, _Check, _evaluate
-from healthconsole.core.model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, Node, worst
+from healthconsole.core.model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, Node, Signal, worst
 from healthconsole.core.profiles import MetricSpec, ProfileError
 from tests.conftest import SUB, FakeClient, rid
 
@@ -22,6 +22,34 @@ def test_worst_ignores_info_and_unknown():
 def test_profile_thresholds(value, expected):
     check = _Check(MetricSpec("cpu", "Average", "GreaterThan", warn=80, crit=90), "profile")
     assert _evaluate(check, value, None, "Percent", HealthOptions()).status == expected
+
+
+@pytest.mark.parametrize("value,expected", [(37, WARNING), (0, HEALTHY)])
+def test_service_bus_dead_letters_turn_the_namespace_yellow(value, expected):
+    spec = next(m for m in profiles.load()["microsoft.servicebus/namespaces"].metrics if m.name == "DeadletteredMessages")
+    assert _evaluate(_Check(spec, "profile"), value, None, "Count", HealthOptions()).status == expected
+
+
+def test_why_says_the_metric_its_value_and_the_line_it_crossed():
+    load = _Check(MetricSpec("serverLoad", "Maximum", "GreaterThan", warn=80, crit=90), "profile")
+    signal = _evaluate(load, 99.0, 13.0, "Percent", HealthOptions())
+    signal.label, signal.aggregation = "Server Load", "Maximum"
+    assert signal.why() == "Server Load: 99% (red above 90%; 13% a week ago)"
+    dead = next(m for m in profiles.load()["microsoft.servicebus/namespaces"].metrics if m.name == "DeadletteredMessages")
+    signal = _evaluate(_Check(dead, "profile"), 37.0, None, "Count", HealthOptions(compare_last_week=False))
+    signal.aggregation = "Average"  # no label from Azure: its own name, without the aggregation
+    assert signal.why() == "DeadletteredMessages: 37 (yellow above 0)"
+
+
+def test_why_names_the_alert_rule_and_leaves_other_signals_as_they_say():
+    rule = _Check(MetricSpec("mem", "Average", "GreaterThan", crit=80), "alert rule", rule="mem-high", severity=2)
+    signal = _evaluate(rule, 85, None, "Percent", HealthOptions())
+    signal.label, signal.aggregation = "Memory", "Average"
+    assert signal.why() == "Memory: 85% (alert rule 'mem-high': above 80%)"
+    expired = Signal("keyvault", "certificates expired", CRITICAL, detail="3 expired: a, b, c")
+    assert expired.why() == "certificates expired: 3 expired: a, b, c" and Signal("x", "Unavailable", CRITICAL).why() == "Unavailable"
+    node = Node("/x/kv", "kv", "microsoft.keyvault/vaults", "Key Vault", 0, signals=[expired])
+    assert node.to_dict()["signals"][0]["why"] == expired.why() and report.summary(node) == expired.why()
 
 
 def test_less_than_thresholds():
@@ -258,6 +286,7 @@ def test_a_fired_alert_says_what_fired_and_where_to_look():
     assert alert_detail.links({"criterion": log})[0]["label"] == "Query results"
     assert alert_detail.links({"criterion": {**log, "linkToFilteredSearchResultsUI": "https://evil.example/x"}}) == []
     assert alert_detail.condition(None) == "" and alert_detail.duration("P1D") == "1 day"
+    assert alert_detail.duration("PT30S") == "30 s" and alert_detail.duration("PT1M30.5S") == "1 min 30.5 s"
 
 
 def test_detectors_run_after_every_other_signal_is_published(monkeypatch):
