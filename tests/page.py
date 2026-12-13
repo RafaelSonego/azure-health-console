@@ -13,13 +13,14 @@ _SOURCES = [(name, (STATIC / name).read_text()) for name in ("diagram.js", *SCRI
 
 
 class Page:
-    def __init__(self, before=""):
-        """`before`: JS run after the fake browser, before the page's scripts (an address, saved storage)."""
+    def __init__(self, before="", sources=None):
+        """`before`: JS run after the fake browser, before the page's scripts (an address, saved storage).
+        `sources`: (name, text) pairs to load instead of the console's scripts (the project page's)."""
         self.ctx = MiniRacer()
         self.ctx.eval(BROWSER)
         if before:
             self.ctx.eval(before)
-        for name, source in _SOURCES:
+        for name, source in _SOURCES if sources is None else sources:
             try:
                 self.ctx.eval(source)
             except Exception as error:

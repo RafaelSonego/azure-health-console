@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-12
+
+### Added
+
+- **A project page,** published to GitHub Pages with each release: what the console shows, with screenshots from
+  the demo, and the install line. Light, Auto and Dark themes; screenshots open full size.
+
+### Changed
+
+- **The feature guides are the one place each setting and feature is described.** Settings lists every setting by
+  pane, with its default and what it does, and every key the settings file takes; a resource's page has a heading
+  per tab; Browse explains the dependency graph. The README links to them instead of repeating them, and
+  `config.example.yaml` is gone (its keys are in the Settings guide).
+
+### Fixed
+
+- **The AKS clusters card and its Triage chip count what the pod check finds.** After **Check pods and detectors**
+  found problems, the card turned yellow or red but still said 0; it now counts each cluster it flags, from its
+  settings or its pods.
+
 ## [2.0.0] - 2026-12-10
 
 ### Added

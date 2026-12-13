@@ -1,2 +1,4 @@
 include requirements-release.txt
 exclude tests/test_demo.py
+exclude tests/test_site.py
+exclude tests/test_feature_docs.py

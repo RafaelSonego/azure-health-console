@@ -79,8 +79,9 @@ people and the apps and managed identities (below); the rest of this section is 
   things* (start or stop a VM, restart an app).
 - **Reader roles that show no data don't count.** Reads Azure names as actions (`checkNameAvailability`,
   `getBgpPeerStatus`, `backendHealth`, `exportTemplate`…) are told apart by their verb. `audit.ignore_actions` lists
-  the rest, each explained in `config.example.yaml`: harmless writes (support requests, deployments, which run with
-  the caller's own rights, operation results, provider registration), metadata (Key Vault Reader sees names and
+  the rest (the list is in [The settings file](settings.md#only-in-the-file)): harmless writes (support requests, downloads, retired classic
+  alert rules, deployments, which run with the caller's own rights, operation results, provider registration,
+  Service Health events, the blob user-delegation key: a SAS from it can't exceed the person's own blob rights), metadata (Key Vault Reader sees names and
   dates, never values), logs and metrics (Log Analytics Reader, Monitoring Data Reader: people need them during an
   investigation, so they aren't standing access to remove) and Kubernetes objects other than secrets. Remove an entry
   to count it.

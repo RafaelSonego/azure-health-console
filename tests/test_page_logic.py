@@ -1023,6 +1023,26 @@ def test_triage_s_aks_card_is_grey_until_the_pod_check_runs_then_takes_its_colou
     assert "Nothing found" in page.call("renderCard", {**aks, "clusters": 0})  # no cluster in scope: a plain card
 
 
+def test_triage_s_aks_count_and_chip_count_the_clusters_the_pod_check_flags(page):
+    one = {"id": "/s/a/clusters/one", "name": "one", "status": "warning"}
+    aks = {"key": "aks", "title": "AKS clusters", "description": "", "items": [one], "status": "warning", "clusters": 3}
+    page.run(f"""state.triageData = {{ subscriptions: 1, cards: [{json.dumps(aks)}] }}; state.aksSweep = null;
+      const count = {{ textContent: "" }}, h3 = {{ childNodes: [{{ nodeType: 3, textContent: "AKS clusters" }}] }};
+      globalThis.__card = document.createElement("div"); __card.classList.add("card"); __card.dataset.card = "aks";
+      __card.querySelector = (s) => (s === "h3 .count" ? count : s === "h3" ? h3 : null);
+      document.querySelector = (s) => (s === '[data-card="aks"]' ? __card : null);
+      $("triage-cards").children = [__card];""")
+    assert '<span class="count">1</span>' in page.call("renderCard", aks)  # settings only, before the pod check
+    rows = [{"id": "/s/a/CLUSTERS/One", "status": "warning"}, {"id": "/s/b/clusters/two", "status": "critical"},
+            {"id": "/s/c/clusters/three", "status": "unknown"}, {"id": "/s/d/clusters/four", "status": "healthy"}]
+    rows = [{"name": r["id"].rsplit("/", 1)[1], "problems": ["x"], **r} for r in rows]
+    page.run(f"""state.aksSweep = {{ result: {{ clusters: 4, counts: {{}}, rows: {json.dumps(rows)} }}, at: Date.now() }};
+      renderAksSweep(); triageChips();""")
+    assert page.js('__card.querySelector("h3 .count").textContent') == 2  # one (both ways, once) and two
+    assert '<span class="chip-n">2</span>' in page.js('$("triage-chips").innerHTML')
+    assert '<span class="count">2</span>' in page.call("renderCard", aks)  # a redraw keeps it
+
+
 def _triage_with_aks(page, pod_check):
     page.run(f"""state.triagePodCheck = {json.dumps(pod_check)}; globalThis.__sweeps = 0;
       currentScope = () => ({{ subscriptions: ["s1"], label: "one" }}); scopeNotices = () => "";

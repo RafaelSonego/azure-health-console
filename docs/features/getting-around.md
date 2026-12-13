@@ -61,7 +61,7 @@ the session.
 
 Manager shows summaries: Triage cards list their first three items (**Show N more** for the rest) and queries are
 folded away. A team can change a built-in persona or add its own in the config file (`personas:`, see
-`config.example.yaml`); the console checks the names and says what's wrong.
+[The settings file](settings.md#only-in-the-file)); the console checks the names and says what's wrong.
 
 ## Search
 
