@@ -180,16 +180,24 @@ function triageRank(card) {
 function aksCardState(card) {
   if (card.key !== "aks" || !card.clusters || card.error) return null;
   const done = lastAksSweep();
-  if (!done) return { tone: card.status || "unknown", line: card.items.length ? "" : `<p class="unchecked">Settings look fine, but pods and
+  const count = aksFlagged(card, done);
+  if (!done) return { tone: card.status || "unknown", count, line: card.items.length ? "" : `<p class="unchecked">Settings look fine, but pods and
     node machines aren't checked yet. Use <strong>Check pods and detectors</strong> below to know whether the clusters are healthy.</p>` };
   const found = done.result.rows.map((r) => r.status);
   const worst = ["critical", "warning"].find((s) => s === card.status || found.includes(s));
   const settings = card.items.length ? "" : '<p class="ok">✓ No problem in the clusters\' settings</p>';
-  if (!aksSweepStale(done)) return { tone: worst || "clear", line: settings };
+  if (!aksSweepStale(done)) return { tone: worst || "clear", count, line: settings };
   const when = `${esc(clock(done.at))}, ${esc(ago(new Date(done.at).toISOString()))}`;
-  return worst ? { tone: worst, line: `${settings}<p class="muted">Pods as checked at ${when}.</p>` }
-    : { tone: card.status || "unknown", line: `${settings}<p class="unchecked">Pods had no problem when checked at ${when},
+  return worst ? { tone: worst, count, line: `${settings}<p class="muted">Pods as checked at ${when}.</p>` }
+    : { tone: card.status || "unknown", count, line: `${settings}<p class="unchecked">Pods had no problem when checked at ${when},
       but they may have changed since. Use <strong>Check again</strong> below to see them now.</p>` };
+}
+
+// The card's count: each cluster it flags once, from its settings or from the pod check.
+function aksFlagged(card, done) {
+  const ids = new Set(card.items.map((i) => (i.id || i.name || "").toLowerCase()));
+  for (const r of done ? done.result.rows : []) if (r.status === "critical" || r.status === "warning") ids.add((r.id || r.name || "").toLowerCase());
+  return ids.size;
 }
 
 // The last finished pod check, kept while the next one runs.
@@ -209,6 +217,8 @@ function paintAksCard() {
   el.classList.add(aks.tone);
   const line = el.querySelector(".aks-state");
   if (line) line.innerHTML = aks.line;
+  const count = el.querySelector("h3 .count");
+  if (count) count.textContent = aks.count;  // the chip above reads it
 }
 
 function renderCard(card, marks = null) {
@@ -230,7 +240,7 @@ function renderCard(card, marks = null) {
   const worse = marks && marks.worse(card);
   const fresh = marks ? card.items.filter((item) => marks.isNew(card, item)).length : 0;
   return `<div class="card ${tone} ${worse ? "got-worse" : ""}" data-card="${esc(card.key || "")}">
-    <h3>${esc(card.title)}${fresh ? ` <span class="new-chip">${fresh} new</span>` : ""}${worse ? ' <span class="worse-chip">worse</span>' : ""}<span class="count">${card.items.length}${card.items.length >= 100 ? "+" : ""}</span></h3>
+    <h3>${esc(card.title)}${fresh ? ` <span class="new-chip">${fresh} new</span>` : ""}${worse ? ' <span class="worse-chip">worse</span>' : ""}<span class="count">${aks ? aks.count : card.items.length}${card.items.length >= 100 ? "+" : ""}</span></h3>
     <p class="desc">${esc(card.description)}${CARD_SETTINGS[card.key] ? ` <span class="rule">· ${settingLink(CARD_SETTINGS[card.key], "set in Settings")}</span>` : ""}</p>
     ${card.error ? noticeHtml(card.error) : ""}
     ${card.note ? `<p class="muted card-note">${escTimes(card.note)}</p>` : ""}

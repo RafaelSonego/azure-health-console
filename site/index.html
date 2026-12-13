@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azure Health Console</title>
+<meta name="description" content="A local, read-only view of Azure health for incidents and busy periods: what's wrong now, any resource's health and history, and what would stop you scaling. Runs on your machine with your own az login.">
+<meta property="og:title" content="Azure Health Console">
+<meta property="og:description" content="A local, read-only view of Azure health for incidents and busy periods. Free and open source (MIT).">
+<meta property="og:type" content="website">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M5 17h6l3-7 4 13 3-6h6' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script src="theme.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="#top" aria-label="Azure Health Console, top of the page">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563eb"/><path d="M5 17h6l3-7 4 13 3-6h6" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>Azure Health Console</span>
+  </a>
+  <div class="top-right">
+  <nav aria-label="Sections">
+    <a href="#features">Features</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/README.md" target="_blank" rel="noopener">Docs</a>
+    <a class="gh" href="https://github.com/RafaelSonego/azure-health-console" target="_blank" rel="noopener">GitHub</a>
+  </nav>
+  <div class="theme-switch" role="group" aria-label="Theme">
+    <button type="button" data-theme-value="light" aria-label="Light theme" title="Light"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+    <button type="button" data-theme-value="system" aria-label="Match system theme" title="Auto: follow your system's setting"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></button>
+    <button type="button" data-theme-value="dark" aria-label="Dark theme" title="Dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+  </div>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="hero band">
+  <div class="hero-text">
+    <p class="tag">Free and open source · version @VERSION@</p>
+    <h1>See what's wrong in Azure, without changing a thing.</h1>
+    <p class="lead">A local, <strong>read-only</strong> view of Azure health for incidents and busy periods. It runs on
+      your machine with your own <code>az login</code>, so it sees exactly what you can see, and opens in your browser.</p>
+    <div class="install" id="install-hero">
+      <div class="tabs" role="tablist" aria-label="Your system">
+        <button type="button" role="tab" id="tab-unix" aria-selected="true" aria-controls="cmd-unix">macOS or Linux</button>
+        <button type="button" role="tab" id="tab-win" aria-selected="false" aria-controls="cmd-win">Windows</button>
+      </div>
+      <div class="cmd" id="cmd-unix" role="tabpanel" aria-labelledby="tab-unix">
+        <code>curl -fsSL https://raw.githubusercontent.com/RafaelSonego/azure-health-console/main/install.sh | sh</code>
+        <button type="button" class="copy" aria-label="Copy the macOS or Linux install command">Copy</button>
+      </div>
+      <div class="cmd" id="cmd-win" role="tabpanel" aria-labelledby="tab-win" hidden>
+        <code>irm https://raw.githubusercontent.com/RafaelSonego/azure-health-console/main/install.ps1 | iex</code>
+        <button type="button" class="copy" aria-label="Copy the Windows install command">Copy</button>
+      </div>
+      <p class="then">Then run <code>azure-health-console</code>: it opens in your browser.
+        <a href="#install">Other ways to install</a></p>
+    </div>
+    <p class="disclaimer">Azure Health Console is an independent, MIT-licensed open-source project and is not affiliated
+      with, endorsed by, or sponsored by Microsoft Corporation. Screenshots show a demo with made-up resources.</p>
+  </div>
+  <figure class="shot hero-shot"><a href="img/triage.webp" aria-label="Open the screenshot full size"><img src="img/triage.webp" data-light="img/triage.webp" data-dark="img/triage-dark.webp" width="1600" height="1000" alt="The Triage page: chips for each area with its count, then cards. Fired alerts and Failed deployments each show one critical resource; the other cards say nothing was found."></a></figure>
+</section>
+
+<section class="promise band" aria-label="What it promises">
+  <ul>
+    <li><h2>Read-only</h2><p>Every request is a read. <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/AZURE-CALLS.md" target="_blank" rel="noopener">AZURE-CALLS.md</a> lists each one, and <code>--log-calls</code> prints them as they go out.</p></li>
+    <li><h2>Your own access</h2><p>It uses your <code>az login</code>, so it sees what you can already see, PIM roles included. Reader is enough for most of it.</p></li>
+    <li><h2>Stays on your machine</h2><p>It listens on <code>127.0.0.1</code> only, behind a key in its own address. Nothing about you is sent anywhere else.</p></li>
+    <li><h2>Checked installs</h2><p>The install line checks the release's signature, then refuses any file whose SHA-256 isn't on the signed list.</p></li>
+  </ul>
+</section>
+
+<section class="features band" id="features">
+  <h2 class="title">What you see</h2>
+
+  <article class="feature">
+    <div class="copy-col">
+      <h3>What's wrong right now, across your subscriptions</h3>
+      <p><strong>Triage</strong> puts fired alerts, failed deployments, AKS clusters, Azure's own service status,
+        autoscale near its maximum, private endpoints, exposure to the internet and subnets running low on one page,
+        with a chip per card so you see the count before you scroll.</p>
+      <p>Click anything listed to open it. Connect ServiceNow or New Relic and their incidents and alerts appear
+        next to the Azure resources they name. Light or dark, it follows your system.</p>
+      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/triage.md" target="_blank" rel="noopener">How Triage works</a>
+    </div>
+    <figure class="shot"><a href="img/triage-dark.webp" aria-label="Open the screenshot full size"><img src="img/triage-dark.webp" data-light="img/triage-dark.webp" data-dark="img/triage.webp" width="1600" height="1000" loading="lazy" alt="Triage in the dark theme, with a critical fired alert on an AKS cluster and a failed public IP deployment."></a></figure>
+  </article>
+
+  <article class="feature flip">
+    <div class="copy-col">
+      <h3>How it all connects, and where the problem is</h3>
+      <p>Check a resource group and switch to <strong>Graph</strong>: every resource drawn in bands by role, from
+        ingress to network, each box next to what it links to, coloured by its health and with its worst problem
+        written on it. Role assignments are dashed arrows, so you see which identity can reach what.</p>
+      <p>While it's on screen it checks itself again (every 5 minutes unless you change it), red and yellow boxes
+        pulse, and one that has just turned pulses faster. <strong>Problems</strong> lights every red or yellow box and what it connects to. A single resource draws its
+        own graph from its page.</p>
+      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/browse.md#dependency-graph" target="_blank" rel="noopener">How the graph works</a>
+    </div>
+    <figure class="shot"><a href="img/graph.webp" aria-label="Open the screenshot full size"><img src="img/graph.webp" width="1600" height="1584" loading="lazy" alt="A resource group's dependency graph in bands: Ingress, Compute, Hosting, Data &amp; messaging, Identity &amp; secrets, Observability and Network. The public IP and the AKS cluster are red, the cluster with Pods restarting written on it; its node pools, registry, Service Bus, Key Vault, Log Analytics and virtual network are green, joined by labelled arrows."></a></figure>
+  </article>
+
+  <article class="feature">
+    <div class="copy-col">
+      <h3>Any resource: its health, what it depends on, what happened to it</h3>
+      <p>Each resource has its own page with tabs for its overview, timeline, metrics and settings. On an AKS cluster,
+        <strong>Nodes</strong> shows the pools, what's reserved and used, the pods that aren't ready, and Azure's own
+        events about the machines underneath, such as a node Azure asks to move by a date.</p>
+      <p>Every page has its own address, so a bookmark or a link to a colleague opens the same page.</p>
+      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/resource.md#nodes-aks" target="_blank" rel="noopener">How the Nodes tab works</a>
+    </div>
+    <figure class="shot"><a href="img/aks-nodes.webp" aria-label="Open the screenshot full size"><img src="img/aks-nodes.webp" width="1600" height="1000" loading="lazy" alt="An AKS cluster's Nodes tab: 41 nodes in 9 pools, a critical note that Azure asks for one node to be moved off its server in about 10 days, and the node pools table."></a></figure>
+  </article>
+
+  <article class="feature flip">
+    <div class="copy-col">
+      <h3>Problems said in words, the most urgent first</h3>
+      <p>A Service Bus namespace's <strong>Details</strong> lists what needs attention: a queue nearly full, messages
+        waiting with nothing sent or read for hours, messages that couldn't be forwarded, dead letters.</p>
+      <p>Each line says what is wrong and why it matters, so you don't need to know the metric's name.</p>
+      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/resource.md#details" target="_blank" rel="noopener">How the Details tab works</a>
+    </div>
+    <figure class="shot"><a href="img/bus.webp" aria-label="Open the screenshot full size"><img src="img/bus.webp" width="1600" height="1000" loading="lazy" alt="A Service Bus namespace's Details: Needs attention lists a queue 85% full with 37 dead-lettered, a queue with 1,240 waiting and nothing read for 3 hours, and a subscription with 3 messages that couldn't be forwarded."></a></figure>
+  </article>
+
+  <article class="feature">
+    <div class="copy-col">
+      <h3>What would stop you scaling, before a peak</h3>
+      <p><strong>Readiness</strong> asks one question before a sale, a launch or a seasonal peak: if traffic doubled,
+        what would stop scaling, and what would expire before the peak is over? Quota, subnets, single points of failure,
+        certificates and secrets, each with the fix.</p>
+      <p>Export it as Markdown or PDF to share.</p>
+      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/readiness.md" target="_blank" rel="noopener">How Readiness works</a>
+    </div>
+    <figure class="shot"><a href="img/readiness.webp" aria-label="Open the screenshot full size"><img src="img/readiness.webp" width="1600" height="722" loading="lazy" alt="Pre-peak readiness: 1 finding would stop scaling, 5 are close to a limit, 8 have room to spare; the Scaling headroom table names a cluster with a pending pod and a fixed-size node pool, each with its fix."></a></figure>
+  </article>
+</section>
+
+<section class="all band" aria-labelledby="all-title">
+  <h2 class="title" id="all-title">Everything in it</h2>
+  <p class="sub">One page of documentation per feature: what it shows, how you get there and back.</p>
+  <ul class="grid">
+<!-- features -->
+  </ul>
+</section>
+
+<section class="start band" id="install">
+  <h2 class="title">Get started</h2>
+  <ol class="steps">
+    <li><h3>Install</h3><p>Run the install line above for your system. The same line upgrades it later. On a Mac with
+      Homebrew, or on Windows with winget, it also installs the Azure CLI if you don't have it.</p></li>
+    <li><h3>Start it</h3><p>Run <code>azure-health-console</code>. It opens in your browser at
+      <code>127.0.0.1:8765</code>.</p></li>
+    <li><h3>Sign in</h3><p>Not signed in to Azure? The page's <strong>Sign in</strong> button runs <code>az login</code>
+      for you.</p></li>
+    <li><h3>Pick a scope</h3><p>Choose your subscriptions in the Scope bar and press <strong>Apply</strong>. Triage fills
+      in within seconds.</p></li>
+  </ol>
+
+  <div class="ways">
+    <div>
+      <h3>Other ways to install</h3>
+      <p>Homebrew on macOS:</p>
+      <div class="cmd"><code>brew install rafaelsonego/tools/azure-health-console</code>
+        <button type="button" class="copy" aria-label="Copy the Homebrew command">Copy</button></div>
+      <p>Every check done by hand, a chosen version, and uninstalling are in the
+        <a href="https://github.com/RafaelSonego/azure-health-console#install" target="_blank" rel="noopener">README's Install section</a>.</p>
+    </div>
+    <div>
+      <h3>What it needs</h3>
+      <ul class="needs">
+        <li>The Azure CLI (<code>az</code>)</li>
+        <li>Python 3.11 or later and pipx, unless you install with Homebrew</li>
+        <li><strong>Reader</strong> on what you want to look at; <a href="https://github.com/RafaelSonego/azure-health-console#permissions" target="_blank" rel="noopener">what each feature needs</a></li>
+        <li>A browser</li>
+      </ul>
+      <p class="note">Tested on macOS and on Ubuntu 22.04 and 24.04. Windows hasn't been tested on a real machine yet:
+        please <a href="https://github.com/RafaelSonego/azure-health-console/issues" target="_blank" rel="noopener">open an issue</a> if something breaks.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="band">
+  <div class="links">
+    <a href="https://github.com/RafaelSonego/azure-health-console" target="_blank" rel="noopener">Source</a>
+    <a href="https://github.com/RafaelSonego/azure-health-console/releases" target="_blank" rel="noopener">Releases</a>
+    <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
+    <a href="https://pypi.org/project/azure-health-console/" target="_blank" rel="noopener">PyPI</a>
+    <a href="https://github.com/RafaelSonego/azure-health-console/issues" target="_blank" rel="noopener">Issues</a>
+  </div>
+  <p>Built and maintained by Rafael Sonego da Silva: <a href="https://rafaelsonego.com" target="_blank" rel="noopener">rafaelsonego.com</a> ·
+    <a href="https://www.linkedin.com/in/rafaelsonego" target="_blank" rel="noopener">LinkedIn</a>. MIT licensed.</p>
+</footer>
+
+<dialog id="viewer" class="viewer" aria-label="Screenshot, full size">
+  <button type="button" id="viewer-close" class="viewer-close">Close <span aria-hidden="true">✕</span></button>
+  <img id="viewer-img" alt="">
+</dialog>
+
+<script src="site.js"></script>
+</body>
+</html>

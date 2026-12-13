@@ -27,7 +27,7 @@ What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md). MIT licensed 
 - [Connecting ServiceNow and monitoring tools](#connecting-servicenow-and-monitoring-tools)
 - [Permissions](#permissions): what each feature needs, the recommended access, a custom role
 - [How far back you can look](#how-far-back-you-can-look): each history source's limit, measured
-- [Configuration reference](#configuration-reference)
+- [Configuration reference](#configuration-reference): every setting, in [docs/features/settings.md](docs/features/settings.md)
 - [How health is decided](#how-health-is-decided)
 - [Commands](#commands)
 - [Troubleshooting](#troubleshooting)
@@ -175,7 +175,7 @@ the release's signature; [Check what you install](#check-what-you-install) shows
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=2.0.0   # the version to install: the newest is at the top of the Releases page
+V=2.0.1   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -189,7 +189,7 @@ pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "2.0.0"   # the version to install: the newest is at the top of the Releases page
+$V = "2.0.1"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }
@@ -357,83 +357,15 @@ look at: alert rules watch one, the `readiness` command takes one, and **Open wi
 
 They're kept in a small file on your machine, never in the repo, so subscription names aren't committed anywhere.
 
-**Coming from favourites (before 1.0.0)?** `favourite_subscriptions`, `favourite_resource_groups`, `tag_filters` and
-`triage.scope` still work, as a saved scope called *Favourites* (and *Favourite groups* for the groups). Triage,
-Settings and the Saved scopes menu say so, with **Move them into saved scopes**: one click writes them as saved
-scopes and Open with under this tenant and removes the old keys (the previous file is kept as `config.yaml.bak`).
-
-### Editing the file yourself
-
-| System | File |
-|---|---|
-| macOS / Linux | `~/.config/azure-health-console/config.yaml` |
-| Windows | `C:\Users\<you>\.config\azure-health-console\config.yaml` |
-
-Create it if it doesn't exist. To keep it elsewhere, set `AHC_CONFIG` to its path, or pass `--config <path>`
-before any command. The console uses settings, health profiles, the Watchlist and its own data only from files and
-folders no other account can change (on macOS and Linux: yours or root's, without write access for others, folders
-above included). Yours are tightened for you; anything else stops with the `chmod` to run. A settings or profile file
-over 1 MB (256 KB for a profile) isn't read. Everything is per **tenant**, because the same person often works in more than one; name the
-tenant whichever way is easiest:
-
-| Key | Example | When to use |
-|---|---|---|
-| `"*"` | `"*":` | you use one tenant; applies to every tenant |
-| the tenant's domain | `contoso.onmicrosoft.com:` | readable; `az account show --query tenantDefaultDomain -o tsv` |
-| the tenant ID | `00000000-0000-0000-0000-000000000000:` | if you already have it |
-
-```yaml
-# ~/.config/azure-health-console/config.yaml
-tenants:
-  contoso.onmicrosoft.com:
-    open_with: Prod              # none | all | a saved scope's name
-    saved_scopes:
-      - name: Prod
-        subscriptions:
-          - "app-*-002"          # app-dev-002, app-qa-002, app-stage-002, app-prod-002…
-          - "app-*-003"
-        resource_groups: ["*-checkout-*"]   # optional: only these groups
-        tag_filters: {costcenter: "1234567"}  # optional: only groups with this tag
-```
-
-Saved scopes belong to one tenant (they name its connections), so they need its domain or ID, not `"*"`. No scope
-can be called `none` or `all`.
-
-| Pattern | Matches |
-|---|---|
-| `app-prod-002` | exactly that subscription |
-| `app-*-002` | every environment of `app-…-002` |
-| `*-002` | every subscription ending in `-002` |
-
-Matching ignores case. Quote patterns that start with `*`, as YAML requires: `"*-002"`.
-
-**Check it:** `azure-health-console config` (or `python -m healthconsole config`) prints the file in use, the
-tenant entry that matched, each saved scope with how many subscriptions its patterns pick, and Open with. A typo in a setting name is rejected with
-a clear message instead of being ignored. Then click **Reload from file** in Settings (or restart the console).
+To edit the file by hand (where it is, per-tenant entries, patterns, checking it with `azure-health-console
+config`), see [The settings file](docs/features/settings.md#the-settings-file).
 
 ---
 
 ## Using it
 
 Each feature has its own page in [docs/features](docs/features/README.md): what it shows, how you get there and back.
-
-- [Getting around](docs/features/getting-around.md): the Scope bar, the tabs, personas, search and links
-- [Summary](docs/features/summary.md): one page per audience, and the guides by role
-- [Triage](docs/features/triage.md): what's wrong now, across the scope
-- [Investigate](docs/features/investigate.md): what happened at a time: logs, changes, a pod at a minute
-- [Security](docs/features/security.md): exposure, vulnerabilities and the access audit
-- [Cost](docs/features/cost.md): what the scope costs and what changed
-- [Readiness](docs/features/readiness.md): before a peak
-- [Browse](docs/features/browse.md): resource groups, their resources and checking a group
-- [A resource](docs/features/resource.md): a resource's page and its tabs, AKS clusters included
-- [Secrets](docs/features/secrets.md): Key Vault and app registration expiry
-- [Network](docs/features/network.md): the scope's networks
-- [ServiceNow](docs/features/servicenow.md): incidents and changes for what you look at
-- [Monitoring tools](docs/features/monitoring-tools.md): New Relic and other connected tools
-- [Watchlist](docs/features/watchlist.md): what you keep an eye on
-- [Alerts](docs/features/alerts.md): the console's own alerts, and Is this alert right?
-- [Access](docs/features/access.md): your access and PIM
-- [Settings](docs/features/settings.md): settings and the console's logs
+Start with [Getting around](docs/features/getting-around.md).
 
 ## Connecting ServiceNow and monitoring tools
 
@@ -607,74 +539,11 @@ path it doesn't.
 
 ## Configuration reference
 
-All settings are optional; most are also editable in **Settings**. The annotated example is
-[`config.example.yaml`](config.example.yaml). Unknown keys are rejected, so typos fail loudly.
-
-| Setting | Default | Meaning |
-|---|---|---|
-| `default_tenant` | the `az` default | tenant ID to open with |
-| `tenants.<key>.saved_scopes` | none | named Scope bar setups (Saved scopes ▾ writes these): `name`, `subscriptions`, `resource_groups`, `tag_filters`, `connections` |
-| `tenants.<key>.open_with` | `none` | what the page opens with: `none`, `all` or a saved scope's name |
-| `tenants.<key>.favourite_subscriptions`, `favourite_resource_groups`, `tag_filters` | none | before 1.0.0; read as the *Favourites* saved scope until moved |
-| `path` (section), `tenants.<key>.workload_links` | none | retired in 1.5.0 with the workload Path view: still accepted so an older file loads, ignored, safe to delete |
-| `tenants.<key>.alert_rules` | none | alert rules (Settings → Alerts writes these): `name`, `scope` (a saved scope) or `watchlist: true`, `signals`, `servicenow_priority`, `interval_minutes`, `notify`, `notify_recovered`, `enabled` |
-| `tenants.<key>.integrations` | none | ServiceNow and monitoring connections (Settings → Integrations writes these) |
-| `triage.scope` | `none` | before 1.0.0; read as Open with until a tenant has its own `open_with` |
-| `triage.changes_hours` | `1` | how far back Triage looks for changes on the resources its cards list (shown under each one) |
-| `triage.include_system_changes` | `false` | include changes made by Azure itself (noisy) |
-| `triage.secret_scan_max_vaults` | `200` | Secrets scans automatically up to this many vaults; Readiness reads at most this many and names the rest |
-| `triage.capacity_near_max_percent` | `80` | Triage lists autoscale at this share of its maximum or more (at the maximum is red) |
-| `triage.resolved_hours` | `24` | resolved Service Health issues stay listed this long |
-| `triage.aks_pod_check` | `false` | Triage checks AKS clusters' pods each time it reads its cards (opening, Refresh, auto-refresh), as the AKS card's button does; slower with many clusters. Off: the card is grey until you press the button |
-| `triage.azure_status_feed` | `true` | the service status card reads the public Azure status feed (`azure.status.microsoft`, no token, nothing about you sent) |
-| `page.remember_views` | `false` | open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security pages, kept in this browser. Off: each opens on its first view, and a place is kept only while you stay on that resource (a jump such as Nodes → back to Workloads still works). Theme, layout, sorting and time windows are kept either way |
-| `updates.check` | `true` | an installed copy (pip, pipx, brew) asks PyPI every 6 hours whether a newer version is out: a dot on the account button, a menu line, and About gives the upgrade command for how it was installed. Never from a checkout; nothing about you sent |
-| `graph.auto` | `false` | draw dependencies on every click |
-| `graph.refresh_minutes` | `5` | a graph on screen (a resource's dependencies, a group's Graph) checks again by itself this often, redrawing only the graph; 0, 2, 5, 10, 15 or 30 (0 is off) |
-| `graph.depth` / `graph.max_nodes` | `2` / `60` | hops followed; stop drawing at this many resources |
-| `graph.inbound` / `inbound_limit` / `inbound_scope` | `true` / `25` / `subscription` | also find what points at a resource, how many, and where to look |
-| `health.window_minutes` | `15` | metric window for "now" (and for Against last week) |
-| `health.compare_last_week` | `true` | read the same window a week earlier |
-| `health.critical_max_severity` / `warning_max_severity` | `1` / `2` | alert severities counted as critical / warning |
-| `health.alert_hours` | `24` | stateless alerts older than this are ignored |
-| `health.changes_hours` | `24` | changes shown per resource |
-| `health.expiry_warning_days` / `expiry_critical_days` | `30` / `7` | expiry turns yellow / red this many days before |
-| `health.heuristic_limit` | `8` | metrics picked for types without a profile |
-| `health.detectors` | `true` | run Azure's detectors in each check |
-| `health.baseline_change_percent` | `200` | a group's metric "moved" against last week at this share or more (200 = doubled), or its inverse |
-| `appinsights.failed_min` / `exceptions_min` | `5` / `10` | a component is failing now (Triage, Summary, Investigate) at this many failed requests or exceptions in the last hour, whatever last week did |
-| `appinsights.critical_rate_percent` / `critical_failed_min` | `20` / `20` | it's red at this failure rate with at least this many failed |
-| `appinsights.failed_rate_points` / `exceptions_percent` | `1` / `200` | it's also red when its failure rate is this many points above the same hour last week, or its exceptions reach this share of it (see [Settings](docs/features/settings.md#thresholds-app-insights-failing-now)) |
-| `cost.spike_percent` | `200` | a day at this share of the usual day (median of the 7 before) is a spike |
-| `security.risky_ports` | `22, 3389, 1433, 3306, 5432, 6379, 27017, 5985, 5986` | ports that are a warning when open to the internet |
-| `vulnerabilities.eol_warning_days` | `90` | an App Service runtime turns yellow this many days before its end of support |
-| `network.subnet_warning_percent` / `subnet_critical_percent` | `80` / `90` | subnet usage that turns yellow / red |
-| `audit.keep_days` | `7` | Access audit: days its last result per scope is kept on this machine; 0 keeps nothing |
-| `app_roles.refresh_hours` | `12` | every app's and managed identity's roles across the tenant (audit *Whole tenant*, Secrets, an app's check) are kept on this machine and read again in the background once this old (1–168) |
-| `alerts.history_hours` | `24` | how long the Alerts bar keeps the console's own alerts (1 to 168), in memory: a restart clears them |
-| `alert_check.days` | `7` | Is this alert right?: days of history read (1 to 30) |
-| `alert_check.always_on_percent` / `rare_percent` | `50` / `5` | true in at least this share: *not new*; true now and in at most this share: *unusual* |
-| `alert_check.change_percent` | `50` | now this much above (or below) last week counts as a change (50 = 1.5×) |
-| `alert_check.min_buckets` | `24` | the fewest values before any verdict |
-| `aks.kubeconfig_paths` | none | extra kubeconfig files or folders |
-| `aks.fetch_credentials` | `true` | fetch the AKS user credential when no local context matches |
-| `aks.memory_near_limit_percent` / `cpu_near_limit_percent` | `85` / `80` | a container near its memory limit (OOM) / CPU limit (throttled) |
-| `aks.cpu_above_request_percent` / `cpu_idle_percent` | `90` / `30` | CPU above / below this share of its request |
-| `aks.hpa_target_high_percent` / `hpa_near_max_percent` / `hpa_overshoot_percent` | `85` / `80` / `150` | an HPA target that's high; an HPA near its max; a metric this far past its target |
-| `aks.pool_requests_percent` | `80` | past this share reserved, a node pool and its nodes are amber; a finding too when the pool can't grow |
-| `aks.restarts_warning` | `5` | restarts from this many on are a warning |
-| `aks.leftover_hours` / `rollout_hours` | `24` / `24` | a Failed pod older than this is left over; a rollout this recent shows |
-| `aks.node_image_warning_days` / `node_image_critical_days` | `60` / `180` | node image age that turns yellow / red (Nodes and Security) |
-| `aks.host_events_days` | `30` | days of Azure's own events about each node's VM on Nodes, and of a scale set's health on Instances (1 to 90; Azure keeps 90, and announces a failing host about 30 days ahead) |
-| `aks.restarts_look_back_hours` / `oom_look_back_hours` / `events_look_back_hours` | `1` / `24` / `1` | Workloads' Look back on *default* |
-| `aks.oom_near_limit_percent` / `oom_node_full_percent` | `90` / `95` | an OOM kill's probable cause without a kernel message: its own limit / the node |
-| `watchlist_file` | `~/.config/azure-health-console/watchlist.yaml` | where the Watchlist is saved |
-| `logs.dir` | `~/.local/state/azure-health-console/logs` | where this machine's log is kept (Settings → Logs) |
-| `logs.keep_days` | `30` | days the log keeps, 1 to 365 |
-| `profiles_dir` | `~/.config/azure-health-console/profiles` | your own health profiles |
-| `exports_dir` | `exports` | where the commands write files |
-| `cache_dir` | `~/.cache/azure-health-console` | where the cost store is kept (`costs-<tenant>-<account>.json.gz`, mode 600) |
-| `pdf_font` | built-in | a `.ttf` for PDFs with non-Latin names |
+Every setting, with its name on the Settings page, its default and its key, is in
+[Settings → Every setting](docs/features/settings.md#every-setting); what exists only in the file (per-tenant scopes,
+connections and alert rules, personas, the access audit's ignored actions, older keys) is in
+[The settings file](docs/features/settings.md#the-settings-file). All settings are optional, and unknown keys are
+rejected, so a typo fails loudly.
 
 ---
 
@@ -797,6 +666,16 @@ Rules worth knowing before changing anything:
 - **Nothing silently missing:** a setting that isn't configured, or something that couldn't be read, is named on
   the page with its fix.
 
+### Project page
+
+`site/` is the project page on GitHub Pages. `tools/build_site.py _site` builds it, filling in the version from
+`VERSION`, the feature list from `docs/features/README.md` and the console's `theme.js` (the same Light / Auto / Dark
+choice), and adds a fingerprint of each file to its link (`style.css?v=…`) so browsers never keep a stale copy;
+`.github/workflows/pages.yml` runs that and publishes
+it whenever a release reaches `main`, so the page changes only with a release. Its screenshots (`site/img/`) are taken
+from the [demo](#try-it-without-azure-the-demo): retake them when a page they show changes. `tests/test_site.py`
+keeps its links, install lines and disclaimer in step with this README, and runs its theme switch and screenshot viewer in V8.
+
 ### Built with
 
 | Layer | What it uses |
@@ -819,7 +698,7 @@ Releases come from a private pipeline built on a shared release template:
 3. The sdist and the wheel are built from that export.
 4. After an approval they go to an Azure Artifacts feed and **PyPI**; this repository's `main` becomes the export as
    one commit, tagged `v<version>`, with a GitHub release holding the files and `SHA256SUMS.txt`; and the
-   [Homebrew tap](https://github.com/RafaelSonego/homebrew-tools)'s formula is updated from `packaging/homebrew/`.
+   [Homebrew tap](https://github.com/RafaelSonego/homebrew-tools)'s formula is updated from `packaging/homebrew/`; GitHub Actions republishes the [project page](#project-page).
    The private commit is tagged last.
 
 ## Author

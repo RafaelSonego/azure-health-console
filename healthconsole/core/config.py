@@ -57,7 +57,7 @@ DEFAULTS = {
     "page": {"remember_views": False},
     "app_roles": {"refresh_hours": 12},
     "secrets": {"refresh_hours": 3},
-    # Access audit: actions and data actions that don't count (config.example.yaml says why each).
+    # Access audit: actions and data actions that don't count (docs/features/settings.md says why each).
     "audit": {"keep_days": 7, "ignore_actions": [
         "Microsoft.Support/*", "*/*download*/action", "Microsoft.Insights/alertRules/*", "Microsoft.Resources/deployments/*",
         "*/operationResults/*", "*/register/action", "Microsoft.ResourceHealth/*/action",
@@ -158,7 +158,8 @@ SCHEMA = [
     ("triage", "changes_hours", "int", "How far back Triage looks for changes on the resources it lists as problems, in hours."),
     ("triage", "include_system_changes", "bool", "Include changes made by Azure itself (noisy)."),
     ("triage", "azure_status_feed", "bool",
-     "Read the public Azure status feed (azure.status.microsoft) for Azure-wide outages on the service status card."),
+     "Read the public Azure status feed (azure.status.microsoft) for Azure-wide outages on the service status card. "
+     "No token; nothing about you is sent."),
     ("triage", "aks_pod_check", "bool",
      "Check AKS clusters' pods each time Triage reads its cards (opening, Refresh, auto-refresh), as the AKS card's "
      "button does; slower with many clusters. Off: the card is grey until you press the button."),
@@ -166,7 +167,8 @@ SCHEMA = [
      "Triage lists a resource whose autoscale instance count is at this share of its maximum or more (at the maximum is red)."),
     ("triage", "resolved_hours", "int", "Triage keeps showing Service Health issues this many hours after they're resolved."),
     ("triage", "secret_scan_max_vaults", "int",
-     "The Secrets tab scans Key Vaults automatically up to this many vaults; above it, a Scan now button."),
+     "The Secrets tab scans Key Vaults automatically up to this many vaults; above it, a Scan now button. Readiness "
+     "reads at most this many and names the rest."),
     ("graph", "auto", "bool",
      "Draw the dependency graph on every click. Off: a click checks only that resource (fast), "
      "and Show dependencies draws the graph."),
@@ -179,7 +181,7 @@ SCHEMA = [
     ("graph", "inbound_limit", "int", "At most this many inbound resources."),
     ("graph", "inbound_scope", ("subscription", "tenant"),
      "Where to look for inbound references; tenant is slower but finds hub private endpoints."),
-    ("health", "window_minutes", "int", "Metric window for \"now\", in minutes."),
+    ("health", "window_minutes", "int", "Metric window for \"now\", in minutes; a group's Against last week compares the same window."),
     ("health", "compare_last_week", "bool", "Show the same window a week earlier next to each metric."),
     ("health", "changes_hours", "int", "Recent changes shown per resource, in hours."),
     ("health", "alert_hours", "int", "Stateless alerts older than this are ignored, in hours."),
@@ -231,15 +233,16 @@ SCHEMA = [
     ("aks", "hpa_target_high_percent", "int", "An HPA utilization target above this is high: pods are nearly full before it adds more."),
     ("aks", "hpa_near_max_percent", "int", "An HPA at this share of its maxReplicas or more has little room left (at the maximum is red)."),
     ("aks", "hpa_overshoot_percent", "int", "An HPA metric at this share of its target or more means the request is too low (150 = 1.5×)."),
-    ("aks", "pool_requests_percent", "int", "A node pool whose pods request this share of its allocatable CPU or memory has little room left."),
+    ("aks", "pool_requests_percent", "int", "A node pool whose pods request this share of its allocatable CPU or memory has little room "
+     "left: it and its nodes turn yellow, and it's a finding when the pool can't grow."),
     ("aks", "restarts_warning", "int", "Container restarts from this many on are a warning; fewer are only shown."),
     ("aks", "leftover_hours", "int", "A Failed pod older than this many hours is left over (usually already replaced): listed apart on Workloads, "
      "and info rather than a warning on Check and the AKS card."),
     ("aks", "rollout_hours", "int", "A rollout within this many hours shows on its workload as recent."),
     ("aks", "node_image_warning_days", "int", "A node pool's OS image this many days old turns yellow (Nodes and Security)."),
     ("aks", "node_image_critical_days", "int", "...and red at this age."),
-    ("aks", "host_events_days", "int", "Nodes: how many days of Azure's own events about each node's VM to read "
-     "(1 to 90; Azure keeps 90). A failing host is announced about 30 days ahead."),
+    ("aks", "host_events_days", "int", "Nodes: how many days of Azure's own events about each node's VM to read, and of a "
+     "scale set's health on Instances (1 to 90; Azure keeps 90). A failing host is announced about 30 days ahead."),
     ("aks", "restarts_look_back_hours", LOOK_BACK_HOURS, "Workloads' Look back on *default*: restarts are counted over this many hours."),
     ("aks", "oom_look_back_hours", LOOK_BACK_HOURS, "...OOM kills are listed over this many hours (Container Insights and the monitoring tool)."),
     ("aks", "events_look_back_hours", LOOK_BACK_HOURS, "...warning events are listed over this many hours."),
@@ -270,7 +273,8 @@ SCHEMA = [
      "place is kept only while you stay on that resource. Your theme, layout, sorting and time windows are kept either way."),
     ("updates", "check", "bool",
      "Ask PyPI, once every 6 hours while the page is open, whether a newer version is out, and say so in the account "
-     "menu. Nothing about you is sent; off for machines that can't reach PyPI or teams that pin a version."),
+     "menu, with About giving the upgrade command for how it was installed (pip, pipx, Homebrew); never from a "
+     "checkout. Nothing about you is sent; off for machines that can't reach PyPI or teams that pin a version."),
     (None, "persona", "text",
      "The persona the console opens with: its home page, which views lead the menu, card order and detail. Empty asks "
      "on first run, then keeps the last one picked in this browser. View as still switches it for the session."),
@@ -278,7 +282,7 @@ SCHEMA = [
     (None, "watchlist_file", "text", "Where the Watchlist is saved."),
     (None, "profiles_dir", "text", "Folder with your own health profiles."),
     (None, "exports_dir", "text", "Where the export command writes files."),
-    (None, "cache_dir", "text", "Where costs are kept between runs (one file per tenant and account, readable only by you)."),
+    (None, "cache_dir", "text", "Where costs are kept between runs (costs-<tenant>-<account>.json.gz, readable only by you)."),
     (None, "pdf_font", "text", "A .ttf font for PDFs with non-Latin names; empty uses built-in fonts."),
     ("logs", "dir", "text", "Where this machine's log is kept: errors, what was done in the console and every request it "
      "sent (Settings → Logs). Readable only by you."),

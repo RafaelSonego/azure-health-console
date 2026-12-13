@@ -28,7 +28,15 @@ resource in the group; `graph.max_nodes` limits only what's added from outside i
 from another group (an AKS cluster's node group, a hub's DNS zone) says *in that-group* under its name. **Why**
 names what's wrong in words: a metric by Azure's own name with its value, the line it crossed and last week's value
 ("Server Load: 99% (red above 90%; 13% a week ago)"), or an alert rule's name; anything else as it says itself
-("certificates expired: 3 expired: …"). Exports and the Watchlist use the same words. The graph draws the group in bands
+("certificates expired: 3 expired: …"). Exports and the Watchlist use the same words. Above the table,
+**Against last week** lists the metrics that doubled or halved against the same window seven days earlier, and a
+column shows each resource's biggest moves. It costs no extra calls, and it shows what's *different*, not what's
+wrong: more traffic isn't bad.
+
+## Dependency graph
+
+**Table | Graph** on a group check switches to the graph, and Settings → [Dependency graph](settings.md#dependency-graph)
+sets how far it reaches. The graph draws the group in bands
 by role (Ingress, Compute, Hosting, Data & messaging, Identity & secrets, Observability, Network), each box near what
 it links to. Dashed amber arrows are role assignments: an identity, or the resource that signs in as it, to a
 resource it holds a role on (an AKS kubelet identity's AcrPull on its registry), read in one Resource Graph query;
@@ -59,12 +67,12 @@ minimized or shown as a table, while another tab is in front, or on top of a che
 lights the boxes whose name or type matches every word typed (the same type names as search, so "k8s" finds an AKS
 cluster) and scrolls to the first; it also zooms,
 fits the width or goes full screen (Esc comes back), with every box still clickable. The printable
-report draws the same diagram. Above the table,
-**Against last week** lists the metrics that doubled or halved against the same window seven days earlier, and a
-column shows each resource's biggest moves. It costs no extra calls, and it shows what's *different*, not what's
-wrong: more traffic isn't bad.
+report draws the same diagram. A single resource draws the same kind of diagram from **Dependencies ▾ → Show
+dependencies** on its page (next section).
 
-**A resource** opens in a few seconds. The toolbar above it:
+## A resource, and getting around
+
+**A resource** opens in a few seconds ([its page and tabs](resource.md)). The toolbar above it:
 - **Check again** reads it again.
 - **Dependencies ▾ → Show dependencies** draws what it uses and what points at it, plus what its identities hold a
   role on, as the same kind of diagram with the resource outlined (**Hops** and **also what points at it** are in the
