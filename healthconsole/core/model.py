@@ -26,6 +26,11 @@ def worst(statuses):
     return max(ranked, key=_RANK.get) if ranked else UNKNOWN
 
 
+def signals_status(signals):
+    """A resource's status from its signals: the worst of those that count."""
+    return worst(s.status for s in signals if s.counts)
+
+
 def red_or_yellow(statuses, otherwise=None):
     """CRITICAL if any is, else WARNING if any is, else `otherwise`: a card's or section's colour from its items."""
     statuses = set(statuses)
@@ -48,6 +53,7 @@ class Signal:
     aggregation: str = ""  # a metric's: how its points over the window were combined
     window_minutes: int | None = None  # a metric's look-back
     crossed: str = ""  # the line a metric crossed, in words: "red above 90%", "alert rule 'cpu-high': above 80"
+    counts: bool = True  # False: listed, but doesn't colour the resource (a detector's untimed best practice)
 
     def why(self):
         """What's wrong in one line: a metric by its own name, its value and the line it crossed; else as it says."""
@@ -77,6 +83,7 @@ class Node:
     alerts: list = field(default_factory=list)
     changes: list = field(default_factory=list)
     roles: list = field(default_factory=list)  # roles held on whole groups or subscriptions: {role, scope, scope_kind, scope_name}
+    network: bool = False  # the page shows its Network tab (network_path.shows_network)
     properties: dict = field(default_factory=dict, repr=False)
 
     def to_dict(self):

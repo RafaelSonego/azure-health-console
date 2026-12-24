@@ -6,12 +6,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 from ..arm import ArmError
+from ..diagnostic_settings import workspace_logs
 from ..explore import aks, appinsights
 from .appinsights import kql_string
 
 APIM_TYPE = "microsoft.apimanagement/service"
 APIM_API_VERSION = "2022-08-01"
-DIAGNOSTICS_API_VERSION = "2021-05-01-preview"
 MAX_GATEWAYS = 100  # only bounds a huge tenant: each is two reads, eight at a time
 GATEWAY_SPREAD = timedelta(minutes=2)
 GATEWAY_ROWS = 50
@@ -50,16 +50,7 @@ def link(client, service_id, picked=""):
 
 
 def _workspace_logs(client, service_id, categories=GATEWAY_LOG_CATEGORIES):
-    """(whether its logs of `categories` go to a Log Analytics workspace, whether into their own table)."""
-    payload = client.get(f"{service_id}/providers/microsoft.insights/diagnosticSettings", DIAGNOSTICS_API_VERSION,
-                         tolerate=(400, 403, 404)) or {}
-    for setting in payload.get("value") or []:
-        props = setting.get("properties") or {}
-        enabled = {(log.get("category") or log.get("categoryGroup") or "").lower()
-                   for log in props.get("logs") or [] if log.get("enabled")}
-        if props.get("workspaceId") and enabled & set(categories):
-            return True, (props.get("logAnalyticsDestinationType") or "").lower() == "dedicated"
-    return False, False
+    return workspace_logs(client, service_id, categories)
 
 
 def gateways(client, subscriptions):

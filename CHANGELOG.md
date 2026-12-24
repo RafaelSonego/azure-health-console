@@ -4,6 +4,346 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-24
+
+### Added
+
+- **Capacity planning, a new tab for AKS clusters**, with three paths. **Fix an API that's struggling**: why an API
+  sits at its HPA maximum or runs short, in its own numbers (busy hour from Container Insights or the monitoring
+  tool), and each fix (reserve what it uses, allow more pods, aim higher, scale on CPU) worked out to pods, new nodes
+  and list price, one marked suggested, with the math shown. **Plan a new API**: start blank, from a running API's
+  real use, or from a pasted Deployment (YAML or JSON). **Check a change**: a running API's values against yours.
+  Every check says whether the pods fit, how many new nodes they need and whether the autoscaler can add them, what
+  else runs out, suggestions on the values (requests, limits, replicas, HPA target, pod size, rollout) to apply in one
+  click, and the YAML to copy. Below them, the room on each node pool and a pool tried on another VM size. Nothing is
+  applied.
+- **Azure Government and Azure China.** The console follows `az cloud set`: Resource Manager, Microsoft Graph and
+  every portal link use that cloud's own addresses.
+- **A Permissions guide** (`docs/features/permissions.md`): what each feature needs, what the console never reads,
+  and what Reader can't show with the role it would take. **CONTRIBUTING.md** and issue forms for bug reports and
+  ideas.
+- **Secrets says who can rotate an app's secret, and lists single sign-on certificates.** An app registration that
+  needs action names its owners (or says nobody, or only disabled accounts); *you own* and *all in the tenant* add the
+  enterprise apps signing people in with SAML and the certificate they sign with now.
+- **A resource's identities show their permissions outside Azure.** What they may do through Microsoft Graph and other
+  APIs, application or delegated; a tenant-wide one that changes data is yellow. **Who can act on it** names a group's
+  owners and where an app signs in from without a secret. An app registration with no Azure role, opened from Secrets'
+  **Its roles**, shows its permissions outside Azure on that page instead of only "no role".
+- **Who can act on it filters by Kind and Widest access** besides Role, each with its count, and shows the first 10
+  (widest first) with *show 25 more* / *show all*; a holder with many roles shows three and *+N more roles*. A
+  resource group with a hundred holders is no longer one long scroll.
+- **Details for Stream Analytics jobs and AI Search services.** A job failed, degraded or stopped, its errors,
+  backlog, lag and streaming units, its inputs and outputs by name, and why it failed from its log; a search service's
+  status, throttled queries, replicas against Azure's SLA and shared private links nobody approved.
+- **An App Configuration store's Details say who was refused and who reads it.** Requests Azure refused for the
+  store's limit, every answer in words, the quota used; everyone whose role can read its settings (custom roles too)
+  and how requests signed in; who asked and from where, from its request log.
+- **An Automation account's Details say what stopped running.** A runbook still failing (its latest job, or one in
+  the last 24 hours), one never published that a schedule or webhook starts, schedules that ended or are off, webhooks
+  still in use that expire soon or already have, and hybrid workers that stopped checking in.
+- **Details for smart detector alert rules and alert processing rules:** a *Failure Anomalies* rule watching a
+  deleted component (Azure keeps the rule, which can't fire), who hears and what it raised in 30 days; a processing
+  rule's scope, matching alerts and schedule in words, the action groups it adds, and what it mutes (red when it
+  mutes everything with no end). These and activity log alerts and autoscale settings now show their type in words.
+- **Dependencies follow Backup and Site Recovery:** a vault and the VMs it backs up or replicates, a VM's replica
+  disks, and a replica disk's machine and vault, from the records those services keep.
+- **An elastic pool's Details say which database fills it.** Each limit against the last hour and 24 hours, each
+  database's share of the pool (so a pool at its limit names who is using it), a database held at its own cap, and
+  every database in it.
+- **An Azure Managed Redis cache's Details say whether it's overloaded or at risk.** Server load, memory and the
+  busiest node, evictions, a replica link down or geo-replication unhealthy, and each database's eviction policy,
+  persistence and access in words.
+- **A virtual machine's Details say what's wrong with it.** Its power in words, a failed last change, a VM agent
+  that stopped answering, its own health report, extensions that failed (a script's message is never shown), each
+  disk against its IOPS and bandwidth limits, its backup and Site Recovery copy, missing security updates and a
+  pending restart, and how it's set up.
+- **A managed disk's Details say whether it's exposed or idle.** An open export link is red, unless the disk is Site Recovery's
+  replica (it keeps the link open to copy into it); a disk attached to
+  nothing says for how long and what it costs; an attached disk's use against its limits, its snapshots and how
+  it's set up.
+- **A Recovery Services vault's Details say which backups fail.** Each protected item's last backup (failed is red
+  with Azure's reason, too old for its policy yellow), backup jobs that failed in the last day, Site Recovery's
+  replicated machines as Azure rates them with their errors, alerts still firing with what to do, and soft delete,
+  immutability and redundancy in words.
+- **A Logic App's Details say which runs fail and why.** Failed runs with the action that failed and its error, the
+  API connections it uses (one that can't sign in is red while the workflow is on) and how it starts; an API
+  connection says why it can't sign in and which workflows use it; a Standard Logic App adds its workflows' runs.
+- **A private endpoint's Details say whether it works.** Its connection (pending, refused, disconnected, or reaching
+  a resource that no longer exists), its addresses and its DNS zone records.
+- **A managed identity's Details say what uses it.** The resources that attach it, its federated credentials in
+  words (an AKS service account, an Azure DevOps service connection, a GitHub repo) and, when nothing uses it, that
+  it may be left over.
+
+- **A Databricks workspace's Details say which jobs keep failing.** From its logs: each job task whose last run
+  failed, with how the job starts (a schedule, a file arriving, or another service such as Data Factory) and
+  Databricks' error; cluster creates and starts refused (a start while already starting isn't counted as a
+  failure); sign-ins refused and Unity Catalog permission denied. A workspace whose last change failed is red. Its
+  network (VNet, subnets, no public IP), Unity Catalog access connector and encryption in words.
+- **A container registry's Details say what fails and what pulls from it.** Failed pulls and pushes over 24 hours
+  (red when none worked in the last hour), storage against what the SKU includes and its limit, every region it's
+  replicated to (its home first; one that failed or is still syncing coloured), task runs that failed with Azure's error, and the web apps, container apps and AKS clusters
+  that pull from it with how each signs in (an app using the admin password while the admin user is off is red). The
+  admin user and anonymous pull on are yellow, as how it's set up.
+- **A Data Factory's Details say which activity failed and why.** Each failed pipeline and the activity inside it with
+  whose side Azure says it is, the error from the factory's activity log, self-hosted integration runtimes with no node
+  online (red), managed private endpoints refused, removed or waiting for approval, stopped triggers, and its entities
+  and size against Azure's limits. Linked services aren't read.
+- **An Azure OpenAI or AI Services account's Details say which deployments retired or are about to, and who was
+  throttled.** A deployment Azure disabled when its model retired (calls fail) in red; a model version retiring within
+  60 days for its deployment type in yellow (red within 7; a setting) when it won't upgrade by itself, provisioned and
+  batch deployments included whatever their setting (Azure never upgrades those), each with its calls in 24 h; every deployment's model,
+  capacity, retirement date, upgrade setting and content filter. Throttling per deployment, tokens a minute against each
+  deployment's limit, provisioned use, 5xx; from its request logs, who was throttled, refused or failed and on which
+  deployment; and whether key access is on. Any other AI service (Language, Translator, Document Intelligence…) says
+  what it is, so an account named "openai" that isn't one no longer looks broken.
+- **Triage has two more cards and sees failed container app revisions.** *Site certificates expiring*: App Service
+  sites whose own domains serve a certificate that expired or expires within 30 days, one line a domain.
+  *Logs being dropped*: Log Analytics workspaces at or near their daily cap, or with ingestion off. *Failed
+  deployments* now lists a container app whose newest revision failed to deploy, though the app itself says
+  Succeeded. Each judged as on the resource's Details, one query across the scope.
+- **Triage has an AI model retirements card.** Every Azure OpenAI and AI Services account in scope, read after the
+  other cards: deployments Azure turned off when their model retired (red), and those retiring within 60 days that
+  nothing will move to a newer version, one line each with its calls in the last 24 hours.
+- **A container app's Details say what serves its traffic and why it restarted.** A latest revision that failed to
+  deploy with Azure's error, revisions that failed or have no replica running, containers not ready (*CrashLoopBackOff*)
+  with their restarts; 5xx by the shared thresholds, restarts in the last hour, CPU and memory against each
+  container's limits; from its environment's system logs, what happened in words with the exit code (*killed for using
+  all its memory*) and whose side it is; and how it's set up (ingress, probes, sizes, registry sign-in). Never
+  environment variables or secrets.
+- **A Container Apps environment's Details:** a failed change or upgrade, where its logs go, workload profiles at their
+  maximum, certificates by expiry (Azure's managed ones only when they couldn't be issued), and which apps and jobs
+  restarted or failed and why.
+- **A Container Apps job's Details:** its runs over 24 hours, red while the latest failed (with the reason and exit
+  code in words), its schedule in words, and why runs failed from the system logs.
+- **A Front Door profile's Details say which origin failed and why.** Its 5xx coloured by the Application Gateway
+  thresholds, with the origins failing now first and the endpoints failing most; from its access log, each route and
+  domain with the origin it went to, the status, why it failed in words (a timeout names the profile's own limit) and
+  whose side that is. Plus what its WAF did, yellow only when blocks rise sharply, with the rules acting most and what
+  they look for; and its certificates: a managed one red once expired while still serving a domain, yellow when a
+  domain that isn't validated stops its renewal, your own by expiry, and one pinned to a Key Vault version.
+- **An API Management service's Details say which backend failed and why.** Its 5xx split into those its backends
+  answered and those the gateway made itself, coloured by the Application Gateway thresholds, with Azure's reasons in
+  words, each with whose side it's on (the caller's, the backend's or the service's own policy), and the APIs failing
+  most; from its gateway logs, each failing API and operation with the backend it went to, both answers and the policy
+  step that failed. Identical backends (the same title and address under other names) are one row with their names. Plus capacity per region (yellow from 80%, red from 95%), whether it
+  reaches what it depends on in a virtual network, a failed or stv1 service, suspended and soon-expiring
+  subscriptions, custom domains' certificates, and the expired certificates a backend still presents (yellow; the ones
+  no backend uses listed without colour).
+- **A SQL database's Details say which limit it's hitting, and why connections fail.** Each limit (DTU or CPU, data
+  reads, log writes, workers, sessions, storage) at its peak in the last hour and over 24 hours, yellow from 80% and
+  red from 95% while it lasts; failed connections split into Azure's side and the client's (a wrong password, a
+  missing database), blocked by the firewall, deadlocks; from its logs, each deadlock's two apps and locks, blocking,
+  timeouts and errors by number (values hidden, only the ones that mean trouble coloured); Azure's index suggestions
+  and what it tunes on its own; its tier in words, with a paused serverless database not shown as a problem.
+- **A SQL server's Details list its databases, elastic pools and failover groups:** each database's tier, status and
+  busiest hour (the busy and offline ones called out), each pool against its limits, each failover group's partner and
+  state, and how people sign in (Entra admin, SQL logins, minimum TLS, firewall, auditing) in words.
+- **A Cosmos DB account's Details say which containers are throttled and who it was.** Throttled (429) and failing
+  requests by container over 24 hours, yellow only while still happening; from its request logs, who was throttled
+  (app or person by name, or the key they used), from which app and address, and the RU charged; each container's
+  throughput against its busiest partition, partition key and time to live; how far behind its other regions are;
+  and the account in words (consistency, failover, backup, whether keys still work).
+- **A storage account's Details say which service is failing and who was refused.** Requests per service (blob,
+  file, queue, table) with the operations failing most, over 24 hours, yellow only while still happening; from the
+  account's logs, who was refused or failed and Azure's reason in words (the firewall and the address, no data role,
+  the account key turned off). Plus its containers (anonymous access, locks), file shares against their quota (yellow
+  from 80%, red when full) and the messages waiting in its queues (yellow when they only grew all day).
+- **An AKS cluster's Scaling tab says each pool's role** (the system pool runs Kubernetes' own pods, a user pool your
+  workloads, Spot when Azure may take its nodes back) instead of repeating its range, and the cluster autoscaler row
+  says how many pools it's on for, without an Info pill.
+- **Details sections fold.** Click a heading to fold it; it stays folded on the next resource of that type unless it
+  shows red or yellow there.
+- **A Key Vault's Details say who was refused and why.** Requests refused, not found or throttled in the last hour
+  turn yellow (and join Overview's Needs attention); sign-in challenges (401), which every client gets once, never
+  do. When the vault keeps an audit log in a workspace, a table names each caller (a person, a managed identity or an
+  app), the secret, key or certificate it asked for, and Azure's reason in words: blocked by the firewall (and from
+  which address), public access off, no role or access policy, or the item doesn't exist. The vault's set-up is
+  spelled out, and its access policies are listed with what they allow, marked ignored when the vault uses Azure RBAC.
+- **An Event Hubs namespace's Details say whether events are flowing.** A hub written to for a day with nothing
+  reading it turns yellow (and joins Overview's Needs attention), with when its events are deleted; so do throttling
+  past 1% of requests and server errors. The busiest minute is set against the namespace's throughput units (or
+  Premium's CPU), each hub lists its events in, read and throttled, when it was last read and its consumer groups,
+  and a geo-disaster recovery alias names its partner.
+- **Details for the monitoring set-up, coloured only on what Azure states.** An alert rule says whether it's on,
+  its condition in words, what it watches (yellow when a target no longer exists: the rule can't fire) and who hears
+  when it fires (yellow when nothing is sent: no action group, or a disabled or deleted one, and no alert processing
+  rule adds one). An action group counts its receivers by kind, never who, and how many rules use it. An autoscale
+  setting says when what it scales was deleted, an Application Insights component when its workspace was (or when
+  it's classic), and a Log Analytics workspace when its daily cap is dropping data.
+- **A function app's Details say whether its functions can run.** The Functions host inside the app has its own
+  state, which Azure's *Running* doesn't show: in error it runs nothing, and the tab turns red with Azure's reason
+  (Overview lists it too). Also the runtime and extension bundle versions (yellow below 4.x, out of support), what
+  starts each function in words (HTTP and its key, a timer's schedule, the queue, topic, hub or blob path), Durable
+  Functions counted in one line, and on any running app how many instances run now.
+- **Details for load balancers, scale sets, Data Factory and Event Grid topics:** a Basic load balancer (retired),
+  backends failing their health probe (red only when none passes), failed pipeline and trigger runs by name over the
+  last day, and events dropped, dead-lettered or failing delivery, by subscription.
+- **A refused private endpoint says why** on the Network tab: the service it reached no longer exists, or its
+  owner's note.
+- **An Application Gateway's Details, for an incident:** each backend pool's healthy hosts now (red when none is:
+  502 Bad Gateway), the backend servers answering 5xx, the gateway's responses with its 5xx judged by share and by
+  count (new settings under Thresholds → Application Gateway), what its WAF blocked, the rules behind it in words and
+  where blocks came from, each listener certificate's expiry (Key Vault ones from the Secrets tab's kept list), and
+  the TLS versions it accepts and clients use. All with Reader, from Azure Monitor.
+- **A notice under the scope bar when the scope is big** (more than 30 subscriptions or 5,000 resources, both in
+  Settings): how big it is, what that means (Triage lists the first 100 on each card; secrets take longer the first
+  time) and how to see only yours. Nothing is cut.
+- **Costs wait for Read costs on a scope over 30 subscriptions.** Azure throttles cost reads to about 24
+  subscriptions a minute, so Summary's Cost card and Cost → Spend say how many aren't saved on your machine yet (or
+  were saved more than a day ago) and up to about how long, and read them when you press **Read costs**. Costs saved
+  in the last day, or readable in one query at a management group, still show at once, and what's read is saved, so
+  next time is quick.
+- **A Network tab on a resource's page,** for "we can't connect" during an incident: how traffic reaches it and
+  leaves it on one page instead of a portal blade per piece. It shows on anything with a network path: what sits in a
+  virtual network (VMs, scale sets, AKS, App Service, API Management, Container Apps, App Gateway, flexible database
+  servers, SQL Managed Instance) gets its own network settings, its interfaces, the load balancer in front with each
+  backend's health probe, its private endpoints with each name's IP next to the IP the private DNS zone answers, the
+  subnets with how full they are, their NSG rules, routes and peerings, and its firewall rule by rule. Network
+  resources (virtual networks, NSGs, route tables, private DNS zones, load balancers, public IPs, NAT gateways,
+  Azure Firewall, VPN gateways, Traffic Manager) show what they do and everything they apply to. Then what changed on
+  any of them, and copy-ready commands to check names and ports from your own machine, one block per address. Red
+  marks what must agree and doesn't, or a part of the path that is down: a DNS record pointing at an old IP, a zone
+  linked to no network, a full subnet, a peering that isn't connected, a backend failing its probe, AKS outbound that
+  doesn't match the node subnet's routes, an app whose internet calls skip the firewall, a route to an address nothing
+  holds, a NAT gateway out of SNAT ports, a VPN connection down, a Traffic Manager endpoint failing its check.
+- **The Network tab on an App Service plan and a SQL database.** A plan shows its outbound: the addresses its apps
+  share and the ones they can move to (both what partners allowlist), the subnets its apps integrate with, and each
+  app with its outbound route and access, opening the app's own tab. A database (and any other child resource without
+  network settings of its own) shows its server's network, saying so first.
+- **The Network tab beyond subnets,** for what decides who gets through without sitting in a network. Log Analytics
+  and Application Insights show whether data can be sent and queried from public networks and the private link scopes
+  they're in (red when public access is off and there's no scope to come in through: nobody can query it, or apps'
+  telemetry is refused); a private link scope shows its modes and what it covers. A Front Door profile shows its routes,
+  origins with how many health probes each answered (red at 0%), custom domains with their validation (yellow when
+  due for revalidation: the certificate isn't renewed until it passes), and the WAF on each domain. A WAF policy shows
+  its mode (yellow in Detection: it blocks nothing), rules and what it protects. A Logic App shows who may call it and
+  the addresses it calls out from; an application security group its members and the NSG rules naming it; a network
+  security perimeter its resources (yellow while only learning) and access rules. A data collection endpoint lists
+  the rules and machines sending through it, and is red when nothing can reach it (public access off, no private link
+  scope), saying how many depend on it. A SQL VM shows its VM's tab, a data
+  collection rule its endpoint's. NSG rules now name the security groups they use as source or destination.
+- **A storage account's Details,** for an incident: requests in the last hour by result (red when Azure failed
+  them, yellow when callers were throttled or refused, e.g. keys or the firewall) and availability at its lowest;
+  how far behind the secondary region is (yellow past Azure's 15 minutes); whether deleted blobs, containers and
+  file shares could be recovered (soft delete, versioning, point-in-time restore); and the lifecycle rules that
+  delete or move data by themselves.
+- **Overview lists what the tabs found.** Every red or yellow on a resource's Details and Network tabs now joins
+  Overview's *Needs attention*, each opening its tab, and those tabs carry a red or yellow count; colours about how
+  something is set up (no health check path, a WAF only detecting, NSG rules) stay on their tab. Overview no longer
+  says "nothing needs attention" while a tab shows an error. The pill next to the resource's name takes them too,
+  its tooltip saying which one.
+- **A web app's runtime is judged on Details,** as on the Vulnerabilities tab: red past its end of life (Node 14),
+  yellow near it, so it reaches Overview too.
+- **A web or function app's Details,** for an incident: each custom domain with the certificate it serves and when
+  it expires (managed certificates marked as renewing by themselves); the last three deployments with the one live
+  now, yellow when the latest failed; and, with a health check path set, how many instances failed it in the last
+  hour.
+- **A Redis cache's Details,** for an incident: server load, memory and connected clients at their worst in the
+  last hour (the busiest shard on a clustered cache), against the cache's own client limit; keys evicted and
+  expired; each error Redis reported, in words (data loss, a failover); the eviction policy in words, yellow when
+  it would refuse writes and memory is already high.
+- **Where an App Service plan's apps really call the internet from,** on its Network tab: the apps grouped by the
+  way out (the plan's own addresses, a firewall behind the subnet's route, a Virtual WAN hub's firewall, a NAT
+  gateway, the NAT gateway behind that firewall) with the public addresses a partner allowlists, and each app's way
+  out in the apps table. Yellow where a route a VPN or ExpressRoute gateway announces could change the answer, or the
+  Virtual WAN hub can't be read. The plan's
+  outbound addresses now say how many apps really use them, and the addresses it can move to say *not used now*
+  when none does. Settings every app shares are said once, so the apps table shows only where they differ.
+  Route-all is shown as *Outbound internet traffic*, on or off, the name the portal uses. An app's
+  own Network tab says the same for it.
+- **What these ports are,** after every NSG's rules: each port or range in them, named by your own *Port names*
+  setting first, then by what an AKS cluster behind the NSG runs on it (its Services and pods), then by a table of
+  about 230 well-known ports (Kubernetes, Istio, Azure, monitoring, databases). Unknown ports say so and where to
+  name them. An inbound rule letting the internet reach a risky port is yellow, and so are sensitive ports (the
+  kubelet, Envoy admin, the Docker API) that a rule lets in.
+- **What runs on it, on a host's Overview:** an App Service plan lists its apps (an App Service Environment its plans
+  and apps, a Container Apps environment its apps), each with Resource Health now; one with a problem joins Needs
+  attention. A click opens it.
+- **Scale rules on the Scaling tab:** each autoscale profile with when it applies and its range, and every rule in
+  words (*average CPU over 10 min > 70: add 2 instances, then wait 5 min*). Also the scaling a resource does itself:
+  a plan's automatic scaling and each app's own limits, the AKS cluster autoscaler's settings, serverless SQL,
+  Event Hubs auto-inflate, container app replicas and their rules, Data Explorer's optimized autoscale. A plan, Event
+  Hubs namespace or cluster near the maximum it scales to turns yellow, as an autoscale setting does.
+
+### Changed
+
+- **The project page's screenshots follow its theme.** Each one has a light and a dark version, so a dark page no
+  longer shows light screenshots (or the one shown in the opposite theme on purpose); the graph is shown inside the
+  console like the others, and the top screenshot is Summary instead of a second Triage.
+- **Easier to read and to use without a mouse.** Text that fell just short of WCAG's 4.5:1 contrast (yellow and green
+  labels, links on tinted headers, white text on dark-theme buttons) now meets it; the top bar is navigation that
+  says which page is open; a folding section's heading is the control, so its buttons aren't nested inside another;
+  in Browse, Tab reaches every group, type and resource, and Enter opens or folds it.
+- **A resource's identities list each role with the type of what it's on** (resource group, subscription, Key Vault…)
+  in its own column. A Details line's label keeps its width when another line's value is long.
+- **Every Details table over 15 rows has a filter box** (it was only past 100 rows), and the docs now say a click
+  on any header sorts.
+- **Settings → Thresholds → Application Gateway is now "Server errors (5xx)"**: the same 5xx thresholds colour an
+  Application Gateway's, an API Management service's, a Front Door profile's, a container app's and an Azure OpenAI
+  account's server errors, and
+  every Details note names the section the same way.
+- **Who can act on it, on a resource, lists only roles given on that resource** (or on something inside it). Roles
+  given on its resource group, subscription or management group, usually automation or Terraform, made the list
+  long; they're now counted in one line that opens Security → Access audit, where every role is listed. A resource
+  group's and a subscription's pages still list everything.
+- **"Azure's detectors are still answering" sits on its own line above the resource's name**, not in the top-right
+  corner beside the check's time.
+- **Who can act on it lists people and groups too**, not only apps and managed identities: each with its kind (a
+  guest from another organization says so), sign-in name and the roles it holds there, written out in the row.
+- **Recommendations show a recommendation once** when a Well-Architected review also tracks it (Advisor keeps two
+  copies), saying which review.
+- **A Service Bus namespace's Delivery rules come in two tables**, queues and topic subscriptions, instead of one list
+  with "Queue" or "Subscription" in front of every name.
+
+### Fixed
+
+- **‹ Group page (cost, access) opens for a group outside the scope.** It did nothing there, which hid that group's
+  cost, your access and *Who can act on it*; the page now opens, marked *outside the current scope*.
+- A long resource name in a Cost card's top list wraps left-aligned with its ↗ beside it, instead of a centred block
+  with the ↗ on a line of its own.
+- Browse's note about a resource outside the scope **closes with ×** and no longer stretches down the whole side
+  panel, pushing the list of groups out of view.
+- A managed identity that belongs to a function app or Logic App no longer says it belongs to a *Web App*: it says
+  *App Service app*, since its ID can't tell which.
+- **A plan or autoscale setting whose minimum equals its maximum is no longer red** for "3 of max 3": it's a fixed
+  size, not a limit reached, so it no longer turns a dependency graph Critical or shows on Triage's *Autoscale near
+  max*.
+- **The Security card on a resource outside your scope says why** its "All resources in Security" link would
+  show nothing (its subscription, resource group or tag filter) and offers **Add … to the scope**.
+- **A Logic App scheduled by its parameters shows the schedule Azure worked out** ("every 1 day") under *How it
+  starts*, not "every @parameters('Interval') @parameters('frequency')s".
+- **A resource is no longer yellow for an Azure diagnostic tip with no time** (Health Check off, a connector to
+  migrate) while Overview says nothing needs attention: the tip is still listed under Azure's diagnostics.
+- **Browse's filter finds Standard Logic Apps by "logic app"**, not only by a name containing "logic", and a
+  search for one kind of App Service (Logic, Function or Web App) is no longer cut short by hundreds of the others.
+- **Opening a resource's Recommendations again soon after no longer fails** with "Something went wrong inside the
+  console" when it has recommendations.
+- **A deleted resource no longer says "No access".** Resource Graph keeps listing a deleted resource for a while
+  (short-lived machines in particular), and opening one said you needed Reader. Overview, Details, Network and
+  Scaling now say it no longer exists, and no longer suggest activating a role.
+- **A detector Azure fails on is no longer shown as fine.** When Azure answers a detector with an error 500 or 503,
+  Diagnostics shows it grey with Azure's answer instead of as information with nothing found.
+- **Summary's budgets load several times faster on a big scope.** They are read 16 subscriptions at once instead of
+  4 (about 10 to 30 s at 140 subscriptions, from 75 s).
+- **Triage's *App Insights: failing now* card and Investigate's list of apps fill faster on a big scope.** Each
+  component's last hour is read 32 at a time instead of 8, and Investigate reads its 5xx count alongside instead of
+  after (433 components: the card in 3 to 5 s instead of 10 to 14, the list in 6 to 9 s instead of 12 to 20).
+- **Typing in Security's filter no longer stutters on a big scope.** The list redraws once you pause, not on every
+  key (a redraw of 6,000 findings takes a fifth to a third of a second).
+- **A read Azure didn't answer isn't waited on again.** After a 30 s timeout, the same read on another tab or page
+  says so at once for 5 minutes instead of waiting another 30 s; Refresh asks again.
+- **Resource Health isn't asked again about types it doesn't cover.** Virtual networks, private endpoints, NSGs and
+  other types Azure says it doesn't report on are remembered for an hour (49 resources: 8 reads instead of 49), so is
+  a subscription where Resource Health isn't registered (312 storage accounts: 186 reads instead of 312), and
+  Azure's reason now shows in an error from Resource Health, where it used to be blank.
+- **Readiness says when a list is cut.** A section lists its first 500 items, worst first; past that it now says how
+  many there are, and the counts and the export include all of them.
+- **Security no longer calls public monitoring resources private.** A data collection endpoint keeps its public
+  access one level down, and Log Analytics and Application Insights split it in two (sending data, querying), so
+  Security read none of them and left them out of *Exposure & configuration* as if private. They now show as info
+  when public, saying which access is on and how to make them private safely: a private link scope first, or data
+  stops arriving and queries fail. Triage's *Exposed to the internet* card doesn't change.
+
 ## [2.0.1] - 2026-12-12
 
 ### Added

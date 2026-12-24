@@ -81,7 +81,7 @@ async function loadNeeds(fresh = false) {
     $("needs-body").innerHTML = `${data.pim_error ? `<p class="muted">PIM eligibility couldn't be read (${esc(data.pim_error)}), so only roles you hold are counted.</p>` : ""}
       ${table(["Feature", "Needs", "You", "Without it"], data.rows.map((r) => [markup(`<strong>${esc(r.feature)}</strong>`),
         markup(`${esc(r.needs)}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ""}`), markup(you(r)), markup(`<span class="muted">${esc(r.without)}</span>`)]), "needs")}
-      <p class="muted">The README's Permissions section has the exact actions for each, for a custom role.</p>`;
+      <p class="muted">The Permissions guide (docs/features/permissions.md) has the exact actions for each, for a custom role.</p>`;
   } catch (error) {
     if (token === state.needsToken) $("needs-body").innerHTML = noticeHtml(error);
   }

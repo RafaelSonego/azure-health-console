@@ -6,8 +6,9 @@ import json
 import logging
 from dataclasses import dataclass
 
-from . import app_identities, graph as entra, ids, taxonomy, user_access
+from . import app_identities, graph as entra, ids, recovery_links, taxonomy, user_access
 from .arm import AccessDenied, ArmError, kql_list, kql_string
+from .explore import network_path
 from .model import UNKNOWN, Edge, Node
 
 logger = logging.getLogger(__name__)
@@ -278,7 +279,7 @@ def _expand(client, graph, frontier, hop, follow_leaves=False):
         source = graph.nodes[source_id]
         if not source.readable or (source.hop > 0 and taxonomy.is_leaf(source.type) and not follow_leaves):
             continue
-        for candidate in _referenced_ids(source.properties):
+        for candidate in ids.referenced_ids(source.properties):
             referenced.setdefault(candidate, set()).add(source_id)
 
     resolved, rows = _resolve(client, set(referenced))
@@ -307,14 +308,25 @@ def _expand(client, graph, frontier, hop, follow_leaves=False):
 
     for source_id in frontier:
         for row, label, kind in _extra_relations(client, graph.nodes[source_id]):
-            node = _node(row, hop=hop, direction="outbound")
-            is_new = node.id not in graph.nodes
-            if graph.add(node):
-                if is_new:
-                    added.append(node.id)
-                source, target = (node.id, source_id) if kind == OWNER else (source_id, node.id)
-                graph.link(source, target, label, "" if kind == OWNER else kind)  # _dedupe drops a repeat
+            _attach(graph, source_id, row, label, kind, hop, added)
+    found = recovery_links.links(client, [graph.nodes[i] for i in frontier], graph.warnings)
+    rows = _fetch(client, {ids.normalise(other) for _, other, _, _ in found} - set(graph.nodes))
+    for source_id, other, label, other_draws in found:
+        row = rows.get(ids.normalise(other)) or getattr(graph.nodes.get(ids.normalise(other)), "properties", None)
+        if row and ids.normalise(source_id) in graph.nodes:  # a deleted resource a vault still keeps backups of: left out
+            _attach(graph, ids.normalise(source_id), row, label, OWNER if other_draws else "", hop, added)
     return added
+
+
+def _attach(graph, source_id, row, label, kind, hop, added):
+    """Add `row` (when new, to `added`) and link it to the source; OWNER draws the link from the row."""
+    node = _node(row, hop=hop, direction="outbound")
+    is_new = node.id not in graph.nodes
+    if graph.add(node):
+        if is_new:
+            added.append(node.id)
+        source, target = (node.id, source_id) if kind == OWNER else (source_id, node.id)
+        graph.link(source, target, label, "" if kind == OWNER else kind)  # _dedupe drops a repeat
 
 
 def _add_inbound(client, graph, root, options):
@@ -338,7 +350,7 @@ def _add_inbound(client, graph, root, options):
         if row_id == root.id or matched >= options.inbound_limit or taxonomy.is_noise(row.get("type")):
             continue
         # `contains` is a substring match, so ".../app" also matches ".../app-2".
-        refs = {ids.normalise(candidate) for candidate in _referenced_ids(row)}
+        refs = {ids.normalise(candidate) for candidate in ids.referenced_ids(row)}
         if not any(ref == root.id or ref.startswith(root.id + "/") for ref in refs):
             continue
         node = _node(row, hop=1, direction="inbound")
@@ -437,29 +449,6 @@ def _resolve(client, candidates):
     return resolved, rows
 
 
-def _walk(value, found):
-    """IDs hide in values and in dict keys (how user-assigned identities are encoded)."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if isinstance(key, str):
-                found.update(ids.RESOURCE_ID_PATTERN.findall(key))
-            _walk(item, found)
-    elif isinstance(value, list):
-        for item in value:
-            _walk(item, found)
-    elif isinstance(value, str):
-        found.update(ids.RESOURCE_ID_PATTERN.findall(value))
-
-
-def _referenced_ids(row):
-    found = set()
-    for key in ("properties", "identity", "managedBy"):
-        _walk(row.get(key), found)
-    own = ids.normalise(row.get("id"))
-    parent = ids.parent_of(own)  # a nested resource (SQL database, Service Bus queue) is linked to its parent by its ID
-    return {ids.normalise(candidate) for candidate in found | ({parent} if parent else set())} - {own}
-
-
 # --------------------------------------------------------------------- nodes
 
 
@@ -483,6 +472,7 @@ def _node(row, hop, direction):
         location=row.get("location") or "",
         subscription_id=(row.get("subscriptionId") or ids.subscription_of(resource_id)).lower(),
         resource_group=_group_name(row),
+        network=network_path.shows_network(row),
         properties=row,
     )
 

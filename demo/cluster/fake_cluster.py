@@ -25,6 +25,7 @@ WORKLOADS = [
     ("web-prod", "search-gateway", "web", 15, "1500m", 1024, "220m", 590),
     ("web-prod", "account-api", "web", 40, "1300m", 512, "120m", 300),
     ("web-prod", "wishlist-api", "web", 40, "1300m", 512, "90m", 260),
+    ("web-prod", "cart-service", "web", 12, "250m", 512, "900m", 700),
     ("orders-prod", "order-service", "orders", 20, "8", 4096, "330m", 4930),
     ("orders-prod", "pickup-service", "orders", 7, "2500m", 768, "3m", 760),
     ("orders-prod", "inventory-sync", "orders", 6, "1", 768, "3m", 740),
@@ -41,6 +42,11 @@ WORKLOADS = [
     ("kube-system", "coredns-fake", "system", 6, "100m", 70, "5m", 40),
     ("platform", "ingress-gateway", "system", 6, "1", 512, "60m", 220),
 ]
+
+# HPAs: namespace, workload, min, max, CPU target %. cart-service sits at its maximum: it uses 900m against 250m.
+HPAS = [("web-prod", "cart-service", 4, 12, 70)]
+# Its 30-day history for Container Insights (demo/capacity.py): CPU p99 a pod and memory max (Mi) at the busy hour.
+BUSY = {"cart-service": ("1400m", 900)}
 
 # DaemonSets on every fake node: name, namespace, cpu request, memory request (Mi), memory used (Mi)
 DAEMONS = [
@@ -113,6 +119,11 @@ def main():
         docs.append({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": app, "namespace": ns},
                      "spec": {"replicas": replicas, "selector": {"matchLabels": {"app": app}},
                               "template": pod_template(app, pool, cpu, mem, used_cpu, used_mem)}})
+    for ns, app, low, high, target in HPAS:
+        docs.append({"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler", "metadata": {"name": app, "namespace": ns},
+                     "spec": {"scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": app}, "minReplicas": low,
+                              "maxReplicas": high, "metrics": [{"type": "Resource", "resource": {
+                                  "name": "cpu", "target": {"type": "Utilization", "averageUtilization": target}}}]}})
     for app, ns, cpu, mem, used_mem in DAEMONS:
         docs.append({"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": app, "namespace": ns},
                      "spec": {"selector": {"matchLabels": {"app": app}},

@@ -5,18 +5,29 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from . import graph, inventory, scopes, taxonomy
+from .clouds import ACTIVE
 from .arm import ArmError, Cancelled
 from .explore import keyvault
+from .federated import credential_words
+from .model import CRITICAL, WARNING
 from .user_access import role_names
 
 ASSIGNMENTS_API = "2022-04-01"
 PARALLEL = 8
 KINDS = {"app": "App registration", "managed_identity_system": "Managed identity (system-assigned)",
          "managed_identity_user": "Managed identity (user-assigned)", "other_tenant": "Another tenant's app",
-         "agent": "AI agent", "unknown": "Service principal"}
+         "agent": "AI agent", "unknown": "Service principal", "person": "Person", "guest": "Guest (another organization)",
+         "group": "Group (its members get the role)", "other": "Other principal"}
+# A role assignment's principalType → how Microsoft Graph names it (users_by_id, groups_by_id, service_principals).
+LOOKUPS = {"User": "users_by_id", "Group": "groups_by_id", "ServicePrincipal": "service_principals"}
 # Roles this wide on a subscription or management group are the ones worth a second look for an app.
 BROAD_LEVELS = ("manage_access", "change_all")
-PORTAL_APP = "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/Credentials/appId/{app_id}"
+PORTAL_APP = f"https://{ACTIVE['portal']}" + "/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/Credentials/appId/{app_id}"
+PORTAL_SSO = f"https://{ACTIVE['portal']}" + "/#view/Microsoft_AAD_IAM/ManagedAppMenuBlade/~/SignOn/objectId/{object_id}/appId/{app_id}"
+OWNER_APPS = 200  # the most urgent apps whose owners are read: one Graph read each
+APP_SOURCES = ("App registration", "Enterprise app")  # Secrets' App registrations list
+OWNERS_SHOWN = 3
+HOLDER_LOOKUPS = 50  # groups and apps in Who can act on it whose owners or federated credentials are read
 
 
 def kind(sp, tenant_id):
@@ -40,7 +51,8 @@ def resource_label(resource_id):
     parts = resource_id.rstrip("/").split("/providers/")[-1].split("/")
     if len(parts) < 3:
         return resource_id.rstrip("/").split("/")[-1]
-    return f"{taxonomy.display_name('/'.join(parts[:2]).lower())} {parts[2]}"
+    rtype = "/".join(parts[:2]).lower()  # a site's ID can't tell a web app from a function or logic app
+    return f"{'App Service app' if rtype == 'microsoft.web/sites' else taxonomy.display_name(rtype)} {parts[2]}"
 
 
 def describe(sp, tenant_id, object_id=""):
@@ -50,6 +62,34 @@ def describe(sp, tenant_id, object_id=""):
     return {"id": sp.get("id") or object_id, "name": sp.get("name") or "", "kind": key, "kind_label": KINDS[key],
             "app_id": sp.get("app_id") or "", "resource_id": sp.get("resource_id") or "",
             "resource_label": resource_label(sp.get("resource_id")), "enabled": sp.get("enabled", True)}
+
+
+def describe_principal(principal_type, found, tenant_id, object_id):
+    """`describe` for any role holder: a person or guest (with their sign-in name), a group or a service principal."""
+    if principal_type == "ServicePrincipal":
+        return describe(found, tenant_id, object_id)
+    found = found or {}
+    key = ("guest" if found.get("guest") else "person") if principal_type == "User" else \
+        "group" if principal_type == "Group" else "other"
+    return {"id": found.get("id") or object_id, "name": found.get("name") or "", "kind": key, "kind_label": KINDS[key],
+            "app_id": "", "upn": found.get("upn") or "", "resource_id": "", "resource_label": "",
+            "enabled": found.get("enabled", True)}
+
+
+def principal_names(token_provider, rows):
+    """({principal type: {object id: what Graph has}} for the types it was asked about, notes)."""
+    if token_provider is None:
+        return {}, ["Microsoft Graph couldn't name them: this session has no Azure CLI sign-in to read Microsoft Graph with"]
+    found, notes = {}, []
+    for principal_type, lookup in LOOKUPS.items():
+        wanted = {r["principal_id"] for r in rows if r["principal_type"] == principal_type}
+        if not wanted:
+            continue
+        try:
+            found[principal_type] = getattr(graph, lookup)(token_provider, wanted)
+        except ArmError as error:
+            notes.append(f"Microsoft Graph couldn't name them: {str(error).splitlines()[0][:200]}")
+    return found, list(dict.fromkeys(notes))
 
 
 def tenant_of(token_provider):
@@ -70,34 +110,34 @@ def assignments(client, scope):
 
 
 def holders(client, token_provider, resource_id, levels):
-    """Details → "Who can act on it" (and a resource group's or subscription's page): the apps and managed identities
-    with a role on it or above it and, for a resource group or subscription, on what's inside it (scope_kind
-    "inside"); widest first, one that only reads has level "reads". {identities: [{...describe, level, deleted, roles: [{role, level,
-    scope, scope_label, scope_kind}]}], readers: how many only read, notes}. `levels(client, role ids)` gives levels."""
+    """Details → "Who can act on it" (and a resource group's or subscription's page): the people, groups, apps and
+    managed identities with a role on a resource itself or inside it (`above` counts those holding one only higher up, which Security →
+    Access audit lists); on a resource group or subscription, on it, above it or inside it (scope_kind "inside").
+    Widest first, one that only reads has level "reads". {identities: [{...describe, level, deleted, roles: [{role,
+    level, scope, scope_label, scope_kind}]}], readers: how many only read, above, notes}. `levels(client, role ids)`
+    gives levels."""
     from .access_audit import LEVELS  # it imports this module
-    empty = {"identities": [], "readers": 0, "notes": [], "target": scopes.kind(resource_id)}
+    empty = {"identities": [], "readers": 0, "above": 0, "notes": [], "target": scopes.kind(resource_id)}
     try:
         container = scopes.kind(resource_id) in ("resource group", "subscription")
-        rows = [r for r in assignments(client, resource_id) if r["principal_type"] == "ServicePrincipal"
-                and (covers(r["scope"], resource_id) or container and inside(r["scope"], resource_id))]
+        held = assignments(client, resource_id)
     except ArmError as error:
         return {**empty, "notes": [f"Its role assignments couldn't be read: {str(error).splitlines()[0][:200]}"]}
+    here = lambda r: r["scope"].lower() == resource_id.lower().rstrip("/") or inside(r["scope"], resource_id)  # noqa: E731
+    rows = [r for r in held if (covers(r["scope"], resource_id) if container else False) or here(r)]
+    listed = {r["principal_id"] for r in rows}
+    empty["above"] = len({r["principal_id"] for r in held if covers(r["scope"], resource_id) and r["principal_id"] not in listed})
     if not rows:
         return empty
-    notes, found = [], None
-    try:
-        if token_provider is None:
-            raise ArmError("this session has no Azure CLI sign-in to read Microsoft Graph with")
-        found = graph.service_principals(token_provider, {r["principal_id"] for r in rows})
-    except ArmError as error:
-        notes.append(f"Microsoft Graph couldn't name them: {str(error).splitlines()[0][:200]}")
+    found, notes = principal_names(token_provider, rows)
     names, level_of = role_names(client, {r["role_id"] for r in rows}), levels(client, {r["role_id"] for r in rows})
     sub_names = inventory.scope_names(client)
     tenant, rank, out = tenant_of(token_provider), {key: i for i, key in enumerate(LEVELS)}, {}
     for r in rows:
-        sp = (found or {}).get(r["principal_id"])
-        entry = out.setdefault(r["principal_id"], {**describe(sp, tenant, r["principal_id"]), "roles": [],
-                                                   "deleted": found is not None and not sp})
+        looked = found.get(r["principal_type"])  # None: not asked (another type) or Graph failed: never "deleted"
+        obj = (looked or {}).get(r["principal_id"])
+        entry = out.setdefault(r["principal_id"], {**describe_principal(r["principal_type"], obj, tenant, r["principal_id"]),
+                                                   "roles": [], "deleted": looked is not None and not obj})
         entry["roles"].append({"role": names.get(r["role_id"]) or r["role_id"], "level": level_of.get(r["role_id"]) or "reads",
                                "scope": r["scope"], "scope_label": scopes.label(r["scope"], sub_names),
                                "scope_kind": _scope_kind(r["scope"], resource_id)})
@@ -105,8 +145,36 @@ def holders(client, token_provider, resource_id, levels):
         entry["roles"].sort(key=lambda r: rank[r["level"]])
         entry["level"] = entry["roles"][0]["level"]
     ordered = sorted(out.values(), key=lambda i: (i["deleted"], rank[i["level"]], (i["name"] or "").lower()))
+    if token_provider is not None:
+        notes += _owners_and_sign_ins(token_provider, [i for i in ordered if not i["deleted"]])
     return {**empty, "identities": ordered, "readers": sum(1 for i in ordered if i["level"] == "reads" and not i["deleted"]),
             "notes": notes}
+
+
+def _owners_and_sign_ins(token_provider, identities):
+    """Adds `owners` to groups (who can change their members) and `federated` to this tenant's apps (who signs in as
+    them without a secret), for the HOLDER_LOOKUPS widest of each; notes when Graph didn't answer or some weren't read."""
+    groups = [i for i in identities if i["kind"] == "group"][:HOLDER_LOOKUPS]
+    apps = [i for i in identities if i["kind"] == "app" and i["app_id"]][:HOLDER_LOOKUPS]
+    notes = []
+    try:
+        owners = graph.group_owners(token_provider, [g["id"] for g in groups])
+        registrations = graph.app_credentials(token_provider, {a["app_id"] for a in apps})
+        federated = graph.app_federated(token_provider, [r["id"] for r in registrations.values()])
+    except ArmError as error:
+        return [f"Group owners and apps' federated credentials couldn't be read: {str(error).splitlines()[0][:200]}"]
+    for g in groups:
+        if g["id"].lower() in owners:
+            g["owners"] = owner_words(owners[g["id"].lower()])
+    for a in apps:
+        found = federated.get(((registrations.get(a["app_id"]) or {}).get("id") or "").lower())
+        if found:
+            a["federated"] = [credential_words(f["issuer"], f["subject"], []) for f in found]
+    more = sum(1 for i in identities if i["kind"] == "group") > HOLDER_LOOKUPS or \
+        sum(1 for i in identities if i["kind"] == "app") > HOLDER_LOOKUPS
+    if more:
+        notes.append(f"Owners and federated credentials are read for the {HOLDER_LOOKUPS} widest groups and apps.")
+    return notes
 
 
 def _scope_kind(scope, target):
@@ -130,12 +198,12 @@ def covers(scope, resource_id):
         or resource_id.startswith(scope + "/")
 
 
-def _status(end, warn_days, critical_days, now):
+def _status(end, warn_days, critical_days, now, enabled=True):
     try:
         exp = int(datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp()) if end else None
     except ValueError:
         exp = None
-    return keyvault._item({"properties": {"attributes": {"enabled": True, "exp": exp}}}, warn_days, now, critical_days)
+    return keyvault._item({"properties": {"attributes": {"enabled": enabled, "exp": exp}}}, warn_days, now, critical_days)
 
 
 def app_registration_expiry(client, token_provider, subscriptions, warn_days, critical_days, group_keys=None, progress=None,
@@ -183,7 +251,10 @@ def app_registration_expiry(client, token_provider, subscriptions, warn_days, cr
     except ArmError as error:
         return [], errors + [f"App registrations: Microsoft Graph didn't answer: {str(error).splitlines()[0][:200]}"]
     held = {app_id: {"subscriptions": subs, "level": ""} for app_id, subs in subs_of.items() if subs and app_id in registrations}
-    return credential_rows({**owned_apps, **registrations}, warn_days, critical_days, held, set(owned_apps)), errors
+    rows = credential_rows({**owned_apps, **registrations}, warn_days, critical_days, held, set(owned_apps))
+    if owned:
+        rows += _sso(token_provider, True, warn_days, critical_days, errors)
+    return with_owners(token_provider, rows, errors, report), errors
 
 
 def credential_rows(registrations, warn_days, critical_days, held=None, owned_apps=()):
@@ -198,6 +269,7 @@ def credential_rows(registrations, warn_days, critical_days, held=None, owned_ap
             for cred in creds:
                 item = _status(cred["end"], warn_days, critical_days, now)
                 rows.append({**item, "source": "App registration", "vault": reg["name"], "vault_id": "", "app_id": app_id,
+                             "object_id": reg["id"],
                              "portal": PORTAL_APP.format(app_id=app_id), "resource_group": "",
                              "subscription_id": subs[0] if subs else "", "subscriptions": len(subs),
                              "role_level": roles["level"], "role_in_scope": app_id in held, "owned": app_id in owned_apps,
@@ -220,7 +292,72 @@ def tenant_app_expiry(token_provider, warn_days, critical_days, held=None, progr
     except ArmError as error:
         owned_apps = {}
         errors.append(f"The app registrations you own couldn't be read: {str(error).splitlines()[0][:200]}")
-    return credential_rows(registrations, warn_days, critical_days, held, set(owned_apps)), errors
+    report("Reading enterprise apps that sign people in (single sign-on)")
+    rows = credential_rows(registrations, warn_days, critical_days, held, set(owned_apps))
+    rows += _sso(token_provider, False, warn_days, critical_days, errors)
+    return with_owners(token_provider, rows, errors, report), errors
+
+
+def _sso(token_provider, owned_only, warn_days, critical_days, errors):
+    """Single sign-on certificate rows: the ones you own, or every one in the tenant (tagged when you own it)."""
+    try:
+        apps = graph.sso_apps(token_provider, owned_only=owned_only)
+        mine = set(apps) if owned_only else set(graph.sso_apps(token_provider, owned_only=True))
+    except ArmError as error:
+        errors.append(f"Enterprise apps (single sign-on): Microsoft Graph didn't answer: {str(error).splitlines()[0][:200]}")
+        return []
+    return sso_rows(apps, warn_days, critical_days, mine)
+
+
+def sso_rows(apps, warn_days, critical_days, owned=()):
+    """One Secrets row per enterprise app signing people in with SAML: the certificate it signs with now (its expiry
+    is when sign-in to that app stops). A turned-off app isn't coloured."""
+    now, rows = datetime.now(timezone.utc), []
+    for app in apps.values():
+        cert = app["signing"]
+        if not cert:
+            continue
+        item = _status(cert["end"], warn_days, critical_days, now, enabled=app["enabled"])
+        if not app["enabled"]:
+            item["note"] = "the app is turned off: nobody signs in with it"
+        rows.append({**item, "source": "Enterprise app", "vault": app["name"], "vault_id": "", "app_id": app["app_id"],
+                     "object_id": app["id"], "portal": PORTAL_SSO.format(object_id=app["id"], app_id=app["app_id"]),
+                     "resource_group": "", "subscription_id": "", "subscriptions": 0, "role_level": "",
+                     "role_in_scope": False, "owned": app["id"] in owned, "kind": "single sign-on certificate",
+                     "name": cert["name"] or "(no description)"})
+    return rows
+
+
+def with_owners(token_provider, rows, errors, progress=None):
+    """Adds `owners` (in words) to app registration rows that need action, the OWNER_APPS most urgent apps: who can
+    rotate the secret. Nobody, or only disabled accounts, is said as such."""
+    urgent = {}
+    for r in rows:
+        days = r.get("days_left")
+        if r["source"] == "App registration" and r["status"] in (CRITICAL, WARNING) and (days is None or days >= -keyvault.LONG_EXPIRED_DAYS):
+            urgent[r["object_id"]] = min(urgent.get(r["object_id"], days or 0), days or 0)
+    if not urgent:
+        return rows
+    (progress or (lambda message: None))(f"App registrations: reading who owns {min(len(urgent), OWNER_APPS)} that need action")
+    try:
+        owners = graph.app_owners(token_provider, sorted(urgent, key=urgent.get)[:OWNER_APPS])
+    except ArmError as error:
+        errors.append(f"App registration owners couldn't be read: {str(error).splitlines()[0][:200]}")
+        return rows
+    for r in rows:
+        if r.get("object_id") in owners:
+            r["owners"] = owner_words(owners[r["object_id"]])
+    return rows
+
+
+def owner_words(owners):
+    """"Ana Silva (ana@contoso.example), and 2 more", "nobody", or "only disabled accounts: …"."""
+    live = [o for o in owners if o["enabled"]]
+    names = [f"{o['name']} ({o['upn']})" if o.get("upn") and o["upn"] != o["name"] else o["name"] or o["id"] for o in live or owners]
+    text = ", ".join(names[:OWNERS_SHOWN]) + (f", and {len(names) - OWNERS_SHOWN} more" if len(names) > OWNERS_SHOWN else "")
+    if not owners:
+        return "nobody"
+    return text if live else f"only disabled accounts: {text}"
 
 
 def _in_groups(scope, groups):

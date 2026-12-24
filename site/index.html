@@ -62,7 +62,7 @@
     <p class="disclaimer">Azure Health Console is an independent, MIT-licensed open-source project and is not affiliated
       with, endorsed by, or sponsored by Microsoft Corporation. Screenshots show a demo with made-up resources.</p>
   </div>
-  <figure class="shot hero-shot"><a href="img/triage.webp" aria-label="Open the screenshot full size"><img src="img/triage.webp" data-light="img/triage.webp" data-dark="img/triage-dark.webp" width="1600" height="1000" alt="The Triage page: chips for each area with its count, then cards. Fired alerts and Failed deployments each show one critical resource; the other cards say nothing was found."></a></figure>
+  <figure class="shot hero-shot"><a href="img/summary.webp" aria-label="Open the screenshot full size"><img src="img/summary.webp" data-light="img/summary.webp" data-dark="img/summary-dark.webp" width="1600" height="1000" alt="The Summary page: chips for Problems now, Cost, Security and Readiness, then cards. Problems now lists three critical resources, Readiness names a fixed-size node pool and two vCPU quotas running out, Security an NSG open to the internet on SSH."></a></figure>
 </section>
 
 <section class="promise band" aria-label="What it promises">
@@ -81,13 +81,14 @@
     <div class="copy-col">
       <h3>What's wrong right now, across your subscriptions</h3>
       <p><strong>Triage</strong> puts fired alerts, failed deployments, AKS clusters, Azure's own service status,
-        autoscale near its maximum, private endpoints, exposure to the internet and subnets running low on one page,
+        site certificates about to expire, logs being dropped, AI models Azure is retiring, autoscale near its maximum,
+        private endpoints, exposure to the internet and subnets running low on one page,
         with a chip per card so you see the count before you scroll.</p>
       <p>Click anything listed to open it. Connect ServiceNow or New Relic and their incidents and alerts appear
         next to the Azure resources they name. Light or dark, it follows your system.</p>
       <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/triage.md" target="_blank" rel="noopener">How Triage works</a>
     </div>
-    <figure class="shot"><a href="img/triage-dark.webp" aria-label="Open the screenshot full size"><img src="img/triage-dark.webp" data-light="img/triage-dark.webp" data-dark="img/triage.webp" width="1600" height="1000" loading="lazy" alt="Triage in the dark theme, with a critical fired alert on an AKS cluster and a failed public IP deployment."></a></figure>
+    <figure class="shot"><a href="img/triage.webp" aria-label="Open the screenshot full size"><img src="img/triage.webp" data-light="img/triage.webp" data-dark="img/triage-dark.webp" width="1600" height="1000" loading="lazy" alt="Triage: a chip per card with its count, then cards for fired alerts on an AKS cluster and a backup vault, failed deployments, AI model retirements, site certificates expiring and logs being dropped."></a></figure>
   </article>
 
   <article class="feature flip">
@@ -101,30 +102,30 @@
         own graph from its page.</p>
       <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/browse.md#dependency-graph" target="_blank" rel="noopener">How the graph works</a>
     </div>
-    <figure class="shot"><a href="img/graph.webp" aria-label="Open the screenshot full size"><img src="img/graph.webp" width="1600" height="1584" loading="lazy" alt="A resource group's dependency graph in bands: Ingress, Compute, Hosting, Data &amp; messaging, Identity &amp; secrets, Observability and Network. The public IP and the AKS cluster are red, the cluster with Pods restarting written on it; its node pools, registry, Service Bus, Key Vault, Log Analytics and virtual network are green, joined by labelled arrows."></a></figure>
+    <figure class="shot"><a href="img/graph.webp" aria-label="Open the screenshot full size"><img src="img/graph.webp" data-light="img/graph.webp" data-dark="img/graph-dark.webp" width="1600" height="1500" loading="lazy" alt="A resource group's dependency graph in Browse: an app registration with a role here, then the Ingress and Compute bands. A public IP and the AKS cluster are red, the cluster with Pods restarting written on it; gateways, apps, virtual machines and the cluster's node pools are green, joined by arrows."></a></figure>
   </article>
 
   <article class="feature">
     <div class="copy-col">
       <h3>Any resource: its health, what it depends on, what happened to it</h3>
-      <p>Each resource has its own page with tabs for its overview, timeline, metrics and settings. On an AKS cluster,
+      <p>Each resource has its own page with tabs for its overview, details, network, timeline and metrics. On an AKS cluster,
         <strong>Nodes</strong> shows the pools, what's reserved and used, the pods that aren't ready, and Azure's own
         events about the machines underneath, such as a node Azure asks to move by a date.</p>
       <p>Every page has its own address, so a bookmark or a link to a colleague opens the same page.</p>
       <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/resource.md#nodes-aks" target="_blank" rel="noopener">How the Nodes tab works</a>
     </div>
-    <figure class="shot"><a href="img/aks-nodes.webp" aria-label="Open the screenshot full size"><img src="img/aks-nodes.webp" width="1600" height="1000" loading="lazy" alt="An AKS cluster's Nodes tab: 41 nodes in 9 pools, a critical note that Azure asks for one node to be moved off its server in about 10 days, and the node pools table."></a></figure>
+    <figure class="shot"><a href="img/aks-nodes.webp" aria-label="Open the screenshot full size"><img src="img/aks-nodes.webp" data-light="img/aks-nodes.webp" data-dark="img/aks-nodes-dark.webp" width="1600" height="1000" loading="lazy" alt="An AKS cluster's Nodes tab: 41 nodes in 9 pools, 4 pods not ready on one node, a critical note that Azure asks for one node to be moved off its server in about 10 days, and the node pools table."></a></figure>
   </article>
 
   <article class="feature flip">
     <div class="copy-col">
       <h3>Problems said in words, the most urgent first</h3>
-      <p>A Service Bus namespace's <strong>Details</strong> lists what needs attention: a queue nearly full, messages
+      <p>Most resource types have a <strong>Details</strong> tab. A Service Bus namespace's lists what needs attention: a queue nearly full, messages
         waiting with nothing sent or read for hours, messages that couldn't be forwarded, dead letters.</p>
       <p>Each line says what is wrong and why it matters, so you don't need to know the metric's name.</p>
       <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/resource.md#details" target="_blank" rel="noopener">How the Details tab works</a>
     </div>
-    <figure class="shot"><a href="img/bus.webp" aria-label="Open the screenshot full size"><img src="img/bus.webp" width="1600" height="1000" loading="lazy" alt="A Service Bus namespace's Details: Needs attention lists a queue 85% full with 37 dead-lettered, a queue with 1,240 waiting and nothing read for 3 hours, and a subscription with 3 messages that couldn't be forwarded."></a></figure>
+    <figure class="shot"><a href="img/bus.webp" aria-label="Open the screenshot full size"><img src="img/bus.webp" data-light="img/bus.webp" data-dark="img/bus-dark.webp" width="1600" height="1000" loading="lazy" alt="A Service Bus namespace's Details: Needs attention lists a queue 85% full with 37 dead-lettered, a queue with 1,240 waiting and nothing read for 3 hours, and a subscription with 3 messages that couldn't be forwarded."></a></figure>
   </article>
 
   <article class="feature">
@@ -136,7 +137,7 @@
       <p>Export it as Markdown or PDF to share.</p>
       <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/readiness.md" target="_blank" rel="noopener">How Readiness works</a>
     </div>
-    <figure class="shot"><a href="img/readiness.webp" aria-label="Open the screenshot full size"><img src="img/readiness.webp" width="1600" height="722" loading="lazy" alt="Pre-peak readiness: 1 finding would stop scaling, 5 are close to a limit, 8 have room to spare; the Scaling headroom table names a cluster with a pending pod and a fixed-size node pool, each with its fix."></a></figure>
+    <figure class="shot"><a href="img/readiness.webp" aria-label="Open the screenshot full size"><img src="img/readiness.webp" data-light="img/readiness.webp" data-dark="img/readiness-dark.webp" width="1600" height="1000" loading="lazy" alt="Pre-peak readiness: 6 findings would stop scaling, 5 are close to a limit, 8 have room to spare; Scaling headroom names a cluster with a pending pod and a fixed-size node pool, and vCPU quota three quotas the pools would run out of, each with its fix."></a></figure>
   </article>
 </section>
 
@@ -175,9 +176,10 @@
       <ul class="needs">
         <li>The Azure CLI (<code>az</code>)</li>
         <li>Python 3.11 or later and pipx, unless you install with Homebrew</li>
-        <li><strong>Reader</strong> on what you want to look at; <a href="https://github.com/RafaelSonego/azure-health-console#permissions" target="_blank" rel="noopener">what each feature needs</a></li>
+        <li><strong>Reader</strong> on what you want to look at; <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/permissions.md" target="_blank" rel="noopener">what each feature needs</a></li>
         <li>A browser</li>
       </ul>
+      <p class="note">Works on Azure Government and Azure China too: it follows the cloud <code>az</code> is set to.</p>
       <p class="note">Tested on macOS and on Ubuntu 22.04 and 24.04. Windows hasn't been tested on a real machine yet:
         please <a href="https://github.com/RafaelSonego/azure-health-console/issues" target="_blank" rel="noopener">open an issue</a> if something breaks.</p>
     </div>
@@ -193,6 +195,7 @@
     <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
     <a href="https://pypi.org/project/azure-health-console/" target="_blank" rel="noopener">PyPI</a>
     <a href="https://github.com/RafaelSonego/azure-health-console/issues" target="_blank" rel="noopener">Issues</a>
+    <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
   </div>
   <p>Built and maintained by Rafael Sonego da Silva: <a href="https://rafaelsonego.com" target="_blank" rel="noopener">rafaelsonego.com</a> ·
     <a href="https://www.linkedin.com/in/rafaelsonego" target="_blank" rel="noopener">LinkedIn</a>. MIT licensed.</p>

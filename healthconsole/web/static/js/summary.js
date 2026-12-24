@@ -31,7 +31,7 @@ function summaryCardKeys() {
 }
 
 // The button names the view it opens, as the top bar calls it (Problems now opens Triage).
-const viewName = (view, fallback) => (((document.querySelector(`button[data-view="${view}"][role="tab"]`) || {}).firstChild || {}).textContent || "").trim() || fallback;
+const viewName = (view, fallback) => (((document.querySelector(`.views button[data-view="${view}"]`) || {}).firstChild || {}).textContent || "").trim() || fallback;
 
 function summaryCard(key, body) {
   const [title, view] = SUMMARY_TITLES[key];
@@ -138,12 +138,14 @@ async function summaryProblems(scope) {
   text, { tone: critical ? "critical" : items.length ? "warning" : "healthy", items: recorded });
 }
 
+const summaryCostLoading = (scope) => loading(`Reading costs for ${scope.subscriptions.length} subscription(s): Azure throttles these, so a big scope takes a few minutes the first time`);
+
 async function summaryCost(scope) {
   let totals = null;
   try { totals = await api("api/cost/totals", { params: costParams(scopeParams(scope)) }); } catch { totals = null; }
   if (totals && totals.available !== false) { renderSummaryCost(totals); return; }
   if (state.cost && state.costLoaded === costKey(scope)) { renderSummaryCost(state.cost); return; }
-  setSummary("cost", loading(`Reading costs for ${scope.subscriptions.length} subscription(s): Azure throttles these, so a big scope takes a few minutes the first time`), "");
+  setSummary("cost", summaryCostLoading(scope), "");
   loadCost();  // the Cost view's own read: Summary shows it as it fills in (renderCost calls back here)
 }
 

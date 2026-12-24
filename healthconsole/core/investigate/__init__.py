@@ -2,6 +2,7 @@
 it logs to Application Insights), then down to the pod that served it, its logs at that minute and recent changes.
 Every read is a query the page shows; nothing runs until asked."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from ..arm import ArmError, kql_list
@@ -34,13 +35,16 @@ MEASURE_BATCH = 25  # components per /api/investigate/measure call
 
 def measure(client, rows, rules=None):
     """{component ID: its last hour against the same hour last week, 24 h trend and 5xx split}: one metrics GET each
-    for the counts and one for the split. `unread` when its metrics couldn't be read, `split_error` for the split."""
-    counted = {row["id"]: (counts, error) for row, counts, error in ai.last_hour(client, rows)}
-    split = ai.server_errors(client, [row for row in rows if counted[row["id"]][0] is not None])
+    for the counts and one for the split, side by side. `unread` when its metrics couldn't be read, `split_error`
+    for the split."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        split_read = pool.submit(ai.server_errors, client, rows)
+        counted = {row["id"]: (counts, error) for row, counts, error in ai.last_hour(client, rows)}
+        split = split_read.result()
     out = {}
     for row in rows:
         counts, error = counted[row["id"]]
-        fives, split_error, codes = split.get(row["id"], (None, None, {}))
+        fives, split_error, codes = split.get(row["id"], (None, None, {})) if counts is not None else (None, None, {})
         item = {"measured": counts is not None, "unread": bool(error), "status": None, "server_errors": fives,
                 "codes": codes, "split_error": bool(split_error), "trend": []}
         if counts is not None:

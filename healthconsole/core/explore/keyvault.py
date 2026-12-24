@@ -12,6 +12,7 @@ FIREWALL = ("The vault's firewall blocks this listing: it doesn't allow trusted 
 LISTS = ("secrets", "keys")
 PAGE_MAX_PAGES = 40  # a vault's own page reads at most 1,000 of each (ARM lists 25 a page); the Secrets view reads all
 KINDS = ("certificates", "secrets", "keys")
+LONG_EXPIRED_DAYS = 90  # expired longer ago than this: hidden or left out as unused, unless asked
 # ARM has no certificate list; a Key Vault certificate is stored as a secret with one of these
 # content types, plus a key of the same name, so both are reported once, as the certificate.
 CERTIFICATE_CONTENT_TYPES = ("application/x-pkcs12", "application/x-pem-file")
@@ -82,7 +83,7 @@ def listings(client, vault_id, max_pages=None, lists=LISTS):
     Secrets store keeps. ARM returns 2 or 3 a page whatever $top asks (measured), so a big vault is many requests."""
     errors, listed = [], {}
 
-    def read(kind):
+    def read(kind, client=client):
         if max_pages is None:
             return client.get_paged(f"{vault_id}/{kind}", KEYVAULT_API_VERSION, timeout=LIST_TIMEOUT_SECONDS)
         items, more = client.get_pages(f"{vault_id}/{kind}", KEYVAULT_API_VERSION, max_pages=max_pages,
@@ -96,8 +97,8 @@ def listings(client, vault_id, max_pages=None, lists=LISTS):
         try:
             try:
                 listed[kind] = [_trim(entry) for entry in read(kind)]
-            except ArmTimeout:  # a vault's listing is sometimes slow once and fine the next time
-                listed[kind] = [_trim(entry) for entry in read(kind)]
+            except ArmTimeout:  # sometimes slow once and fine the next time; fresh() skips the remembered timeout
+                listed[kind] = [_trim(entry) for entry in read(kind, client.fresh())]
         except AccessDenied as error:
             errors.append(str(error))
         except ArmError as error:

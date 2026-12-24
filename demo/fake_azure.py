@@ -36,6 +36,17 @@ class FakeTokenProvider:
         return identity_from_token(self.get_token())
 
 
+class _Raw:
+    """A streamed body, as `response.raw` gives one (the price list reads its answer this way)."""
+
+    def __init__(self, data):
+        self._data = data
+
+    def read(self, amount=-1, decode_content=True):
+        chunk, self._data = (self._data, b"") if amount < 0 else (self._data[:amount], self._data[amount:])
+        return chunk
+
+
 class FakeResponse:
     def __init__(self, status, payload=None, text=None):
         self.status_code = status
@@ -45,6 +56,7 @@ class FakeResponse:
         self._payload = payload
         self.text = text if text is not None else (json.dumps(payload) if payload is not None else "")
         self.content = self.text.encode()
+        self.raw = _Raw(self.content)
 
     def json(self):
         return self._payload if self._payload is not None else json.loads(self.text or "null")

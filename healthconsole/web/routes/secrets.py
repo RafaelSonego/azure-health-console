@@ -7,7 +7,6 @@ from ...core import checks, inventory, jobs
 from ...core import access_audit, app_identities, app_roles, keyvault_store
 from ...core.explore import keyvault
 from ..audit_export import audit_doc, audit_kept
-from ..shared import LONG_EXPIRED_DAYS
 
 
 def register(blueprint, shared):
@@ -130,29 +129,30 @@ def register(blueprint, shared):
         if keep is not None:
             every = result["rows"]
             rows = [every[i] for i in keep if isinstance(i, int) and 0 <= i < len(every)
-                    and (every[i]["source"] == "App registration") == apps]
+                    and (every[i]["source"] in app_identities.APP_SOURCES) == apps]
             heading = f"{len(rows)} item(s) the page listed"
         else:
             wanted = set(request.args.getlist("status")) or {"critical", "warning"}
             include_old = request.args.get("include_old") == "1"
             which = request.args.get("which") if apps else ""  # App registrations' Show pick: role, owned or all (tenant job)
             which = which if which in ("role", "owned") else ""
-            rows = [r for r in result["rows"] if r["status"] in wanted and (r["source"] == "App registration") == apps
+            rows = [r for r in result["rows"] if r["status"] in wanted and (r["source"] in app_identities.APP_SOURCES) == apps
                     and (not which or r.get("owned" if which == "owned" else "role_in_scope", True))
-                    and (include_old or r["days_left"] is None or r["days_left"] >= -LONG_EXPIRED_DAYS)]
+                    and (include_old or r["days_left"] is None or r["days_left"] >= -keyvault.LONG_EXPIRED_DAYS)]
             rows.sort(key=checks.urgency)
             heading = f"{len(rows)} item(s): {', '.join(sorted(wanted))}"
         sections = [{
             "heading": heading,
-            "columns": ["Status", "Subscription", "Resource group", "App registration" if apps else "Vault", "Type", "Name",
-                        "Expires", "When", "Note"] + (["Yours"] if apps else []),
-            "widths": [7, 13, 10, 14, 8, 16, 8, 6, 12, 6] if apps else [7, 14, 14, 13, 8, 16, 8, 6, 14], "status_column": 0,
+            "columns": ["Status", "Subscription", "Resource group", "App" if apps else "Vault", "Type", "Name",
+                        "Expires", "When", "Note"] + (["Owners", "Yours"] if apps else []),
+            "widths": [7, 11, 9, 13, 8, 14, 8, 6, 11, 9, 4] if apps else [7, 14, 14, 13, 8, 16, 8, 6, 14], "status_column": 0,
             # Same words and colours as the tab: expired red, critical (not yet expired) orange.
             "tones": {"expired": "critical", "critical": "soon"},
             "icons": {"expired": "🔴", "critical": "🟠", "warning": "🟡", "no expiry": "⚪"},
             "rows": [[secret_label(r), names.get(r["subscription_id"], r["subscription_id"]), r["resource_group"],
                       r["vault"],
-                      r["kind"], r["name"], r["expires"], keyvault.days_text(r["days_left"]), r["note"]] + (["yes" if r.get("owned") else ""] if apps else [])
+                      r["kind"], r["name"], r["expires"], keyvault.days_text(r["days_left"]), r["note"]]
+                     + ([r.get("owners") or "", "yes" if r.get("owned") else ""] if apps else [])
                      for r in rows]}]
         if result["errors"]:
             sections.append({"heading": "Not readable", "columns": ["Reason"], "rows": [[e] for e in result["errors"]]})

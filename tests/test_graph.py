@@ -55,6 +55,10 @@ def fresh():
     ("GET", "https://graph.microsoft.com/v1.0/users/not-a-guid"),
     ("GET", f"https://graph.microsoft.com/v1.0/users/{GUID}/memberOf"),
     ("GET", "https://graph.microsoft.com/beta/users"),
+    ("GET", "https://graph.microsoft.com/v1.0/auditLogs/signIns"),
+    ("GET", f"https://graph.microsoft.com/v1.0/applications/{GUID}/extensionProperties"),
+    ("GET", f"https://graph.microsoft.com/v1.0/servicePrincipals/{GUID}/owners"),
+    ("POST", f"https://graph.microsoft.com/v1.0/servicePrincipals/{GUID}/appRoleAssignments"),
 ])
 def test_only_listed_reads_are_allowed(method, url):
     with pytest.raises(WriteBlocked):
@@ -62,7 +66,12 @@ def test_only_listed_reads_are_allowed(method, url):
 
 
 @pytest.mark.parametrize("path", ["/v1.0/users", f"/v1.0/users/{GUID}", f"/v1.0/groups/{GUID}", f"/v1.0/directoryObjects/{GUID}",
-                                  "/v1.0/servicePrincipals", "/v1.0/applications", graph.GROUPS_PATH])
+                                  "/v1.0/servicePrincipals", "/v1.0/applications", graph.GROUPS_PATH,
+                                  f"/v1.0/applications/{GUID}/owners", f"/v1.0/applications/{GUID}/federatedIdentityCredentials",
+                                  f"/v1.0/groups/{GUID}/owners", f"/v1.0/servicePrincipals/{GUID}",
+                                  f"/v1.0/servicePrincipals/{GUID}/appRoleAssignments",
+                                  f"/v1.0/servicePrincipals/{GUID}/oauth2PermissionGrants",
+                                  "/v1.0/me/ownedObjects/microsoft.graph.servicePrincipal"])
 def test_the_listed_reads_pass(path):
     graph.check_graph_read("GET", f"https://graph.microsoft.com{path}")
 
@@ -290,3 +299,78 @@ def test_each_signed_in_account_has_its_own_answers():
     graph.my_groups(FakeTokens(), session)
     graph.my_groups(Other(), session)
     assert len(session.sent) == 2  # never another account's groups from the cache
+
+
+# ------------------------------------------------------------------ owners, permissions, single sign-on
+
+def test_owners_are_read_per_object_and_a_deleted_one_is_left_out():
+    other = "bbbbbbbb-0000-0000-0000-000000000001"
+    session = Graph({f"/v1.0/groups/{LOWER}/owners": {"value": [
+        {"@odata.type": "#microsoft.graph.user", "id": "U1", "displayName": "Dana", "userPrincipalName": "dana@x.example"},
+        {"@odata.type": "#microsoft.graph.servicePrincipal", "id": "S1", "displayName": "robot", "accountEnabled": False}]}})
+    found = graph.group_owners(FakeTokens(), [GUID, other, "not-a-guid"], session)
+    assert found == {LOWER: [{"id": "u1", "name": "Dana", "upn": "dana@x.example", "kind": "user", "enabled": True},
+                             {"id": "s1", "name": "robot", "upn": "", "kind": "app", "enabled": False}]}
+    assert sorted(s["path"] for s in session.sent) == sorted([f"/v1.0/groups/{LOWER}/owners", f"/v1.0/groups/{other}/owners"])
+    graph.group_owners(FakeTokens(), [GUID], session)
+    assert len(session.sent) == 2  # cached
+
+
+def test_a_refused_owner_read_is_an_error_not_an_empty_list():
+    session = Graph({f"/v1.0/applications/{LOWER}/owners": Response({"error": {"message": "no"}}, 403)})
+    with pytest.raises(ArmError):
+        graph.app_owners(FakeTokens(), [GUID], session)
+
+
+def test_api_permissions_name_the_api_and_role_and_split_delegated_scopes():
+    api = "cccccccc-0000-0000-0000-000000000001"
+    role = "dddddddd-0000-0000-0000-000000000001"
+    session = Graph({
+        f"/v1.0/servicePrincipals/{LOWER}/appRoleAssignments": {"value": [
+            {"resourceId": api, "resourceDisplayName": "old name", "appRoleId": role},
+            {"resourceId": api, "appRoleId": "00000000-0000-0000-0000-000000000000"}]},
+        f"/v1.0/servicePrincipals/{LOWER}/oauth2PermissionGrants": {"value": [
+            {"resourceId": api, "scope": " User.Read  openid ", "consentType": "AllPrincipals"},
+            {"resourceId": api, "scope": "Mail.Read", "consentType": "Principal"}]},
+        f"/v1.0/servicePrincipals/{api}": {"id": api, "displayName": "Microsoft Graph",
+                                             "appRoles": [{"id": role.upper(), "value": "Mail.Send"}]}})
+    found = graph.api_permissions(FakeTokens(), [GUID], session)
+    assert found == {LOWER: [
+        {"api": "Microsoft Graph", "kind": "application", "everyone": False, "permission": "default access"},
+        {"api": "Microsoft Graph", "kind": "application", "everyone": False, "permission": "Mail.Send"},
+        {"api": "Microsoft Graph", "kind": "delegated", "everyone": False, "permission": "Mail.Read"},
+        {"api": "Microsoft Graph", "kind": "delegated", "everyone": True, "permission": "openid"},
+        {"api": "Microsoft Graph", "kind": "delegated", "everyone": True, "permission": "User.Read"}]}
+
+
+def test_an_identity_with_no_permissions_is_left_out():
+    session = Graph({f"/v1.0/servicePrincipals/{LOWER}/appRoleAssignments": {"value": []},
+                     f"/v1.0/servicePrincipals/{LOWER}/oauth2PermissionGrants": {"value": []}})
+    assert graph.api_permissions(FakeTokens(), [GUID], session) == {}
+
+
+def _key(raw, name, end):
+    import base64
+    return {"displayName": name, "usage": "Verify", "endDateTime": end, "key": base64.b64encode(raw).decode()}
+
+
+def test_the_sso_certificate_in_use_is_the_one_whose_sha1_is_the_thumbprint():
+    import hashlib
+    used, spare = b"certificate in use", b"next certificate"
+    row = {"id": "S", "appId": "A", "displayName": "HR", "preferredTokenSigningKeyThumbprint": hashlib.sha1(used).hexdigest().upper(),
+           "keyCredentials": [_key(spare, "CN=next", "2030-01-01"), _key(used, "CN=now", "2027-01-01"), {"key": "!!not base64"}]}
+    assert graph._active_signing(row) == {"name": "CN=now", "start": None, "end": "2027-01-01"}
+    assert graph._active_signing({**row, "preferredTokenSigningKeyThumbprint": "00"}) is None
+    assert graph._active_signing({**row, "preferredTokenSigningKeyThumbprint": None}) is None
+
+
+def test_sso_apps_filter_saml_tenant_wide_or_keep_only_saml_among_yours():
+    row = {"id": "S1", "appId": "A1", "displayName": "HR", "accountEnabled": False, "preferredSingleSignOnMode": "saml"}
+    session = Graph({"/v1.0/servicePrincipals": {"value": [row]},
+                     "/v1.0/me/ownedObjects/microsoft.graph.servicePrincipal": {"value": [
+                         row, {**row, "id": "S2", "preferredSingleSignOnMode": "oidc"}]}})
+    every = graph.sso_apps(FakeTokens(), session=session)
+    assert every == {"s1": {"id": "s1", "app_id": "a1", "name": "HR", "enabled": False, "signing": None}}
+    assert session.sent[0]["params"]["$filter"] == "preferredSingleSignOnMode eq 'saml'"
+    assert "key" not in json.dumps(every)
+    assert list(graph.sso_apps(FakeTokens(), owned_only=True, session=session)) == ["s1"]

@@ -34,9 +34,11 @@ function buildSection(box, head, nodes) {
     header.append(head);
     if (head.hasAttribute("data-fold")) {
       box.classList.add("foldable", "folded");
-      Object.assign(header, { tabIndex: 0, title: "Show or hide this section" });
-      header.setAttribute("role", "button");
-      header.setAttribute("aria-expanded", "false");
+      header.title = "Show or hide this section";  // the heading is the control: the header also holds buttons and links
+      head.tabIndex = 0;
+      head.setAttribute("role", "button");
+      head.setAttribute("aria-expanded", "false");
+      if (head.getAttribute("data-fold-key")) box.dataset.foldKey = `${head.getAttribute("data-fold-key")}|${sectionTitle(head)}`;
     }
     if (!box.dataset.jump && !nodes.some((n) => n.nodeType === 1 && (n.matches("[data-jump]") || n.querySelector("[data-jump]")))) {
       const title = sectionTitle(head);
@@ -56,6 +58,31 @@ function buildSection(box, head, nodes) {
   for (const t of body.querySelectorAll(":scope > [data-section-tools]")) tools.prepend(t);
   box.append(body);
   sectionTone(box);
+  if (head && head.getAttribute("data-fold") === "open") setFolded(box, keptFolds().includes(box.dataset.foldKey) && !sectionToned(box));
+}
+
+// data-fold="open" starts open; with data-fold-key, a section folded by hand stays folded on the next page of that
+// kind (Settings → remember views), unless it shows red or yellow.
+const keptFolds = () => stored.json("ahc.folds", []);
+const sectionToned = (box) => box.classList.contains("tone-critical") || box.classList.contains("tone-warning");
+
+function setFolded(box, folded, header = [...box.children].find((el) => el.classList.contains("section-head"))) {
+  box.classList.toggle("folded", folded);
+  const toggle = header && header.querySelector(":scope > [data-fold]");
+  if (toggle) toggle.setAttribute("aria-expanded", String(!folded));
+}
+
+// A jump stop that is folded away opens, for this visit only.
+function openForJump(el) {
+  if (el.tagName === "DETAILS" && !el.open) { el.dataset.auto = "1"; el.open = true; }
+  if (el.matches(".section.folded")) setFolded(el, false);
+}
+
+function keepFold(box) {
+  const key = box.dataset.foldKey;
+  if (!key) return;
+  const others = keptFolds().filter((k) => k !== key);
+  stored.set("ahc.folds", box.classList.contains("folded") ? [...others, key] : others);
 }
 
 function sectionTone(box) {
@@ -124,12 +151,12 @@ new MutationObserver((records) => {
 function toggleSectionFold(event) {
   const header = event.target.closest(".section.foldable > .section-head");
   if (!header || event.target.closest("button, a, input, select, label")) return false;
-  const folded = header.parentElement.classList.toggle("folded");
-  header.setAttribute("aria-expanded", String(!folded));
+  setFolded(header.parentElement, !header.parentElement.classList.contains("folded"), header);
+  keepFold(header.parentElement);
   return true;
 }
 document.addEventListener("keydown", (event) => {
-  if ((event.key === "Enter" || event.key === " ") && event.target.matches?.(".section.foldable > .section-head")
+  if ((event.key === "Enter" || event.key === " ") && event.target.matches?.(".section.foldable > .section-head > [data-fold]")
     && toggleSectionFold(event)) event.preventDefault();
 });
 

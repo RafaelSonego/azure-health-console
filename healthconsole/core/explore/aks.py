@@ -72,10 +72,10 @@ def failed_split(client, cluster_id, phases, hours=24):
     return rows
 
 
-def resource_logs(client, resource_id, query, timespan="PT1H"):
+def resource_logs(client, resource_id, query, timespan="PT1H", timeout=None):
     """Rows of a KQL query over the logs a resource sends (its workspace, read resource-centric)."""
     payload = client.post(f"{resource_id}/providers/microsoft.insights/logs", LOGS_API_VERSION,
-                          body={"query": query, "timespan": timespan})
+                          body={"query": query, "timespan": timespan}, **({"timeout": timeout} if timeout else {}))
     tables = payload.get("tables") or payload.get("Tables") or []
     if not tables:
         return []

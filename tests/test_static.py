@@ -111,7 +111,6 @@ def test_list_settings_are_compared_by_their_contents():
     js = app_js()
     body = re.search(r"^function settingsChanges\(\) \{(.*?)^\}", js, re.S | re.M).group(1)
     assert "!sameSetting(now, field.value)" in body and "now !== field.value" not in body  # else a list stays unsaved
-    assert "JSON.stringify(a || []) === JSON.stringify(b || [])" in js
 
 
 def test_the_folded_browse_strip_says_what_it_hides():
@@ -419,12 +418,6 @@ def test_people_and_apps_filter_counts_follow_the_other_filters():
     assert 'const role = pick("audit-role"), group = pick("audit-group"), type = pick("audit-type");' in audit
 
 
-def test_who_can_act_on_it_role_counts_follow_the_search():
-    js = (STATIC / "js" / "resource-tabs.js").read_text()
-    assert "const count = (name) => matched.filter(" in js and "all roles (${fmt(matched.length)})" in js
-    assert "const roles = [...new Set(live.flatMap(" in js  # every role stays listed, at 0 when the search rules it out
-
-
 def test_a_person_s_widest_access_follows_the_roles_shown_and_says_when_all_roles_reach_further():
     audit = (STATIC / "js" / "audit.js").read_text()
     assert "return { ...p, index: i, items, level, overall: p.level };" in audit
@@ -477,7 +470,7 @@ def test_show_counts_only_the_apps_the_list_would_show():
 
 def test_an_app_s_roles_jump_says_where_it_came_from_and_goes_back():
     audit = (STATIC / "js" / "audit.js").read_text()
-    assert "state.auditFocus = { name: app.name, filter: $(\"audit-filter\").value, from };" in audit
+    assert "state.auditFocus = { name: app.name, id: app.id, app_id: app.app_id, filter: $(\"audit-filter\").value, from };" in audit
     assert "← Back to ${esc(f.from.label)}</button>" in audit and ">Show every app</button>" in audit
     assert "Back to the full list" not in audit  # one "back", and it goes where you came from
     assert "if (from.view) { showView(from.view); return; }" in audit
@@ -506,10 +499,25 @@ def test_a_vault_lists_what_needs_action_and_folds_the_rest_on_overview_and_deta
     assert 'portalLinkHtml(node.id, { page: kind, label: "Open in portal ↗"' in tabs
 
 
-def test_who_can_act_on_it_leaves_the_roles_to_the_audit():
+def test_who_can_act_on_it_lists_the_roles_here_and_links_apps_to_all_of_theirs():
     tabs = (STATIC / "js" / "resource-tabs.js").read_text()
-    assert "markup(i.roles.map((r) => `<div>${esc(r.role)}" not in tabs  # no inline list: Its roles opens them
+    assert "markup(`${holderRolesHtml(i.roles)}" in tabs  # short now: only roles on it or inside it, three unfolded
     assert tabs.count('data-app-roles="${esc(JSON.stringify({ id: i.id, app_id: i.app_id, name: i.name }))}"') == 1
+
+
+def test_the_detectors_note_has_its_own_line_on_the_left_not_in_the_right_aligned_summary():
+    html, browse = (TEMPLATES / "index.html").read_text(), (STATIC / "js" / "browse.js").read_text()
+    assert html.index('id="pending-note"') > html.index('id="summary"') and html.index('id="pending-note"') < html.index('id="res-title"')
+    summary = browse.split("function renderSummary")[1].split("function renderSnapshot")[0]
+    assert '$("pending-note").innerHTML = waiting ?' in browse and '$("summary").innerHTML' in summary
+    assert "still answering" not in summary
+
+
+def test_details_sections_fold_and_a_jump_opens_a_folded_one():
+    tabs, nodes = (STATIC / "js" / "resource-tabs.js").read_text(), (STATIC / "js" / "aks-nodes.js").read_text()
+    assert ".map((s) => detailsSectionHtml(s, node))" in tabs
+    jump = nodes[nodes.index('const stop = event.target.closest("[data-jump-to]");'):][:400]
+    assert "openForJump(el);" in jump and jump.index("openForJump(el);") < jump.index("scrollIntoView")
 
 
 def test_a_subscription_role_opens_its_page_and_show_lists_share_columns():

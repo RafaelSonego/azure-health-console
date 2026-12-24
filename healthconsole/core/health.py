@@ -7,15 +7,19 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
-from . import access, alert_detail
-from .arm import AccessDenied, ArmError, kql_list
-from .model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, Signal, amount, worst
+from . import access, alert_detail, ids
+from .arm import AccessDenied, ArmError, kql_list, unreadable
+from .cache import TtlCache
+from .model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING, Signal, amount, signals_status
 from .explore import detectors, keyvault, scaling
 from .profiles import MetricSpec
 
 logger = logging.getLogger(__name__)
 
 RESOURCE_HEALTH_API_VERSION = "2025-05-01"
+UNSUPPORTED_SECONDS = 3600  # a type, resource or subscription Resource Health doesn't cover isn't asked until then
+_unsupported = TtlCache("resource health support", UNSUPPORTED_SECONDS, access_bound=False)
+_UNSUPPORTED_KEY = {"UnsupportedResourceType": 0, "UnsupportedResourceName": 1}  # the whole type, or one resource
 METRICS_API_VERSION = "2018-01-01"
 MAX_PARALLEL_NODES = 8
 METRICS_PER_CALL = 20
@@ -87,7 +91,7 @@ def assess(client, nodes, options, profiles, progress=None, on_quick=None):
             logger.exception("node assessment failed")
             node.signals.append(Signal("console", "assessment", UNKNOWN,
                                        f"Couldn't assess: {str(error)[:200]}"))
-            node.status = worst(s.status for s in node.signals)
+            node.status = signals_status(node.signals)
 
     done = [0]
     done_lock = threading.Lock()
@@ -109,15 +113,18 @@ def assess(client, nodes, options, profiles, progress=None, on_quick=None):
             found = _layer("detectors", lambda: _detector_signals(client, node))
             if found:
                 node.signals = [s for s in node.signals if (s.source, s.name) != ("console", "signals")] + found
-                node.status = worst(s.status for s in node.signals)
+                node.status = signals_status(node.signals)
 
         with ThreadPoolExecutor(max_workers=MAX_PARALLEL_NODES) as pool:
             list(pool.map(detect, readable))
 
-    for node in nodes:
-        if not node.readable:
-            node.signals = [Signal("access", "readable", UNKNOWN, access.short(*access.describe(node.id)))]
-            node.status = UNKNOWN
+    def explain(node):
+        detail = unreadable(client, node.id)
+        node.signals = [Signal("access", "deleted" if detail == access.GONE else "readable", UNKNOWN, detail)]
+        node.status = UNKNOWN
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_NODES) as pool:
+        list(pool.map(explain, [node for node in nodes if not node.readable]))
     return warnings, service_health
 
 
@@ -154,7 +161,7 @@ def _assess_node(client, node, options, profiles, alerts, changes, rules, autosc
                                    "Azure reports no health signals for this resource type."))
     node.alerts = alerts
     node.changes = changes
-    node.status = worst(signal.status for signal in node.signals)
+    node.status = signals_status(node.signals)
 
 
 # ------------------------------------------------------------ generic signals
@@ -202,12 +209,39 @@ def _states(node, profile):
     return signals
 
 
+def resource_health(client, resource_id, history=False, tolerate=(400, 404)):
+    """Resource Health now (or its history), or None when Azure doesn't report it. A type or resource Azure calls
+    unsupported (422) and a subscription without the provider registered (409) are remembered; Refresh asks again."""
+    keys = [("type", ids.resource_type_of(resource_id)), ("name", resource_id.lower()),
+            ("subscription", ids.subscription_of(resource_id))]
+    known = None if getattr(client, "is_fresh", False) else next(
+        (hit for hit in map(_unsupported.get, keys) if hit is not None), None)
+    if known is not None:
+        return _known_answer(known, tolerate)
+    try:
+        return client.get(f"{resource_id}/providers/Microsoft.ResourceHealth/availabilityStatuses"
+                          + ("" if history else "/current"), RESOURCE_HEALTH_API_VERSION,
+                          tolerate=tuple(s for s in tolerate if s != 409))
+    except ArmError as error:
+        if error.status == 409:
+            return _known_answer(_unsupported.put(keys[2], (str(error), error.status, error.code)), tolerate)
+        if error.status != 422:
+            raise
+        if error.code in _UNSUPPORTED_KEY:
+            _unsupported.put(keys[_UNSUPPORTED_KEY[error.code]], True)
+        return None
+
+
+def _known_answer(known, tolerate):
+    """None for an unsupported type or resource; a subscription's 409 again, unless the caller tolerates it."""
+    if known is True or known[1] in tolerate:
+        return None
+    raise ArmError(*known)
+
+
 def _resource_health(client, node):
     try:
-        payload = client.get(
-            f"{node.id}/providers/Microsoft.ResourceHealth/availabilityStatuses/current",
-            RESOURCE_HEALTH_API_VERSION, tolerate=(400, 404, 422),
-        )
+        payload = resource_health(client, node.id)
     except AccessDenied as error:
         return Signal("resource health", "availability", UNKNOWN, error.short)
     except ArmError as error:
@@ -320,9 +354,10 @@ def _detector_signals(client, node):
             where = f"Azure 'Diagnose and solve problems' > {item['category'] or 'detectors'}, last 24 h"
             rated = " Azure rates it critical." if item["status"] == CRITICAL else ""
             times = item.get("times") or []
-            # Detectors look back 24 h and mix in best practices, so they never colour a resource red alone.
+            # Detectors look back 24 h and mix in best practices, so they never colour a resource red alone; an
+            # untimed warning (a setting, a best practice) is listed but doesn't colour it, as on the Diagnostics tab.
             signals.append(Signal("detector", item["title"], WARNING, f"{text[:200]} ({where}).{rated}",
-                                  at=times[-1] if times else ""))
+                                  at=times[-1] if times else "", counts=bool(times) or item["status"] == CRITICAL))
     return signals
 
 

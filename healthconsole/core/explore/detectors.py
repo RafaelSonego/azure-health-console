@@ -253,7 +253,7 @@ def _run_detector(client, resource_id, version, detector, params, hours=24):
 def _read_detector(client, resource_id, version, detector, params):
     try:
         payload = client.get(f"{resource_id}/detectors/{detector['name']}", version,
-                             params=params, tolerate=(400, 404, 500, 503)) or {}
+                             params=params, tolerate=(400, 404)) or {}
     except ArmError as error:
         return {**detector, "status": UNKNOWN, "insights": [], "error": str(error)[:160]}
     props = payload.get("properties") or {}

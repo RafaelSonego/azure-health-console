@@ -19,4 +19,5 @@ How the console is built is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 - [Watchlist](watchlist.md): resources you pin for an event, checked together, with auto-check
 - [Alerts](alerts.md): the console's own alert rules and the Alerts bar, and Is this alert right?
 - [Access](access.md): what your roles let you do on a resource, and PIM roles to activate
+- [Permissions](permissions.md): what each feature needs, a custom role with exactly that, what it never reads and what Reader can't show
 - [Settings](settings.md): every setting with its default: thresholds, the dependency graph, AKS, files, and the console's logs

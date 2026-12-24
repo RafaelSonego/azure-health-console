@@ -6,9 +6,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from . import alert_detail, network, security, status_feed, taxonomy
+from .explore import container_app_details, monitoring_details, webapp
+from .explore.scale_rules import plural
 from .cards import card as build_card, item as build_item
 from .arm import ArmError, kql_list, rg_clause
 from .model import CRITICAL, INFO, WARNING
+from .clouds import ACTIVE, DEFAULT as DEFAULT_CLOUD
 
 MAX_ITEMS = 100  # per card; each reads one more, so a cut card says so
 CHANGE_IDS = 500  # problem resources whose changes are read, in one query
@@ -50,7 +53,68 @@ def _failed(client, scope, rg_clause, options):
         "Resources | extend state = tostring(properties.provisioningState)"
         f" | where state in~ ('Failed', 'Canceled') and {_noise_clause()}{rg_clause}"
         f" | project id, name, type, kind, resourceGroup, subscriptionId, state | take {MAX_ITEMS + 1}", subscriptions=scope)
-    return [_item(r, CRITICAL, f"provisioningState {r['state']}") for r in rows]
+    items = [_item(r, CRITICAL, f"provisioningState {r['state']}") for r in rows]
+    revisions, note = _failed_revisions(client, scope, rg_clause, {r["id"].lower() for r in rows})
+    return sorted(items + revisions, key=lambda i: i["status"] != CRITICAL), note
+
+
+def _failed_revisions(client, scope, rg_clause, listed):
+    """Container apps whose newest revision isn't the ready one: that revision read (it may still be deploying) and
+    judged as on the app's Details; (items, a note on the ones that couldn't be read)."""
+    rows = client.query(
+        "Resources | where type =~ 'microsoft.app/containerapps'"
+        " | extend newest = tostring(properties.latestRevisionName), readyOne = tostring(properties.latestReadyRevisionName)"
+        f" | where isnotempty(newest) and newest != readyOne{rg_clause}"  # "latest" is a reserved word there
+        f" | project id, name, type, kind, resourceGroup, subscriptionId, properties, newest | take {MAX_ITEMS + 1}",
+        subscriptions=scope)
+    items, unread = [], 0
+    for r in (r for r in rows if r["id"].lower() not in listed):
+        try:
+            revision = client.get(f"{r['id']}/revisions/{r['newest']}", client.api_version(r["id"]), tolerate=(404,)) or {}
+        except ArmError:
+            unread += 1
+            continue
+        for found in container_app_details.app_state(r["properties"], [{"name": r["newest"], "properties": {}, **revision}]):
+            if found["label"] == "Latest revision" and found["status"] in (CRITICAL, WARNING):
+                items.append(_item(r, found["status"], f"latest revision {found['value']}"))
+    return items, f"{unread} container app(s)' latest revision couldn't be read." if unread else None
+
+
+def _site_certificates(client, scope, rg_clause, options):
+    """Sites' and slots' own domains whose certificate expired or soon will, judged as on the app's Details: one row a
+    site, one line a domain."""
+    rows = client.query(
+        "Resources | where type in~ ('microsoft.web/sites', 'microsoft.web/sites/slots')"
+        f"{rg_clause} | mv-expand b = properties.hostNameSslStates"
+        " | where tostring(b.sslState) != 'Disabled' and isnotempty(b.thumbprint)"
+        " and not(tostring(b.name) endswith '.azurewebsites.net')"
+        " | project id, name, type, kind, resourceGroup, subscriptionId, domain = tostring(b.name),"
+        " thumbprint = tostring(b.thumbprint), sslState = tostring(b.sslState)", subscriptions=scope)
+    certs = webapp.certificates(client, [r["thumbprint"] for r in rows], scope)
+    sites = {}
+    for r in rows:
+        found = webapp.domain_fact(r, certs)
+        if found["status"] in (CRITICAL, WARNING):
+            sites.setdefault(r["id"], (r, []))[1].append(found)
+    items = []
+    for r, found in sites.values():
+        found.sort(key=lambda f: f["status"] != CRITICAL)
+        items.append(_item(r, found[0]["status"], f"{plural(len(found), 'domain')} with a certificate expired or expiring",
+                           lines=[{"status": f["status"], "text": f"{f['label']}: {f['value']}"} for f in found]))
+    return sorted(items, key=lambda i: (i["status"] != CRITICAL, i["name"].lower()))
+
+
+def _workspace_cap(client, scope, rg_clause, options):
+    """Log Analytics workspaces not taking in all their data now, by Azure's own ingestion status."""
+    rows = client.query(
+        "Resources | where type =~ 'microsoft.operationalinsights/workspaces'"
+        " | extend status = tolower(tostring(properties.workspaceCapping.dataIngestionStatus))"
+        f" | where status in ('approachingquota', 'overquota', 'forceoff', 'subscriptionsuspended'){rg_clause}"
+        " | project id, name, type, kind, resourceGroup, subscriptionId, capping = properties.workspaceCapping"
+        f" | take {MAX_ITEMS + 1}", subscriptions=scope)
+    items = [_item(r, found["status"], found["value"]) for r in rows
+             for found in [monitoring_details.arriving(r["capping"])] if found["status"] in (CRITICAL, WARNING)]
+    return sorted(items, key=lambda i: (i["status"] != CRITICAL, i["name"].lower()))
 
 
 def _aks(client, scope, rg_clause, options):
@@ -116,7 +180,8 @@ def _autoscale(client, scope, rg_clause, options):
         "Resources | where type =~ 'microsoft.insights/autoscalesettings' and tobool(properties.enabled)"
         " | extend target = tolower(tostring(properties.targetResourceUri))"
         " | mv-expand p = properties.profiles"
-        " | summarize maxCap = max(toint(p.capacity.maximum)) by target, setting=name"
+        " | summarize maxCap = max(toint(p.capacity.maximum)), minCap = min(toint(p.capacity.minimum)) by target, setting=name"
+        " | where minCap < maxCap"  # a minimum as high as the maximum is a fixed size, not a limit reached
         " | join kind=inner (Resources | project target=tolower(id), id, name, type, kind, resourceGroup,"
         " subscriptionId, cap=toint(sku.capacity)) on target"
         f" | where isnotnull(cap) and maxCap > 0 and cap >= {float(options.get('capacity_near_max_percent', 100 * NEAR_MAX)) / 100} * maxCap{rg_clause}"
@@ -145,7 +210,7 @@ def _subnets(client, scope, rg_clause, options):
     rows = client.query(network._SUBNETS.format(clause=rg_clause), subscriptions=scope)
     items = []
     for row in rows:
-        subnet = network._subnet(row, warn, crit, counts_reported=False)
+        subnet = network.subnet_usage(row, warn, crit, counts_reported=False)
         if subnet["status"] in (CRITICAL, WARNING):
             items.append({"id": row["vnetId"], "name": f"{row['vnet']} / {subnet['name']}", "display_type": "Subnet",
                           "resource_group": row["resourceGroup"], "subscription_id": row["subscriptionId"].lower(),
@@ -249,7 +314,7 @@ def _service_health(client, scope, rg_clause, options):
         items.append(_event(f"{len(advisories)} health advisories", "Health advisories", INFO, "advisory",
                             "Retirements and action required; widest: "
                             + " · ".join(r["title"] for r in widest[:3]), {"health": HEALTH_PAGES["HealthAdvisory"]}))
-    if not options.get("azure_status_feed", True):
+    if not options.get("azure_status_feed", True) or ACTIVE["name"] != DEFAULT_CLOUD:  # the feed is the public cloud's
         return items
     feed = status_feed.read()
     outages = [_event(f["title"], "Azure status (public)", WARNING, "active",
@@ -281,7 +346,13 @@ CARDS = [
     ("service_health", "Azure service status",
      "Azure-wide outages, incidents and maintenance in your subscriptions, advisories, and what was resolved in the last day",
      _service_health),
-    ("failed", "Failed deployments", "Resources whose provisioning failed or was cancelled", _failed),
+    ("failed", "Failed deployments", "Resources whose provisioning failed or was cancelled, and container apps whose latest "
+     "revision failed to deploy", _failed),
+    ("site_certificates", "Site certificates expiring",
+     "Certificates App Service sites serve on their own domains: expired, or expiring within 30 days (red within 7)",
+     _site_certificates),
+    ("workspace_cap", "Logs being dropped", "Log Analytics workspaces at or near their daily cap, or with ingestion off: "
+     "alerts on their logs miss what's dropped", _workspace_cap),
     ("aks", "AKS clusters", "Stopped, failed, node pools at their maximum, or a pool's machines unavailable", _aks),
     ("autoscale", "Autoscale near max", "At or near their autoscale maximum", _autoscale),
     ("private_endpoints", "Private endpoints", "Connections pending, rejected or disconnected", _private_endpoints),

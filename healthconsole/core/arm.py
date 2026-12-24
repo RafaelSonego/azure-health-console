@@ -13,13 +13,14 @@ from requests.adapters import HTTPAdapter
 
 from . import access, ids
 from .cache import TtlCache
+from .clouds import ACTIVE
 from .credentials import ARM_SCOPE
 
 from .guarded import GuardedClient, WriteBlocked, calls  # noqa: F401 (re-exported for the modules that import them from here)
 
 logger = logging.getLogger(__name__)
 
-ARM_HOST = "management.azure.com"
+ARM_HOST = ACTIVE["arm"]
 ARM_ENDPOINT = f"https://{ARM_HOST}"
 RESOURCE_GRAPH_PATH = "/providers/microsoft.resourcegraph/resources"
 RESOURCE_GRAPH_API_VERSION = "2022-10-01"
@@ -32,15 +33,16 @@ ON_SCREEN_THROTTLE_SECONDS = 20  # a page read waits this long at most on 429s; 
 CONNECTION_RETRIES = 2
 CACHE_TTL_SECONDS = 60
 REFUSAL_SECONDS = 300  # a refused read is answered from memory until then, or until Refresh access / Refresh
+TIMEOUT_MEMORY_SECONDS = 300  # a read Azure didn't answer isn't asked again until then, or until Refresh
 GRAPH_PAGE_SIZE = 1000
 GRAPH_SUBSCRIPTION_BATCH = 500
 MAX_CONNECTIONS = 32
 
 
 class ArmError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, code=None):
         super().__init__(message)
-        self.status = status
+        self.status, self.code = status, code
 
 
 class AccessDenied(ArmError):
@@ -121,6 +123,22 @@ def kql_list(values):
     return f"dynamic({json.dumps(sorted(set(values)))})"
 
 
+def gone(client, resource_id):
+    """True when Azure answers 404 for the resource itself: deleted, though Resource Graph can still list it."""
+    if not hasattr(client, "api_version"):
+        return False
+    try:
+        version = client.api_version(resource_id)
+        return bool(version) and client.get(resource_id, version, tolerate=(404,)) is None
+    except ArmError:
+        return False
+
+
+def unreadable(client, resource_id):
+    """Why a resource Resource Graph doesn't return can't be shown: deleted, else the access it needs."""
+    return access.GONE if gone(client, resource_id) else access.short(*access.describe(resource_id))
+
+
 def rg_clause(group_keys):
     """Limit a query to resource groups ("sub/rg") picked by tag filters; empty means no limit."""
     if group_keys is None:
@@ -139,6 +157,16 @@ def _retry_after(response):
         return 5
 
 
+def _error_code(response):
+    """Azure's error code (`UnsupportedResourceType`), or None; Resource Health puts it at the top, not in `error`."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    error = (body.get("error") or body) if isinstance(body, dict) else None
+    return error.get("code") if isinstance(error, dict) else None
+
+
 def _error_message(response):
     """Azure's message plus nested details: Resource Graph puts the useful part
     ("Query is invalid", "ParserFailure") there, and only a correlation ID on top."""
@@ -153,7 +181,7 @@ def _error_message(response):
         return text[:200]
     if not isinstance(body, dict):  # some detectors answer with a bare JSON string or list
         return str(body)[:500]
-    error = body.get("error") or {}
+    error = body.get("error") or body  # Resource Health answers {code, message} without the `error` wrapper
     if not isinstance(error, dict):
         return str(error)[:500]
     parts = [error.get("message") or error.get("code") or ""]
@@ -190,6 +218,7 @@ class ArmClient(GuardedClient):
         self._session = session or _pooled_session()
         self._cache = TtlCache("arm requests", cache_ttl, register=False)
         self._refused = TtlCache("arm refusals", REFUSAL_SECONDS, register=False)
+        self._timed_out = TtlCache("arm timeouts", TIMEOUT_MEMORY_SECONDS, register=False)
         self._count_lock = threading.Lock()
         self._api_versions = {}
         self._cancel = None
@@ -227,6 +256,7 @@ class ArmClient(GuardedClient):
     def refresh(self):
         self._cache.clear()
         self._refused.clear()
+        self._timed_out.clear()
         refresh = getattr(self.token_provider, "refresh", None)
         if refresh:
             refresh()
@@ -248,6 +278,9 @@ class ArmClient(GuardedClient):
         refused = None if self._fresh else self._refused.get(key)
         if refused is not None:  # asked before and refused: answer now, without waiting on Azure again
             raise AccessDenied(*refused)
+        timed_out = None if self._fresh else self._timed_out.get(key)
+        if timed_out is not None:
+            raise ArmTimeout(timed_out)
 
         headers = {"Authorization": f"Bearer {self.token_provider.get_token(ARM_SCOPE)}"}
         started = time.monotonic()
@@ -264,8 +297,10 @@ class ArmClient(GuardedClient):
                                      log_failures=False, started=started, **request)
             except requests.Timeout as error:
                 self.log(method, url, request, started, "timeout")
-                raise ArmTimeout(f"Azure didn't answer within {timeout or REQUEST_TIMEOUT_SECONDS}s for "
-                                 f"{method} {urlsplit(url).path}. Try again later.") from error
+                message = (f"Azure didn't answer within {timeout or REQUEST_TIMEOUT_SECONDS}s for {method} "
+                           f"{urlsplit(url).path}. It isn't asked again for {TIMEOUT_MEMORY_SECONDS // 60} minutes; Refresh asks now.")
+                self._timed_out.put(key, message)
+                raise ArmTimeout(message) from error
             except requests.ConnectionError as error:
                 if dropped < CONNECTION_RETRIES:
                     dropped += 1
@@ -295,7 +330,7 @@ class ArmClient(GuardedClient):
         if status == 401:
             raise ArmError("Azure rejected the token (401). Run `az login` again.", status)
         if not response.ok:
-            raise ArmError(f"Azure returned {status}: {_error_message(response)}", status)
+            raise ArmError(f"Azure returned {status}: {_error_message(response)}", status, _error_code(response))
 
         payload = response.json() if response.content else {}
         if use_cache:
@@ -331,9 +366,10 @@ class ArmClient(GuardedClient):
                 payload = self._request("GET", next_link, timeout=timeout)
         return items, True
 
-    def post(self, path, api_version, body, cache=True, params=None):
+    def post(self, path, api_version, body, cache=True, params=None, timeout=None):
         """Only the read-only actions in `_READ_POSTS` get past the guard."""
-        return self._request("POST", path, params={**(params or {}), "api-version": api_version}, body=body, use_cache=cache)
+        return self._request("POST", path, params={**(params or {}), "api-version": api_version}, body=body, use_cache=cache,
+                             timeout=timeout)
 
     def api_version(self, resource_id):
         """Newest stable API version for the resource's type, as its provider reports it."""

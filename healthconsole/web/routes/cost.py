@@ -33,6 +33,10 @@ def register(blueprint, shared):
         subscriptions, _groups = required_scope(body)
         arm_client = client()
         store, refresh = cost_store_of(arm_client, cost_type_arg(body)), bool(getattr(arm_client, "is_fresh", False))
+        ask = None if body.get("force") else cost.ask_first(store, subscriptions,
+                                                            settings["triage"]["big_scope_subscriptions"])
+        if ask:
+            return jsonify(ask)
         everything = [s["id"] for s in inventory.list_subscriptions(arm_client)
                       if (s.get("state") or "").lower() in cost_store.ACTIVE_STATES]
         spike = settings["cost"]["spike_percent"] / 100

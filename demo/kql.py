@@ -100,6 +100,7 @@ FUNCTIONS = {
     "isnotnull": lambda v: v is not None,
     "isnull": lambda v: v is None,
     "array_length": lambda v: len(v) if isinstance(v, list) else None,
+    "bag_keys": lambda v: list(v) if isinstance(v, dict) else [],
     "strlen": lambda v: len(_text(v)),
     "coalesce": lambda *vs: next((v for v in vs if v not in (None, "")), None),
     "strcat": lambda *vs: "".join(_text(v) for v in vs),
@@ -107,6 +108,7 @@ FUNCTIONS = {
     "iif": lambda c, a, b: a if c else b,
     "not": lambda v: not v,
     "split": lambda v, sep: _text(v).split(sep),
+    "extract": lambda pattern, group, v: (lambda m: m.group(int(group)) if m else "")(re.search(pattern, _text(v))),
     "tostring_array": lambda v: v,
     "substring": lambda v, start, length=None: _text(v)[int(start):] if length is None else _text(v)[int(start):int(start) + int(length)],
     "todatetime": _todatetime,
@@ -195,6 +197,10 @@ class Parser:
         return left
 
     def unary(self):
+        if self.peek() == ("op", "-"):  # a negative number, as in split(x, '/')[-1]
+            self.take()
+            inner = self.unary()
+            return lambda r, i=inner: -i(r) if i(r) is not None else None
         if self.peek()[1] == "(":
             self.take()
             inner = self.expr()
@@ -325,6 +331,7 @@ def _limit(args, row):
 
 _AGGREGATES = {
     "count": lambda rows, args: len(rows),
+    "take_any": lambda rows, args: next((v for v in (args[0](r) for r in rows) if v not in (None, "")), None),
     "make_set": lambda rows, args: _unique([args[0](r) for r in rows], _limit(args, rows[0]) if len(args) > 1 else None),
     "make_set_if": lambda rows, args: _unique([args[0](r) for r in rows if args[1](r)], _limit(args, rows[0]) if len(args) > 2 else None),
     "min": lambda rows, args: min((v for v in (args[0](r) for r in rows) if v is not None), default=None),
@@ -334,7 +341,7 @@ _AGGREGATES = {
 
 
 def _summarize(rows, text):
-    """summarize name=aggregate(args), … [by column, …]: count, make_set(_if), min, max and sum."""
+    """summarize name=aggregate(args), … [by column, …]: count, make_set(_if), min, max, sum and take_any."""
     parser, aggs, keys = Parser(text), [], []
     while not parser.done() and str(parser.peek()[1]).lower() != "by":
         name = f"Column{len(aggs) + 1}"

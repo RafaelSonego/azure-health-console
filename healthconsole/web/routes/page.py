@@ -8,6 +8,7 @@ from flask import abort, jsonify, make_response, render_template, request, url_f
 from ...core import cache, cost, personas, report
 from ...core import audit_store, diagram, pypi_stats, summary_history
 from ...core import eventlog
+from ...core.clouds import ACTIVE
 from ... import __version__
 from ..shared import CLIENT_ERRORS_PER_MINUTE, HERE, SCRIPTS
 
@@ -57,7 +58,7 @@ def register(blueprint, shared):
 
     @blueprint.get("/")
     def index():
-        response = make_response(render_template("index.html", asset=asset, scripts=SCRIPTS))
+        response = make_response(render_template("index.html", asset=asset, scripts=SCRIPTS, portal=f"https://{ACTIVE['portal']}"))
         response.headers["Content-Security-Policy"] = page_csp
         return response
 

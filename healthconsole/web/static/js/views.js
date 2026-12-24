@@ -75,7 +75,7 @@ function showView(view) {
   }
   document.querySelectorAll(".views button[data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
-    b.setAttribute("aria-selected", b.dataset.view === view ? "true" : "false");
+    if (b.dataset.view === view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
   renderNavMenus();
   if (view === "access") { loadAccess(); if (state.accessSub === "needs") loadNeeds(); }

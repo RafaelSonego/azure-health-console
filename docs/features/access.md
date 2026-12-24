@@ -46,5 +46,5 @@ The console never activates anything: activate in the portal, then click **Refre
 **Refresh access** drops cached tokens and results, keeps the scope you're using (Settings → *Open with* only applies
 when the page opens) and reloads the page you're on. **What the console needs** (a sub-tab here) lists what each
 feature needs and checks it against your roles in the scope: what you have, what a PIM-eligible role would give
-(with *activate*), and what neither does; see [Permissions](../../README.md#permissions). Azure
+(with *activate*), and what neither does; see [Permissions](permissions.md). Azure
 roles take effect without signing in again; a **PIM group** changes your sign-in, so run `az login` again.

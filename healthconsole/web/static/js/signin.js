@@ -369,7 +369,7 @@ function pill(status, title = "") {
 
 // Why a resource is the colour it is: its worst signal, in words, for the pill's tooltip.
 function whyStatus(node) {
-  const worst = (node.signals || []).find((s) => s.status === node.status && ["critical", "warning"].includes(s.status));
+  const worst = (node.signals || []).find((s) => s.status === node.status && ["critical", "warning"].includes(s.status) && s.counts !== false);
   return worst ? `${worst.name}: ${worst.detail}`.slice(0, 300) : node.status === "healthy" ? "No signal is warning or critical" : "";
 }
 

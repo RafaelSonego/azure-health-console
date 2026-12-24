@@ -213,7 +213,7 @@ const AUDIT_KEPT = ["audit-where", "audit-filter", "audit-role", "audit-type", "
 function auditFrom() {
   if (state.view === "browse") {  // the page on screen: a resource group's or subscription's, else the resource open
     const page = document.querySelector("#view-browse main").classList.contains("showing-group");
-    const group = page && state.groupSummary && appliedGroups().find((g) => groupKey(g) === state.groupSummary);
+    const group = page && state.groupSummary && groupAtKey(state.groupSummary);
     const label = page && state.groupSummary ? (group ? group.name : state.groupSummary.split("/").pop())
       : page && state.subSummary ? subName(state.subSummary) : state.exploreNode ? state.exploreNode.name : "";
     if (label) return { view: "browse", label };
@@ -233,7 +233,7 @@ function openAppRoles(app) {
   $("audit-broad").checked = false;
   state.auditLevels.clear();
   $("audit-filter").value = app.app_id || app.id || app.name || "";
-  state.auditFocus = { name: app.name, filter: $("audit-filter").value, from };
+  state.auditFocus = { name: app.name, id: app.id, app_id: app.app_id, filter: $("audit-filter").value, from };
   state.auditAppsLimit = AUDIT_APPS_SHOWN;
   state.secSub = "audit";
   showView("security");
@@ -319,6 +319,25 @@ function auditViewHtml() {
   for (const el of document.querySelectorAll(".audit-people-only")) el.classList.toggle("hidden", auditApps());
   for (const el of document.querySelectorAll(".audit-apps-only")) el.classList.toggle("hidden", !auditApps());
   $("audit-filter").placeholder = auditApps() ? "Name, app ID, or a resource it has a role on" : "Name or sign-in name";
+}
+
+// The empty "its roles" page: what the app may still do outside Azure roles, read once per app.
+function focusPermissionsHtml(f) {
+  const key = f.id || f.app_id;
+  if (!key) return "";
+  const kept = (state.appPermissions = state.appPermissions || {})[key];
+  if (!kept) {
+    state.appPermissions[key] = { reading: true };
+    api("api/access/app/permissions", { method: "POST", body: { app: f.id ? { id: f.id } : { app_id: f.app_id } } })
+      .then((data) => { state.appPermissions[key] = { data }; }, (error) => { state.appPermissions[key] = { error: error.message }; })
+      .finally(() => { const box = $("audit-app-permissions"); if (box && state.auditFocus === f) box.innerHTML = focusPermissionsHtml(f); });
+  }
+  if (!kept || kept.reading) return '<p class="muted">Reading its permissions outside Azure (Microsoft Graph and other APIs)…</p>';
+  if (kept.error) return `<p class="muted">Its permissions outside Azure couldn't be read: ${esc(kept.error)}</p>`;
+  const { permissions, notes } = kept.data;
+  return (permissions.length ? permissionsHtml(permissions)
+    : '<p class="muted">It holds no permission outside Azure either: nothing in Microsoft Graph or any other API is granted to it.</p>')
+    + (notes || []).map((n) => `<p class="muted">${esc(n)}</p>`).join("");
 }
 
 function renderAudit() {
@@ -417,7 +436,8 @@ function renderAuditApps() {
     <span class="muted">or narrow the list with the search, Kind or Role given on.</span></p>` : "";
   $("audit-body").innerHTML = !total ? `<p class="ok">✓ No app or managed identity holds an Azure role ${tenantView ? "you can read" : "in scope"}.</p>`
     : !apps.length && focus ? `${focus}<p class="muted"><strong>${esc(f.name || f.filter)}</strong> holds no Azure role you can read,
-      anywhere in the tenant. That doesn't mean it's unused: other services can trust an app without giving it a role.</p>`
+      anywhere in the tenant. That doesn't mean it's unused: other services can trust an app without giving it a role.</p>
+      <div id="audit-app-permissions">${focusPermissionsHtml(f)}</div>`
     : !apps.length ? '<p class="muted">Nothing matches the filters.</p>'
     : `${focus}<p class="muted">${fmt(apps.length)} of ${fmt(total)} apps and managed identities${tenantView ? " across the whole tenant"
       : $("audit-where").value === "scope" ? ", by the roles given in the scope (Where it's assigned shows those inherited from above)" : ""}. Broad first, then widest access; Show lists each role and where it applies.${$("audit-filter").value.trim() && !focus
@@ -651,7 +671,7 @@ $("sec-config").addEventListener("change", (event) => {
   }
   if (event.target.matches("[data-sec-sev], #sec-recent")) renderSecurity();
 });
-$("sec-filter").addEventListener("input", () => renderSecurity());
+$("sec-filter").addEventListener("input", debounce(() => renderSecurity(), 200));  // a redraw at ~6k findings takes 0.2-0.35 s
 for (const b of $("sec-config").querySelectorAll("[data-sec-group]")) b.classList.toggle("active", b.dataset.secGroup === state.secGroup);
 $("sec-config").addEventListener("click", (event) => {
   const b = event.target.closest("[data-sec-group]");
@@ -773,7 +793,7 @@ function ipToNumber(ip) {
 
 function renderVnet(v) {
   state.vnet = v;
-  const portal = `https://portal.azure.com/#@${state.tenant}/resource${v.id}`;
+  const portal = `${PORTAL}/#@${state.tenant}/resource${v.id}`;
   // By name until a header is clicked (the shared list helper); CIDRs sort by address, Used by its percentage.
   const subnetRows = [...v.subnets].sort((a, b) => byName(a.name, b.name)).map((s) => `<tr>
     <td>${pill(s.status)}</td><td>${esc(s.name)}</td>

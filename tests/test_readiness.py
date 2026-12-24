@@ -86,6 +86,18 @@ def test_scaling_and_single_points():
     assert section(result, "hpas")["skipped"] and section(result, "certificates")["skipped"]
 
 
+def test_a_long_section_says_its_list_is_cut_and_still_counts_everything(monkeypatch):
+    monkeypatch.setattr(readiness, "MAX_ITEMS", 2)
+    plans = [plan(f"p{n}", 4) for n in range(5)]  # five plans with room and no autoscale: info each
+    result = readiness.run(client(plans=plans), [SUB], OPTIONS, PEAK, deep=False, today=TODAY)
+    scaling = section(result, "scaling")
+    assert len(scaling["items"]) == 2 and "Only the first 2 of 5 are listed" in scaling["summary"]
+    assert result["counts"]["info"] == 5  # the headline and the export count every one
+    assert "Only the first 2 of 5" in readiness.to_doc(result)["sections"][0]["note"]
+    assert "Only the first" not in section(readiness.run(client(plans=plans[:2]), [SUB], OPTIONS, PEAK, deep=False,
+                                                         today=TODAY), "scaling")["summary"]
+
+
 def test_quota_flags_family_and_regional_total():
     # 7 more D4s_v5 nodes = 28 vCPUs; regional total has 10 free, family has 88 free.
     result = readiness.run(client([pool("p")]), [SUB], OPTIONS, PEAK, deep=False, today=TODAY)
@@ -261,7 +273,7 @@ def test_sku_list_is_fetched_once_per_region_under_parallel_use():
     fake = client(gets={"Compute/skus": skus})
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(8) as workers:
-        list(workers.map(lambda _: readiness._vm_sizes(fake, SUB, "canadacentral"), range(8)))
+        list(workers.map(lambda _: readiness.vm_sizes(fake, SUB, "canadacentral"), range(8)))
     assert len(calls) == 1
 
 

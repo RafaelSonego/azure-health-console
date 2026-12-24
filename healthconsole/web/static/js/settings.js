@@ -27,6 +27,10 @@ function fieldInput(field) {
   if (field.type === "bool") return `<input type="checkbox" id="${esc(id)}" ${value ? "checked" : ""}>`;
   if (field.type === "int") return `<input type="number" min="0" step="1" id="${esc(id)}" value="${esc(value)}">`;
   if (field.type === "ports") return `<input type="text" id="${esc(id)}" value="${esc((value || []).join(", "))}" placeholder="22, 3389">`;
+  if (field.type === "names") {
+    const lines = Object.entries(value || {}).map(([port, name]) => `${port} = ${name}`).join("\n");
+    return `<textarea id="${esc(id)}" rows="4" placeholder="9449 = Payments API&#10;19100-19899 = Vendor agents">${esc(lines)}</textarea>`;
+  }
   if (Array.isArray(field.type)) {
     const labels = OPTION_LABELS[field.name] || {};
     return `<select id="${esc(id)}">${field.type.map((c) => `<option value="${esc(c)}" ${c === value ? "selected" : ""}>${esc(labels[c] || c)}</option>`).join("")}</select>`;
@@ -39,14 +43,24 @@ function readField(field) {
   if (field.type === "bool") return el.checked;
   if (field.type === "int") return el.value === "" ? null : Number(el.value);
   if (field.type === "ports") return el.value.split(/[\s,]+/).filter(Boolean).map(Number);
+  if (field.type === "names") return portNames(el.value);
   if (Array.isArray(field.type) && typeof field.type[0] === "number") return Number(el.value);
   return el.value;
+}
+
+// "9449 = Payments API" per line, as {"9449": "Payments API"}; a line without "=" is sent whole, for the server to refuse.
+function portNames(text) {
+  return Object.fromEntries(text.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    const at = l.indexOf("=");
+    return at < 0 ? [l, ""] : [l.slice(0, at).trim(), l.slice(at + 1).trim()];
+  }));
 }
 
 // Plain names for the settings; the config key is shown small beside each, for people editing the file.
 const SETTING_LABELS = {
   "triage.scope": "When the page opens", "triage.auto_refresh_minutes": "Refresh Triage by itself", "triage.changes_hours": "Changes shown on problems, looking back (hours)",
   "triage.include_system_changes": "Include changes made by Azure itself", "triage.secret_scan_max_vaults": "Scan Key Vaults automatically up to (vaults)",
+  "triage.big_scope_subscriptions": "Say a scope is big past (subscriptions)", "triage.big_scope_resources": "Say a scope is big past (resources)",
   "triage.azure_status_feed": "Read the public Azure status feed", "triage.aks_pod_check": "Check AKS pods whenever Triage loads", "updates.check": "Tell me when a new version is out",
   "page.remember_views": "Open where I left off",
   "graph.auto": "Draw dependencies on every click", "graph.depth": "Hops to follow", "graph.max_nodes": "Stop drawing at (resources)",
@@ -58,19 +72,21 @@ const SETTING_LABELS = {
   "health.heuristic_limit": "Metrics picked for types without a profile", "health.expiry_warning_days": "Expiry turns yellow (days before)",
   "health.expiry_critical_days": "Expiry turns red (days before)", "health.detectors": "Run Azure's detectors in each check",
   "network.subnet_warning_percent": "Subnet turns yellow at (% of IPs used)", "network.subnet_critical_percent": "Subnet turns red at (% of IPs used)",
+  "network.port_names": "Port names",
   "servicebus.full_warning_percent": "Queue or topic turns yellow at (% full)", "servicebus.full_critical_percent": "Queue or topic turns red at (% full)",
   "servicebus.idle_minutes": "Messages waiting unread for (minutes)",
   "aks.fetch_credentials": "Fetch the AKS user credential when no kubeconfig matches",
   "aks.memory_near_limit_percent": "Memory near its limit at (% of the limit)", "aks.cpu_near_limit_percent": "CPU throttled at (% of the limit)",
   "aks.cpu_above_request_percent": "CPU above its request at (% of the request)", "aks.cpu_idle_percent": "CPU unused below (% of the request)",
   "aks.hpa_target_high_percent": "HPA target counts as high above (%)", "aks.hpa_near_max_percent": "HPA near its maximum at (% of maxReplicas)",
-  "aks.hpa_overshoot_percent": "HPA metric far over its target at (% of the target)", "aks.pool_requests_percent": "Node pool nearly full at (% of allocatable requested)",
+  "aks.hpa_overshoot_percent": "HPA metric far over its target at (% of the target)", "aks.plan_headroom_percent": "Capacity planning's spare room (%)", "aks.pool_requests_percent": "Node pool nearly full at (% of allocatable requested)",
   "aks.restarts_warning": "Restarts turn yellow from", "aks.leftover_hours": "Failed pods are left over after (hours)",
   "aks.rollout_hours": "A rollout is recent within (hours)", "aks.node_image_warning_days": "Node image turns yellow at (days old)",
   "aks.node_image_critical_days": "Node image turns red at (days old)", "aks.host_events_days": "Azure host events on Nodes, read back (days)",
   "aks.restarts_look_back_hours": "Look back's default for restarts", "aks.oom_look_back_hours": "Look back's default for OOM kills",
   "aks.events_look_back_hours": "Look back's default for warning events",
   "aks.oom_near_limit_percent": "OOM kill: probably its own limit at (% of the limit)", "aks.oom_node_full_percent": "OOM kill: probably the node at (% of node memory)",
+  "app_gateway.errors_min": "5xx count by share from (responses, last hour)", "app_gateway.errors_warning_percent": "5xx yellow at (% of requests)", "app_gateway.errors_critical_percent": "5xx red at (% of requests)", "app_gateway.errors_warning_count": "5xx yellow at (responses, last hour)", "app_gateway.errors_critical_count": "5xx red at (responses, last hour)",
   "appinsights.failed_min": "Listed at failed requests (last hour)", "appinsights.exceptions_min": "Listed at exceptions (last hour)",
   "appinsights.critical_rate_percent": "Red at failure rate (%)", "appinsights.critical_failed_min": "Red at failure rate, with failed requests at least",
   "appinsights.failed_rate_points": "Red when the failure rate is up by (points)", "appinsights.exceptions_percent": "Red when exceptions reach (% of last week)",
@@ -78,6 +94,7 @@ const SETTING_LABELS = {
   "triage.capacity_near_max_percent": "Autoscale near its maximum at (% of the maximum)", "triage.resolved_hours": "Show resolved Service Health issues for (hours)",
   "health.baseline_change_percent": "Moved against last week at (% of last week)", "cost.spike_percent": "Cost spike at (% of a usual day)",
   "vulnerabilities.eol_warning_days": "Runtime end of support turns yellow (days before)",
+  "vulnerabilities.model_retirement_warning_days": "AI model retirement turns yellow (days before)",
   "summary.top_items": "Items listed per card", "summary.readiness_quick": "Run Readiness's quick checks on open",
   "summary.budget_warn_percent": "Budget turns yellow at (% spent)", "summary.compare_hours": "New and resolved compares with (hours ago)",
   "logs.dir": "Log folder", "logs.keep_days": "Days the log keeps",
@@ -98,13 +115,14 @@ const OPTION_LABELS = {
     { 1: "1 hour", 6: "6 hours", 24: "24 hours", 72: "3 days", 168: "7 days", 336: "14 days", 720: "30 days" }])),
   persona: { "": "ask on first run" },
 };
-const PANE_OF = { updates: "general", page: "general", triage: "general", summary: "general", alerts: "general", audit: "general", app_roles: "general", secrets: "general", health: "thresholds", network: "thresholds", servicebus: "thresholds", alert_check: "thresholds", cost: "thresholds", vulnerabilities: "thresholds",
+const PANE_OF = { updates: "general", page: "general", triage: "general", summary: "general", alerts: "general", audit: "general", app_roles: "general", secrets: "general", health: "thresholds", network: "thresholds", servicebus: "thresholds", app_gateway: "thresholds", alert_check: "thresholds", cost: "thresholds", vulnerabilities: "thresholds",
   appinsights: "thresholds", security: "thresholds", graph: "graph", aks: "aks", files: "files", persona: "persona", logs: "files" };
 
 function settingRows(fields) {
   return fields.map((f) => {
     const differs = JSON.stringify(f.value) !== JSON.stringify(f.default);
-    const shown = OPTION_LABELS[f.name] ? OPTION_LABELS[f.name][f.default] || f.default : f.default;
+    const shown = OPTION_LABELS[f.name] ? OPTION_LABELS[f.name][f.default] || f.default
+      : f.type === "names" ? "none" : f.default;
     return `<div class="set-row field ${differs ? "differs" : ""}" data-name="${esc(f.name)}">
       <label for="set-${esc(f.name)}">${esc(SETTING_LABELS[f.name] || f.name)}</label>
       <div>${fieldInput(f)}</div>
@@ -188,7 +206,10 @@ document.addEventListener("click", (event) => {
 
 // The Thresholds pane's sections, in order, with an optional line on how their settings combine; one mapped in
 // PANE_OF but missing here would never be drawn (tested).
-const THRESHOLD_SECTIONS = [["health", "Health"], ["network", "Network"], ["servicebus", "Service Bus"], ["appinsights", "App Insights: failing now",
+const THRESHOLD_SECTIONS = [["health", "Health"], ["network", "Network"], ["servicebus", "Service Bus"],
+  ["app_gateway", "Server errors (5xx)", `An Application Gateway's, API Management service's, Front Door profile's,
+  container app's or Azure OpenAI account's 5xx in the last hour turn red when either "red at" setting is reached, else yellow when either
+  "yellow at" is; a share counts only from the minimum, a count at any volume.`], ["appinsights", "App Insights: failing now",
   `A component is listed (Triage, Summary, Investigate) when its last hour reaches either "Listed at" minimum, whatever
   last week did. It's red when it fails a lot (the failure rate and its count) or more than the same hour last week
   (either "Red when" setting); otherwise yellow.`],
@@ -274,8 +295,9 @@ function renderSettingsWatchlist() {
       : '<p class="muted">Nothing on the Watchlist yet.</p>'}`;
 }
 
-// Lists (ports) compare by their contents: two arrays are never === even with the same numbers.
-const sameSetting = (a, b) => (Array.isArray(a) || Array.isArray(b) ? JSON.stringify(a || []) === JSON.stringify(b || []) : a === b);
+// Lists (ports) and port names compare by their contents: two arrays or objects are never === even when the same.
+const sameSetting = (a, b) => (a && typeof a === "object") || (b && typeof b === "object")
+  ? JSON.stringify(a ?? null) === JSON.stringify(b ?? null) : a === b;
 
 function settingsChanges() {
   const s = state.settings;

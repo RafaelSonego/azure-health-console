@@ -182,6 +182,53 @@ def test_timeout_becomes_a_reported_error():
     assert "didn't answer within 10s" in str(caught.value) and "/detectors" in str(caught.value)
 
 
+def test_a_timed_out_read_is_remembered_until_refresh():
+    import requests
+    from healthconsole.core.arm import ArmTimeout
+
+    class Hanging:
+        calls = 0
+
+        def request(self, *args, **kwargs):
+            Hanging.calls += 1
+            raise requests.ReadTimeout("read timed out")
+
+    client = ArmClient(FakeTokens(), session=Hanging())
+    with pytest.raises(ArmTimeout):
+        client.get("/subscriptions/s/slow", "v")
+    with pytest.raises(ArmTimeout, match="isn't asked again for 5 minutes"):
+        client.get("/subscriptions/s/slow", "v")
+    assert Hanging.calls == 1
+    with pytest.raises(ArmTimeout):
+        client.get("/subscriptions/s/other", "v")
+    assert Hanging.calls == 2
+    with pytest.raises(ArmTimeout):
+        client.fresh().get("/subscriptions/s/slow", "v")
+    assert Hanging.calls == 3
+    client.refresh()
+    with pytest.raises(ArmTimeout):
+        client.get("/subscriptions/s/slow", "v")
+    assert Hanging.calls == 4
+
+
+def test_a_vault_list_slow_once_is_really_asked_again():
+    import requests
+    from healthconsole.core.explore import keyvault
+
+    class SlowOnce:
+        calls = 0
+
+        def request(self, method, url, **kwargs):
+            SlowOnce.calls += 1
+            if SlowOnce.calls == 1:
+                raise requests.ReadTimeout("read timed out")
+            return FakeResponse(200, {"value": [{"id": "/v/secrets/a", "attributes": {}}]})
+
+    listed, errors = keyvault.listings(ArmClient(FakeTokens(), session=SlowOnce()), "/subscriptions/s/v",
+                                       lists=("secrets",))
+    assert SlowOnce.calls == 2 and len(listed["secrets"]) == 1 and errors == []
+
+
 def test_connection_pool_reuses_and_caps_connections():
     from healthconsole.core.arm import MAX_CONNECTIONS
     adapter = ArmClient(FakeTokens())._session.get_adapter(ARM)
@@ -281,23 +328,6 @@ def test_dropped_connections_are_retried_then_reported(monkeypatch):
     with pytest.raises(arm.ArmTimeout, match="didn't answer within"):
         arm.ArmClient(FakeTokens(), session=slow).get("/subscriptions/x/c", "1")
     assert slow.calls == 1
-
-
-def test_keyvault_listing_retries_a_timeout_once():
-    from healthconsole.core.arm import ArmTimeout
-    from healthconsole.core.explore import keyvault
-    from tests.conftest import FakeClient
-
-    calls = {"secrets": 0}
-
-    def secrets(params):
-        calls["secrets"] += 1
-        if calls["secrets"] == 1:
-            raise ArmTimeout("slow")
-        return {"value": []}
-
-    result = keyvault.expiry(FakeClient(gets={"/secrets": secrets, "/keys": {"value": []}}), "/subscriptions/x/v")
-    assert calls["secrets"] == 2 and result["errors"] == []
 
 
 def test_a_vaults_own_page_lists_at_most_its_cap_and_says_so():

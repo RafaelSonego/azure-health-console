@@ -21,7 +21,7 @@ function azureEvents(data) {
   }
   for (const c of data.changes) {
     const fields = Object.keys(c.changes || {});
-    events.push({ at: c.at, source: "Change", status: c.type === "Delete" ? "warning" : "info", title: `${c.type || "Change"} by ${c.by || "unknown"}`,
+    events.push({ at: c.at, source: "Change", status: c.type === "Delete" ? "warning" : "info", title: `${c.on ? `${c.on}: ` : ""}${c.type || "Change"} by ${c.by || "unknown"}`,
       detail: [c.client, fields.slice(0, 6).join(", ") + (fields.length > 6 ? ` +${fields.length - 6}` : "")].filter(Boolean).join(" · ") });
   }
   for (const o of data.operations) {
@@ -87,6 +87,19 @@ async function timelineData(node, hours) {
   return { all, results };
 }
 
+// Events newest first under a heading per day: the Timeline tab's list, and the Network tab's changes.
+function timelineListHtml(events) {
+  let day = "";
+  return `<ul class="timeline">${events.map((e) => {
+    const when = new Date(e.at);
+    const label = when.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    const head = label !== day ? `<li class="tl-day">${esc((day = label))}</li>` : "";
+    return `${head}<li class="tl-event"><span class="tl-time" title="${esc(when.toLocaleString())}">${esc(when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</span>
+      ${pill(e.status)} <span class="tl-source">${esc(e.source)}</span> <strong>${e.url ? monLink(e.url, e.title) : esc(e.title)}</strong>
+      ${e.detail ? `<div class="muted tl-detail">${escTimes(e.detail)}</div>` : ""}${(e.links || []).length ? `<div class="attn-links">${linksHtml(e.links)}</div>` : ""}</li>`;
+  }).join("")}</ul>`;
+}
+
 async function tabTimeline(node, body) {
   const hours = timelineWindow();
   const { all, results } = await timelineData(node, hours);
@@ -99,21 +112,12 @@ async function tabTimeline(node, body) {
     ...results.flatMap((r) => (r.errors || []).map((e) => `${r.name}: ${e}`)),
     ...(!state.snEnabled && !toolKinds().length ? ["ServiceNow and monitoring tools aren't connected for this tenant, so only Azure's own events show. Settings → Integrations adds them."] : []),
   ];
-  let day = "";
-  const rows = shown.map((e) => {
-    const when = new Date(e.at);
-    const label = when.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-    const head = label !== day ? `<li class="tl-day">${esc((day = label))}</li>` : "";
-    return `${head}<li class="tl-event"><span class="tl-time" title="${esc(when.toLocaleString())}">${esc(when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</span>
-      ${pill(e.status)} <span class="tl-source">${esc(e.source)}</span> <strong>${e.url ? monLink(e.url, e.title) : esc(e.title)}</strong>
-      ${e.detail ? `<div class="muted tl-detail">${escTimes(e.detail)}</div>` : ""}${(e.links || []).length ? `<div class="attn-links">${linksHtml(e.links)}</div>` : ""}</li>`;
-  }).join("");
   body.innerHTML = `<div class="table-tools">
       <label class="inline">Last <select id="tl-window">${TIMELINE_WINDOWS.map(([v, l]) => `<option value="${v}" ${v === hours ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       ${Object.keys(counts).sort().map((src) => `<label class="inline"><input type="checkbox" data-tl-source="${esc(src)}" ${hidden.has(src) ? "" : "checked"}> ${esc(src)} (${counts[src]})</label>`).join("")}
     </div>
     ${notes.length ? `<div class="notice partial"><strong>Not in the timeline</strong><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
-    ${shown.length ? `<ul class="timeline">${rows}</ul>` : `<p class="muted">Nothing happened to this resource in the last ${esc(TIMELINE_WINDOWS.find(([v]) => v === hours)[1])}${all.length ? " from the sources ticked" : ""}.</p>`}`;
+    ${shown.length ? timelineListHtml(shown) : `<p class="muted">Nothing happened to this resource in the last ${esc(TIMELINE_WINDOWS.find(([v]) => v === hours)[1])}${all.length ? " from the sources ticked" : ""}.</p>`}`;
   body.querySelector("#tl-window").addEventListener("change", (event) => {
     stored.set("ahc.timelineWindow", event.target.value);
     renderTab(node, "timeline");
@@ -139,6 +143,7 @@ async function tabRecommendations(node, body) {
     ${table(["Impact", "Category", "Recommendation", "On"], data.advisor.map((r) => [
       r.impact, r.category,
       markup(`${esc(r.problem || "(Advisor gives no text for this one)")}${r.solution ? `<div class="muted">${esc(r.solution)}</div>` : ""}${
+        r.review ? `<div class="muted">Also in the review “${esc(r.review)}”</div>` : ""}${
         r.link ? `<div class="rule"><a href="${safeHref(r.link)}" target="_blank" rel="noopener">Microsoft's page for it</a></div>`
           : r.guide ? `<div class="rule"><a href="${safeHref(r.guide)}" target="_blank" rel="noopener">Advisor's ${esc(r.category)} recommendations</a></div>` : ""}`),
       markup(on(r))]))}

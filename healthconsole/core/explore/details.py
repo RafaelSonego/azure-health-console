@@ -8,17 +8,18 @@ from datetime import datetime, timezone
 
 from .. import config, ids
 from ..alert_detail import duration
-from ..arm import AccessDenied, ArmError
+from ..arm import AccessDenied, ArmError, unreadable
 from ..model import CRITICAL, HEALTHY, WARNING
-from . import keyvault
+from . import (alert_rule_details, apim_details, appconfig_details, automation_details, app_gateway, backup_vault_details,
+               container_app_details, container_env_details, cosmos_details, data_factory_details, databricks_details, disk_details, elastic_pool_details,
+               endpoint_details, event_hubs, identity_details, front_door_details, keyvault, logic_app_details,
+               redis_enterprise_details, monitoring_details as monitoring, openai_details, redis_cache,
+               search_details, service_details as services, registry_details, sql_details, sql_server, storage,
+               stream_analytics_details, vault_details,
+               vm_details, webapp)
+from .details_parts import CERT_WARN_DAYS, ENTITY_STATUS_MEANS, Reads, age as _age, ago as _ago, expiry_fact, fact, moment as _moment
 
-CERT_WARN_DAYS = 30
-CERT_CRIT_DAYS = 7
 SERVICE_BUS_PARALLEL = 8
-
-
-def fact(label, value, status=None):
-    return {"label": label, "value": "–" if value in (None, "") else value, "status": status}
 
 
 _errors = contextvars.ContextVar("details_errors", default=None)
@@ -49,33 +50,8 @@ def _list(client, path, version):
 def _row(client, resource_id):
     rows = client.query(f"Resources | where tolower(id) == {json.dumps(resource_id.lower())}"
                         " | project id, name, type=tolower(type), kind, location, sku, zones,"
-                        " properties, identity, tags")
+                        " properties, identity, tags, managedBy")
     return rows[0] if rows else None
-
-
-def _moment(value):
-    """An Azure timestamp as an aware datetime; None when missing, unreadable or one of Azure's "never" placeholders
-    (year 1, or 1970-01-01 for a Service Bus entity nothing has used)."""
-    try:
-        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if moment.year < 2000:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
-
-
-def _days_left(value):
-    moment = _moment(value)
-    return None if moment is None else (moment - datetime.now(timezone.utc)).days
-
-
-def _expiry_fact(label, value):
-    days = _days_left(value)
-    if days is None:
-        return fact(label, value)
-    status = CRITICAL if days < CERT_CRIT_DAYS else WARNING if days < CERT_WARN_DAYS else HEALTHY
-    return fact(label, f"{str(value)[:10]} ({keyvault.days_text(days)})", status)
 
 
 # ------------------------------------------------------------------ generic
@@ -113,45 +89,8 @@ def _generic(row):
 # ------------------------------------------------------------- per type
 
 
-def _sites(client, row):
-    props = row.get("properties") or {}
-    state = props.get("state")
-    facts = [
-        fact("State", state, HEALTHY if state == "Running" else WARNING),
-        fact("Availability", props.get("availabilityState"),
-             HEALTHY if props.get("availabilityState") == "Normal" else WARNING),
-        fact("Usage state", props.get("usageState"),
-             CRITICAL if props.get("usageState") == "Exceeded" else None),
-        fact("Default host", props.get("defaultHostName")),
-        fact("HTTPS only", props.get("httpsOnly")),
-    ]
-    config = (_get(client, f"{row['id']}/config/web", client.api_version(row["id"])).get("properties") or {})
-    if config:
-        always_on = config.get("alwaysOn")
-        health_path = config.get("healthCheckPath")
-        facts += [
-            fact("Runtime", config.get("linuxFxVersion") or config.get("windowsFxVersion")
-                 or config.get("netFrameworkVersion")),
-            fact("Always On", always_on, WARNING if always_on is False and "functionapp" not in (row.get("kind") or "") else None),
-            fact("Health check path", health_path or "not set", None if health_path else WARNING),
-            fact("Pre-warmed instances", config.get("preWarmedInstanceCount")),
-            fact("Minimum elastic instances", config.get("minimumElasticInstanceCount")),
-        ]
-    sections = [{"title": "App", "facts": facts}]
-
-    version = client.api_version(row["id"])
-    slots = _get(client, f"{row['id']}/slots", version).get("value") or []
-    if slots:
-        sections.append({"title": "Deployment slots", "facts": [
-            fact(s.get("name", "").split("/")[-1], (s.get("properties") or {}).get("state")) for s in slots]})
-    if "functionapp" in (row.get("kind") or ""):
-        functions = _get(client, f"{row['id']}/functions", version).get("value") or []
-        disabled = [f for f in functions if (f.get("properties") or {}).get("isDisabled")]
-        sections.append({"title": f"Functions ({len(functions)})", "facts": [
-            fact(f.get("name", "").split("/")[-1],
-                 "disabled" if (f.get("properties") or {}).get("isDisabled") else "enabled",
-                 WARNING if f in disabled else None) for f in functions[:40]]})
-    return sections
+def _sites(client, row, eol_days=None):
+    return webapp.sections(client, row, _tolerant, *(() if eol_days is None else (eol_days,)))
 
 
 def _plan(client, row):
@@ -165,105 +104,19 @@ def _plan(client, row):
     ]}]
 
 
-def _sql_db(client, row):
-    props = row.get("properties") or {}
-    version = client.api_version(row["id"])
-    status = props.get("status")
-    facts = [
-        fact("Status", status, HEALTHY if status == "Online" else WARNING),
-        fact("Service objective", props.get("currentServiceObjectiveName")),
-        fact("Elastic pool", ids.name_of(props.get("elasticPoolId")) if props.get("elasticPoolId") else "none"),
-        fact("Read scale", props.get("readScale")),
-        fact("Max size", f"{(props.get('maxSizeBytes') or 0) / 2**30:.0f} GiB" if props.get("maxSizeBytes") else None),
-    ]
-    for usage in _get(client, f"{row['id']}/usages", version).get("value") or []:
-        uprops = usage.get("properties") or usage
-        current, limit = uprops.get("currentValue"), uprops.get("limit")
-        if current is not None and limit:
-            ratio = current / limit
-            facts.append(fact(uprops.get("displayName") or usage.get("name"),
-                              f"{ratio:.0%} of limit",
-                              CRITICAL if ratio > 0.95 else WARNING if ratio > 0.85 else HEALTHY))
-    tuning = _get(client, f"{row['id']}/automaticTuning/current", version).get("properties") or {}
-    if tuning:
-        facts.append(fact("Automatic tuning", tuning.get("actualState")))
-    sections = [{"title": "Database", "facts": facts}]
-    links = _get(client, f"{row['id']}/replicationLinks", version).get("value") or []
-    if links:
-        sections.append({"title": "Geo-replication", "facts": [
-            fact(f"{(link.get('properties') or {}).get('role')} → {(link.get('properties') or {}).get('partnerServer')}",
-                 (link.get("properties") or {}).get("replicationState"),
-                 HEALTHY if (link.get("properties") or {}).get("replicationState") in ("CATCH_UP", "SEEDING", None) else WARNING)
-            for link in links]})
-    return sections
-
-
 def _redis(client, row):
-    props = row.get("properties") or {}
-    version = client.api_version(row["id"])
-    facts = [
-        fact("Version", props.get("redisVersion")),
-        fact("Shards", props.get("shardCount") or 1),
-        fact("Replicas per primary", props.get("replicasPerPrimary") or props.get("replicasPerMaster")),
-        fact("Non-TLS port", props.get("enableNonSslPort")),
-        fact("Host", props.get("hostName")),
-    ]
-    sections = [{"title": "Cache", "facts": facts}]
-    schedule = (_get(client, f"{row['id']}/patchSchedules/default", version).get("properties") or {})
-    entries = schedule.get("scheduleEntries") or []
-    sections.append({"title": "Patch schedule", "facts": [
-        fact(e.get("dayOfWeek"), f"{e.get('startHourUtc')}:00 UTC for {e.get('maintenanceWindow', 'PT5H')}")
-        for e in entries] or [fact("Schedule", "none set: Azure patches at any time", WARNING)]})
-    linked = _get(client, f"{row['id']}/linkedServers", version).get("value") or []
-    if linked:
-        sections.append({"title": "Geo-replication", "facts": [
-            fact(ids.name_of((link.get("properties") or {}).get("linkedRedisCacheId")),
-                 (link.get("properties") or {}).get("serverRole")) for link in linked]})
-    return sections
-
-
-def _cosmos(client, row):
-    props = row.get("properties") or {}
-    facts = [
-        fact("Consistency", (props.get("consistencyPolicy") or {}).get("defaultConsistencyLevel")),
-        fact("Automatic failover", props.get("enableAutomaticFailover")),
-        fact("Multi-region writes", props.get("enableMultipleWriteLocations")),
-        fact("Backup", (props.get("backupPolicy") or {}).get("type")),
-    ]
-    regions = [fact(f"{loc.get('locationName')} (priority {loc.get('failoverPriority')})",
-                    "zone redundant" if loc.get("isZoneRedundant") else "single zone")
-               for loc in sorted(props.get("locations") or [], key=lambda loc: loc.get("failoverPriority", 0))]
-    return [{"title": "Account", "facts": facts}, {"title": "Regions", "facts": regions}]
+    return redis_cache.sections(client, row, _tolerant)
 
 
 def _storage(client, row):
-    props = row.get("properties") or {}
-    primary, secondary = props.get("statusOfPrimary"), props.get("statusOfSecondary")
-    return [{"title": "Storage", "facts": [
-        fact("Primary", primary, HEALTHY if primary == "available" else CRITICAL),
-        fact("Secondary", secondary, None if secondary in (None, "available") else WARNING),
-        fact("Replication", (row.get("sku") or {}).get("name")),
-        fact("Last geo-failover", props.get("lastGeoFailoverTime")),
-        fact("Hierarchical namespace", props.get("isHnsEnabled")),
-    ]}]
+    return storage.sections(client, row, _tolerant)
 
 
 def _event_hubs(client, row):
-    hubs = _get(client, f"{row['id']}/eventhubs", client.api_version(row["id"])).get("value") or []
-    if not hubs:
-        return []
-    return [{"title": f"Event hubs ({len(hubs)})", "table": {
-        "columns": ["Event hub", "Status", "Partitions", "Retention (days)"],
-        "rows": [[h.get("name"), (h.get("properties") or {}).get("status"),
-                  (h.get("properties") or {}).get("partitionCount"),
-                  (h.get("properties") or {}).get("messageRetentionInDays")] for h in hubs]}}]
+    return event_hubs.sections(client, row, _tolerant)
 
 
 # ------------------------------------------------------------- Service Bus
-
-STATUS_MEANS = {"Disabled": "nothing can send to it or read from it", "SendDisabled": "senders are refused",
-                "ReceiveDisabled": "nothing can read from it"}
-
 
 def _entity(kind, name, props):
     """A queue, topic or subscription as the page shows it: counts, how full, when it was last used."""
@@ -274,26 +127,6 @@ def _entity(kind, name, props):
             "transfer_dead": counts.get("transferDeadLetterMessageCount"), "scheduled": counts.get("scheduledMessageCount"),
             "full": size * 100 / (max_mb * 2**20) if size is not None and max_mb else None, "max_mb": max_mb,
             "used": _moment(props.get("accessedAt"))}
-
-
-def _age(moment, now):
-    """"40 min", "3 h", "2 days"; None under a minute."""
-    minutes = int((now - moment).total_seconds() // 60)
-    if minutes < 1:
-        return None
-    if minutes < 120:
-        return f"{minutes} min"
-    return f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} days"
-
-
-def _ago(moment, now):
-    """"just now", "40 min ago", "12 days ago"; past 60 days the day itself, which reads better than a count."""
-    if moment is None:
-        return "never"
-    if (now - moment).days > 60:
-        return f"on {moment.date().isoformat()}"
-    age = _age(moment, now)
-    return f"{age} ago" if age else "just now"
 
 
 def _size(megabytes):
@@ -309,7 +142,7 @@ def _problems(entity, options, now):
     that stopped, messages it couldn't forward, then dead letters (they stay until cleared, so they can be old)."""
     found, status, full, idle = [], entity["status"], entity["full"], options["idle_minutes"]
     if status not in (None, "Active"):
-        found.append((WARNING, 0, f"{status}: {STATUS_MEANS.get(status, 'not Active')}"))
+        found.append((WARNING, 0, f"{status}: {ENTITY_STATUS_MEANS.get(status, 'not Active')}"))
     if full is not None and full >= options["full_warning_percent"]:
         found.append((CRITICAL if full >= options["full_critical_percent"] else WARNING, 1,
                       f"{_full_text(entity)} full: senders are refused once it's full"))
@@ -355,12 +188,15 @@ def _lifetime(text):
     return "never" if match and int(match.group(1)) > 36500 else duration(text)
 
 
+RULES_COLUMNS = ["Dead-lettered after", "Lock", "Expired messages", "Forwards to", "Dead letters go to"]
+
+
 def _rules_row(entity):
     props, ttl = entity["props"], _lifetime(entity["props"].get("defaultMessageTimeToLive"))
     expired = ("never expire" if ttl == "never" else f"dead-lettered after {ttl}"
                if props.get("deadLetteringOnMessageExpiration") else f"dropped after {ttl}")
     tries = props.get("maxDeliveryCount")
-    return [f"{entity['kind']} {entity['name']}", f"{tries} tries" if tries else None, duration(props.get("lockDuration")),
+    return [entity["name"], f"{tries} tries" if tries else None, duration(props.get("lockDuration")),
             expired, props.get("forwardTo"), props.get("forwardDeadLetteredMessagesTo") or "its own dead-letter queue"]
 
 
@@ -402,22 +238,18 @@ def _service_bus(client, row, options, now=None):
         sections.append({"title": f"Topic subscriptions ({len(subs)})", "table": {
             "columns": ["Topic / subscription", "Status", "Active", "Dead-lettered", "Couldn't forward", "Last used"],
             "rows": [[s["name"], s["status"], s["active"], s["dead"], s["transfer_dead"], _ago(s["used"], now)] for s in subs]}})
-    if queues or subs:
-        sections.append({"title": "Delivery rules", "table": {
-            "columns": ["Queue or subscription", "Dead-lettered after", "Lock", "Expired messages", "Forwards to",
-                        "Dead letters go to"],
-            "rows": [_rules_row(e) for e in queues + subs]}})
+    for title, first, entities in (("Delivery rules: queues", "Queue", queues),
+                                   ("Delivery rules: topic subscriptions", "Topic / subscription", subs)):
+        if entities:
+            sections.append({"title": f"{title} ({len(entities)})", "table": {
+                "columns": [first, *RULES_COLUMNS], "rows": [_rules_row(e) for e in entities]}})
     return sections
 
 
 def _key_vault(client, row, warn_days=CERT_WARN_DAYS, critical_days=7):
-    props = row.get("properties") or {}
-    sections = [{"title": "Vault", "facts": [
-        fact("Soft delete", props.get("enableSoftDelete")),
-        fact("Purge protection", props.get("enablePurgeProtection")),
-        fact("RBAC authorization", props.get("enableRbacAuthorization")),
-    ]}]
-    result = keyvault.expiry(client, row["id"], warn_days, critical_days, max_pages=keyvault.PAGE_MAX_PAGES)
+    sections, result = Reads.all(  # side by side: the audit log and the expiry listing can each take seconds
+        lambda: vault_details.sections(client, row, _tolerant),
+        lambda: keyvault.expiry(client, row["id"], warn_days, critical_days, max_pages=keyvault.PAGE_MAX_PAGES))
     for kind in keyvault.KINDS:
         items = result.get(kind) or []
         sections.append({"title": f"{kind.capitalize()} ({len(items)}): expiry, names only",
@@ -433,46 +265,17 @@ def _key_vault(client, row, warn_days=CERT_WARN_DAYS, critical_days=7):
     return sections
 
 
-def _vm(client, row):
-    view = _get(client, f"{row['id']}/instanceView", client.api_version(row["id"]))
-    facts = []
-    for status in view.get("statuses") or []:
-        code = status.get("code") or ""
-        if code.startswith(("PowerState/", "ProvisioningState/")):
-            facts.append(fact(code.split("/")[0], status.get("displayStatus"),
-                              HEALTHY if code in ("PowerState/running", "ProvisioningState/succeeded") else WARNING))
-    agent = view.get("vmAgent") or {}
-    for status in agent.get("statuses") or []:
-        facts.append(fact("VM agent", status.get("displayStatus"),
-                          HEALTHY if status.get("displayStatus") == "Ready" else WARNING))
-    return [{"title": "Virtual machine", "facts": facts}] if facts else []
-
-
 def _flexible_server(client, row):
     props = row.get("properties") or {}
     ha = props.get("highAvailability") or {}
-    storage = props.get("storage") or {}
+    disk = props.get("storage") or {}
     state = props.get("state")
     return [{"title": "Server", "facts": [
         fact("State", state, HEALTHY if state == "Ready" else WARNING),
         fact("Version", props.get("version")),
         fact("High availability", f"{ha.get('mode')} ({ha.get('state')})" if ha.get("mode") else "disabled"),
         fact("Replication role", props.get("replicationRole")),
-        fact("Storage", f"{storage.get('storageSizeGB')} GB, autogrow {storage.get('autoGrow')}"),
-    ]}]
-
-
-def _app_gateway(client, row):
-    props = row.get("properties") or {}
-    autoscale = props.get("autoscaleConfiguration") or {}
-    waf = props.get("webApplicationFirewallConfiguration") or {}
-    return [{"title": "Application Gateway", "facts": [
-        fact("Operational state", props.get("operationalState"),
-             HEALTHY if props.get("operationalState") == "Running" else WARNING),
-        fact("Autoscale", f"{autoscale.get('minCapacity')}–{autoscale.get('maxCapacity')}" if autoscale else "fixed"),
-        fact("Backend pools", len(props.get("backendAddressPools") or [])),
-        fact("WAF", f"{waf.get('firewallMode')}" if waf else ("policy" if props.get("firewallPolicy") else "off")),
-        fact("Backend health", "see the UnhealthyHostCount metric, split by BackendSettingsPool"),
+        fact("Storage", f"{disk.get('storageSizeGB')} GB, autogrow {disk.get('autoGrow')}"),
     ]}]
 
 
@@ -494,37 +297,71 @@ def _aks(client, row):
 def _certificate(client, row):
     props = row.get("properties") or {}
     return [{"title": "Certificate", "facts": [
-        _expiry_fact("Expires", props.get("expirationDate")),
+        expiry_fact("Expires", props.get("expirationDate")),
         fact("Subject", props.get("subjectName")),
         fact("Issuer", props.get("issuer")),
     ]}]
 
 
+# Handlers that take the tab's tolerant reader: one refused read doesn't sink the rest.
+TOLERANT_HANDLERS = {
+    "microsoft.insights/metricalerts": monitoring.alert_rule,
+    "microsoft.insights/activitylogalerts": monitoring.alert_rule,
+    "microsoft.insights/scheduledqueryrules": monitoring.alert_rule,
+    "microsoft.insights/actiongroups": monitoring.action_group,
+    "microsoft.alertsmanagement/smartdetectoralertrules": alert_rule_details.smart_detector,
+    "microsoft.alertsmanagement/actionrules": alert_rule_details.processing_rule,
+    "microsoft.automation/automationaccounts": automation_details.sections,
+    "microsoft.appconfiguration/configurationstores": appconfig_details.sections,
+    "microsoft.streamanalytics/streamingjobs": stream_analytics_details.sections,
+    "microsoft.search/searchservices": search_details.sections,
+    "microsoft.insights/autoscalesettings": monitoring.autoscale_setting,
+    "microsoft.insights/components": monitoring.component,
+    "microsoft.operationalinsights/workspaces": monitoring.workspace,
+    "microsoft.network/loadbalancers": services.load_balancer,
+    "microsoft.compute/virtualmachinescalesets": services.scale_set,
+    "microsoft.datafactory/factories": data_factory_details.sections,
+    "microsoft.containerregistry/registries": registry_details.sections,
+    "microsoft.databricks/workspaces": databricks_details.sections,
+    "microsoft.recoveryservices/vaults": backup_vault_details.sections,
+    "microsoft.compute/virtualmachines": vm_details.sections,
+    "microsoft.compute/disks": disk_details.sections,
+    "microsoft.logic/workflows": logic_app_details.workflow,
+    "microsoft.web/connections": logic_app_details.connection,
+    "microsoft.network/privateendpoints": endpoint_details.sections,
+    "microsoft.managedidentity/userassignedidentities": identity_details.sections,
+    "microsoft.eventgrid/systemtopics": services.system_topic,
+    "microsoft.documentdb/databaseaccounts": cosmos_details.sections,
+    "microsoft.sql/servers/databases": sql_details.sections,
+    "microsoft.sql/servers": sql_server.sections,
+    "microsoft.sql/servers/elasticpools": elastic_pool_details.sections,
+    "microsoft.cache/redisenterprise": redis_enterprise_details.sections,
+    "microsoft.app/managedenvironments": container_env_details.environment,
+    "microsoft.app/jobs": container_env_details.job,
+}
+
 HANDLERS = {
     "microsoft.web/sites": _sites,
     "microsoft.web/serverfarms": _plan,
     "microsoft.web/certificates": _certificate,
-    "microsoft.sql/servers/databases": _sql_db,
     "microsoft.cache/redis": _redis,
-    "microsoft.documentdb/databaseaccounts": _cosmos,
     "microsoft.storage/storageaccounts": _storage,
     "microsoft.eventhub/namespaces": _event_hubs,
     "microsoft.keyvault/vaults": _key_vault,
-    "microsoft.compute/virtualmachines": _vm,
     "microsoft.dbforpostgresql/flexibleservers": _flexible_server,
     "microsoft.dbformysql/flexibleservers": _flexible_server,
-    "microsoft.network/applicationgateways": _app_gateway,
     "microsoft.containerservice/managedclusters": _aks,
 }
 
 
-def details(client, resource_id, expiry_warning_days=CERT_WARN_DAYS, expiry_critical_days=7, service_bus=None):
+def details(client, resource_id, expiry_warning_days=CERT_WARN_DAYS, expiry_critical_days=7, service_bus=None,
+            eol_days=None, app_gateway_limits=None, vault_entry=None, model_retire_days=None):
     try:
         row = _row(client, resource_id)
     except ArmError as error:
         return {"sections": [], "errors": [str(error)]}
     if not row:
-        return {"sections": [], "errors": ["Resource not readable with this session."]}
+        return {"sections": [], "errors": [unreadable(client, resource_id)]}
     sections = _generic(row)
     handler = HANDLERS.get(row["type"])
     errors = []
@@ -532,6 +369,21 @@ def details(client, resource_id, expiry_warning_days=CERT_WARN_DAYS, expiry_crit
     try:
         if row["type"] == "microsoft.keyvault/vaults":
             sections += _key_vault(client, row, expiry_warning_days, expiry_critical_days)
+        elif row["type"] == "microsoft.web/sites":
+            sections += _sites(client, row, eol_days)
+        elif row["type"] == "microsoft.network/applicationgateways":
+            sections += app_gateway.sections(client, row, _tolerant, app_gateway_limits, vault_entry)
+        elif row["type"] == "microsoft.apimanagement/service":
+            sections += apim_details.sections(client, row, _tolerant, app_gateway_limits or config.DEFAULTS["app_gateway"])
+        elif row["type"] == "microsoft.cdn/profiles":
+            sections += front_door_details.sections(client, row, _tolerant, app_gateway_limits or config.DEFAULTS["app_gateway"])
+        elif row["type"] == "microsoft.cognitiveservices/accounts":
+            sections += openai_details.sections(client, row, _tolerant, app_gateway_limits or config.DEFAULTS["app_gateway"],
+                                                model_retire_days or config.DEFAULTS["vulnerabilities"]["model_retirement_warning_days"])
+        elif row["type"] == "microsoft.app/containerapps":
+            sections += container_app_details.sections(client, row, _tolerant, app_gateway_limits or config.DEFAULTS["app_gateway"])
+        elif row["type"] in TOLERANT_HANDLERS:
+            sections += TOLERANT_HANDLERS[row["type"]](client, row, _tolerant)
         elif row["type"] == "microsoft.servicebus/namespaces":
             sections += _service_bus(client, row, service_bus or config.DEFAULTS["servicebus"])
         elif handler:

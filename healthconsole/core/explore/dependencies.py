@@ -42,6 +42,7 @@ MAX_CUSTOM_HOSTS = 20
 MAX_IDENTITIES = 400
 MAX_COSMOS = 30
 PARALLEL = 8
+FEDERATED_API = "2023-01-31"
 
 
 def azure_types(host):
@@ -161,7 +162,7 @@ def identities(client, cluster, namespace, service_account=None):
 
     def credentials(identity):
         try:
-            found = client.get(f"{identity['id']}/federatedIdentityCredentials", "2023-01-31", tolerate=(403, 404)) or {}
+            found = client.get(f"{identity['id']}/federatedIdentityCredentials", FEDERATED_API, tolerate=(403, 404)) or {}
         except ArmError:
             return identity, []
         return identity, found.get("value") or []

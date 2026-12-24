@@ -1,21 +1,29 @@
 """A resource's tabs (/api/explore/<view>) and App Insights spikes: its routes, registered on the console's blueprint by `create_blueprint`."""
+import functools
 import re
 from operator import attrgetter
 
 from flask import abort, jsonify, request
 
 from ...core import cost, security, vulnerabilities
-from ...core import access_audit, app_identities
+from ...core import access_audit, app_identities, keyvault_store
 from ...core.investigate import gateway as inv_gateway
 from ...core.arm import ArmError, rg_clause
-from ...core.explore import activity, advice, aks, appinsights, details, detectors, help_guides, identity_roles, metrics, scaling, runs_on, vmss
+from ...core.explore import (activity, advice, aks, appinsights, details, detectors, help_guides, identity_roles, metrics, model_retirements,
+                             network_path, scaling, runs_on, vmss)
 
 
 def register(blueprint, shared):
     (_resource_id, client, cost_type_arg, investigate_at, log_spread, monitors_resource, required_scope,
-     servicenow_resource, settings) = attrgetter(
+     servicenow_resource, settings, vaults_path) = attrgetter(
         "_resource_id", "client", "cost_type_arg", "investigate_at", "log_spread", "monitors_resource",
-        "required_scope", "servicenow_resource", "settings")(shared)
+        "required_scope", "servicenow_resource", "settings", "vaults_path")(shared)
+
+    def kept_vault(arm_client):
+        """The Secrets tab's kept list of a vault by name, read from its file only when asked."""
+        store = functools.lru_cache(maxsize=1)(
+            lambda: keyvault_store.VaultStore(vaults_path(arm_client), settings["secrets"]["refresh_hours"]))
+        return lambda name: store().by_name(name)
 
     def app_insights_view(arm_client, resource_id, args, now_only=False):
         """A component's own data; for a Web or Function App or an API Management service, its component's, with how
@@ -45,17 +53,26 @@ def register(blueprint, shared):
         subscriptions, groups = required_scope()
         return jsonify(appinsights.failing(client(), subscriptions, rg_clause(groups), settings["appinsights"]))
 
+    @blueprint.get("/api/triage/ai-models")
+    def triage_ai_models():
+        subscriptions, groups = required_scope()
+        return jsonify(model_retirements.retirements(client(), subscriptions, rg_clause(groups),
+                                                     settings["vulnerabilities"]["model_retirement_warning_days"]))
+
     def metric_series(arm_client, resource_id, args):
         if not args.get("metric") or not args.get("aggregation"):
             abort(400, "metric and aggregation are required")
         return metrics.series(arm_client, resource_id, args["metric"], args["aggregation"],
                               args.get("range", "6h"), args.get("split") or None)
 
-    def activity_view(arm_client, resource_id, args):
+    def window_hours(args):
         hours = args.get("hours", "24")
         if not hours.isdigit() or int(hours) not in activity.HOURS:
             abort(400, f"hours must be one of {list(activity.HOURS)}")
-        result = activity.activity(arm_client, resource_id, int(hours))
+        return int(hours)
+
+    def activity_view(arm_client, resource_id, args):
+        result = activity.activity(arm_client, resource_id, window_hours(args))
         health = settings["health"]
         for alert in result["alerts"]:
             sev = alert.get("severity")
@@ -136,13 +153,21 @@ def register(blueprint, shared):
         "guides": guides_view,
         "role-holders": role_holders_view,
         "identity-roles": lambda c, rid, args: identity_roles.identity_roles(c, rid),
+        "network": lambda c, rid, args: network_path.network_path(c, rid, window_hours(args), (
+            settings["network"]["subnet_warning_percent"], settings["network"]["subnet_critical_percent"]), {
+            "names": settings["network"]["port_names"], "risky": settings["security"]["risky_ports"],
+            "aks": settings["aks"]}),
         "details": lambda c, rid, args: details.details(c, rid, settings["health"]["expiry_warning_days"],
-                                                        settings["health"]["expiry_critical_days"], settings["servicebus"]),
+                                                        settings["health"]["expiry_critical_days"], settings["servicebus"],
+                                                        settings["vulnerabilities"]["eol_warning_days"],
+                                                        settings["app_gateway"], kept_vault(c),
+                                                        settings["vulnerabilities"]["model_retirement_warning_days"]),
         "workloads": workloads_view,
         "nodes": lambda c, rid, args: aks.nodes(c, rid, kube_settings=settings["aks"]),
         # Read after the page shows, never part of Overview's: the nodes' hosts, and what a resource runs on.
         "host-events": lambda c, rid, args: aks.host_events(c, rid, host_days()),
         "runs-on": lambda c, rid, args: runs_on.runs_on(c, rid),
+        "hosted": lambda c, rid, args: runs_on.hosted(c, rid),
         "runs-on-events": lambda c, rid, args: runs_on.events(c, rid, host_days()),
         "scale-set": scale_set_view,
         "logs": logs_view,

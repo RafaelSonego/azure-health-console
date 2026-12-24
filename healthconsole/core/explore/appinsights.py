@@ -6,7 +6,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from ..arm import AccessDenied, ArmError, kql_list
+from ..arm import MAX_CONNECTIONS, AccessDenied, ArmError, kql_list
 from ..health import METRICS_API_VERSION
 
 API_VERSION = "2018-04-20"
@@ -172,6 +172,7 @@ MAX_COMPONENTS = 1000  # Triage's card measures every component; this only bound
 METRICS = "requests/count,requests/failed,exceptions/count"
 TREND_HOURS = 24
 RESULT_CODE = "request/resultCode"
+METRICS_PARALLEL = MAX_CONNECTIONS  # live, 433 components: 8 at once 10-14 s, 16 5-9 s, 32 3-5 s, no 429
 
 
 def _buckets(payload):
@@ -207,7 +208,7 @@ def _server_errors(payload):
 
 def server_errors(client, rows):
     """{component ID: (5xx in the last hour or None, error or None, {code: failed})}: failed requests split by result
-    code, one metrics GET each, eight at a time."""
+    code, one metrics GET each, METRICS_PARALLEL at a time."""
     end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     params = {"metricnames": "requests/failed", "aggregation": "count", "interval": "PT1H",
               "timespan": f"{iso(end - timedelta(hours=1))}/{iso(end)}", "$filter": f"{RESULT_CODE} eq '*'", "top": "100"}
@@ -220,7 +221,7 @@ def server_errors(client, rows):
         except ArmError as error:
             return row["id"], (None, error, {})
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=min(METRICS_PARALLEL, len(rows) or 1)) as pool:
         return dict(pool.map(read, rows))
 
 
@@ -275,7 +276,7 @@ def measure(client, component_id, rules=None):
 
 def last_hour(client, rows):
     """[(row, {metric: (last hour, same hour a week ago)} or None, error or None)] for components, one metrics GET
-    each, eight at a time."""
+    each, METRICS_PARALLEL at a time."""
     end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     timespan = f"{iso(end - timedelta(days=7, hours=1))}/{iso(end)}"
 
@@ -288,7 +289,7 @@ def last_hour(client, rows):
         except ArmError as error:
             return row, None, error
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=min(METRICS_PARALLEL, len(rows) or 1)) as pool:
         return list(pool.map(read, rows))
 
 

@@ -27,6 +27,13 @@ SPS = {PIPE: {"id": PIPE, "app_id": "aaaaaaaa-0000-0000-0000-000000000001", "nam
                "owner_tenant": "f00d0000-0000-0000-0000-000000000000", "resource_id": "", "user_assigned": False, "enabled": True}}
 
 
+ANA, GUEST, OPS, LEFT = (f"aaaaaaaa-0000-0000-0000-00000000001{i}" for i in range(4))
+USERS = {ANA: {"id": ANA, "name": "Ana", "upn": "ana@contoso.example", "enabled": True, "guest": False},
+         GUEST: {"id": GUEST, "name": "Vendor Vic", "upn": "vic_vendor.example#EXT#@contoso.example", "enabled": True,
+                 "guest": True}}
+GROUPS = {OPS: {"id": OPS, "name": "Ops"}}
+
+
 def assignment(principal, role, scope, kind="ServicePrincipal"):
     return {"properties": {"principalId": principal, "principalType": kind, "scope": scope,
                            "roleDefinitionId": f"/providers/Microsoft.Authorization/roleDefinitions/{role}"}}
@@ -55,6 +62,11 @@ def known(monkeypatch):
     user_access._built_in.clear()
     monkeypatch.setattr(graph, "service_principals", lambda provider, object_ids: {i: SPS[i] for i in object_ids if i in SPS})
     monkeypatch.setattr(graph, "owned_apps", lambda provider, refresh=False: {})
+    monkeypatch.setattr(graph, "users_by_id", lambda provider, object_ids: {i: USERS[i] for i in object_ids if i in USERS})
+    monkeypatch.setattr(graph, "groups_by_id", lambda provider, object_ids: {i: GROUPS[i] for i in object_ids if i in GROUPS})
+    for name in ("group_owners", "app_owners", "app_federated", "app_credentials"):
+        monkeypatch.setattr(graph, name, lambda provider, ids: {})
+    monkeypatch.setattr(graph, "sso_apps", lambda provider, owned_only=False: {})
 
 
 class Response:
@@ -99,6 +111,53 @@ def test_graph_reads_service_principals_and_apps_in_batches_and_never_keeps_a_se
     assert apps[ids[0]]["certificates"][0]["name"] == "cert"
     assert "abc" not in json.dumps(apps) and "MIIB" not in json.dumps(apps) and "hint" not in json.dumps(apps)
     assert "abc" not in json.dumps(graph._cache._items, default=str)  # not kept in memory either
+    graph.forget()
+
+
+def test_service_principals_are_found_by_client_id_apart_from_object_ids(monkeypatch):
+    monkeypatch.undo()
+    graph.forget()
+
+    class ByField(Session):
+        def request(self, method, url, params=None, headers=None, timeout=None, allow_redirects=True):
+            self.calls.append((url, params))
+            field, values = params["$filter"].split(" in (", 1)
+            wanted = set(values.rstrip(")").replace("'", "").split(","))
+            return Response({"value": [r for r in self.rows if r[field] in wanted]})
+    same = "cccccccc-0000-0000-0000-000000000001"  # one app's client ID is another's object ID: kept apart
+    rows = [{"id": "dddddddd-0000-0000-0000-000000000001", "appId": same, "displayName": "orders-api"},
+            {"id": same, "appId": "eeeeeeee-0000-0000-0000-000000000009", "displayName": "other"}]
+    session = ByField(rows)
+    assert graph.service_principals_by_app(FakeTokens(), [same.upper()], session)[same]["name"] == "orders-api"
+    assert graph.service_principals(FakeTokens(), [same], session)[same]["name"] == "other"
+    assert session.calls[0][1]["$filter"].startswith("appId in") and len(session.calls) == 2
+    graph.forget()
+
+
+def test_users_and_groups_holding_roles_are_named_in_batches_by_reading_only(monkeypatch):
+    monkeypatch.undo()
+    graph.forget()
+
+    class ByPath(Session):
+        def request(self, method, url, params=None, headers=None, timeout=None, allow_redirects=True):
+            graph.check_graph_read(method, url)  # the guard every Graph read passes: never the tenant's group list
+            self.calls.append((url, params))
+            if "/groups/" in url:
+                found = next((r for r in self.rows["groups"] if url.endswith(r["id"])), None)
+                if found is None:
+                    gone = Response({"error": {"code": "Request_ResourceNotFound", "message": "Resource does not exist."}})
+                    gone.status_code = 404
+                    return gone
+                return Response(found)
+            wanted = set(params["$filter"].split(" in (", 1)[1].rstrip(")").replace("'", "").split(","))
+            return Response({"value": [r for r in self.rows["users"] if r["id"] in wanted]})
+    person, team = "abababab-0000-0000-0000-000000000001", "cdcdcdcd-0000-0000-0000-000000000001"
+    session = ByPath({"users": [{"id": person, "displayName": "Ana", "userPrincipalName": "x_y.example#EXT#@t.example",
+                                 "userType": "Guest"}], "groups": [{"id": team, "displayName": "Ops"}]})
+    assert graph.users_by_id(FakeTokens(), [person.upper()], session)[person]["guest"] is True
+    deleted = "cdcdcdcd-0000-0000-0000-000000000009"
+    assert graph.groups_by_id(FakeTokens(), [team.upper(), deleted], session) == {team: {"id": team, "name": "Ops"}}
+    assert any(url.endswith(f"/v1.0/groups/{team}") for url, _ in session.calls)
     graph.forget()
 
 
@@ -157,24 +216,34 @@ def levels(client, roles):
     return access_audit.role_levels(client, roles)
 
 
-def test_who_can_act_on_a_resource_lists_apps_above_it_widest_first_readers_last():
+def test_who_can_act_on_a_resource_lists_only_roles_on_it_and_counts_the_ones_above():
+    child = f"{VAULT}/secrets/db-password"
     client = Client({VAULT: [assignment(VM_MI, SECRETS, VAULT), assignment(PIPE, OWNER, MG), assignment(PIPE, READER, RG),
-                             assignment(READONLY, READER, f"/subscriptions/{SUB}"), assignment(GONE, OWNER, RG),
+                             assignment(READONLY, READER, child), assignment(GONE, OWNER, VAULT),
                              assignment(OTHER, OWNER, SITE),  # Azure lists below a scope too: not this resource
-                             assignment("aaaaaaaa-0000-0000-0000-000000000009", OWNER, VAULT, kind="User")]})
+                             assignment(OTHER, OWNER, f"/subscriptions/{SUB}"),
+                             assignment(ANA, OWNER, VAULT, kind="User"), assignment(OPS, READER, VAULT, kind="Group"),
+                             assignment(GUEST, SECRETS, VAULT, kind="User"), assignment(LEFT, READER, VAULT, kind="User"),
+                             assignment(OPS, OWNER, RG, kind="Group")]})
     held = app_identities.holders(client, FakeTokens(), VAULT, levels)
     by_name = {i["name"] or i["id"]: i for i in held["identities"]}
-    assert list(by_name) == ["deploy-pipeline", "vm-1", "dashboards", GONE]  # widest first, readers then deleted last
-    assert [(r["role"], r["scope_kind"], r["level"]) for r in by_name["deploy-pipeline"]["roles"]] == [
-        ("Owner", "management group", "manage_access"), ("Reader", "resource group", "reads")]
-    assert by_name["dashboards"]["level"] == "reads" and by_name["dashboards"]["app_id"] == SPS[READONLY]["app_id"]
+    # people, groups and apps together, widest first, readers then deleted last (a deleted user as a deleted app)
+    assert list(by_name) == ["Ana", "Vendor Vic", "vm-1", "dashboards", "Ops", GONE, LEFT]
+    assert by_name["Ana"]["kind_label"] == "Person" and by_name["Ana"]["upn"] == "ana@contoso.example"
+    assert by_name["Vendor Vic"]["kind"] == "guest" and by_name["Ops"]["kind_label"].startswith("Group")
+    assert by_name[LEFT]["deleted"] and not by_name["Ops"]["deleted"]
+    assert held["above"] == 2  # deploy-pipeline (management group, group) and the subscription's Owner: the audit's
+    assert by_name["dashboards"]["roles"][0]["scope_kind"] == "inside" and by_name["dashboards"]["level"] == "reads"
     assert by_name["vm-1"]["roles"][0]["scope_kind"] == "this resource" and by_name["vm-1"]["level"] == "credentials"
     assert by_name["vm-1"]["resource_label"] == "Virtual Machine vm-1" and by_name[GONE]["deleted"]
-    assert held["readers"] == 1 and held["notes"] == []  # the page folds the deleted ones into their own line
+    assert held["readers"] == 2 and held["notes"] == []  # the page folds the deleted ones into their own line
     refused = app_identities.holders(Client({}, refuse={VAULT}), FakeTokens(), VAULT, levels)
     assert refused["identities"] == [] and "couldn't be read" in refused["notes"][0]
     unnamed = app_identities.holders(client, None, VAULT, levels)  # no Graph sign-in: listed by ID, nothing called deleted
-    assert len(unnamed["identities"]) == 4 and not any(i["deleted"] for i in unnamed["identities"])
+    assert len(unnamed["identities"]) == 7 and not any(i["deleted"] for i in unnamed["identities"])
+    assert "no Azure CLI sign-in" in unnamed["notes"][0]
+    only_above = app_identities.holders(Client({VAULT: [assignment(PIPE, OWNER, RG)]}), FakeTokens(), VAULT, levels)
+    assert only_above["identities"] == [] and only_above["above"] == 1
 
 
 def test_who_can_act_on_a_resource_group_includes_roles_on_what_is_inside_it():
@@ -182,6 +251,8 @@ def test_who_can_act_on_a_resource_group_includes_roles_on_what_is_inside_it():
     held = app_identities.holders(group, FakeTokens(), RG, levels)
     kinds = {i["name"]: i["roles"][0]["scope_kind"] for i in held["identities"]}
     assert kinds == {"deploy-pipeline": "this resource group", "vm-1": "inside"} and held["target"] == "resource group"
+    above = app_identities.holders(Client({RG: [assignment(PIPE, OWNER, MG)]}), FakeTokens(), RG, levels)
+    assert [i["name"] for i in above["identities"]] == ["deploy-pipeline"] and above["above"] == 0  # a group keeps it all
 
 
 def test_app_registration_expiry_covers_apps_with_a_role_in_scope(monkeypatch):
@@ -271,7 +342,8 @@ def _web(client, tmp_path):
 
 def test_details_role_holders_route_and_secrets_scan_include_apps(monkeypatch, tmp_path):
     import time
-    client = Client({VAULT: [assignment(PIPE, OWNER, RG)], f"/subscriptions/{SUB}": [assignment(PIPE, OWNER, RG)]})
+    client = Client({VAULT: [assignment(PIPE, OWNER, VAULT), assignment(READONLY, OWNER, RG)],
+                     f"/subscriptions/{SUB}": [assignment(PIPE, OWNER, RG)]})
     client.token_provider = FakeTokens()
     monkeypatch.setattr(graph, "app_credentials", lambda provider, app_ids: {SPS[PIPE]["app_id"]: {
         "id": "o1", "app_id": SPS[PIPE]["app_id"], "name": "deploy-pipeline", "certificates": [],
@@ -279,6 +351,7 @@ def test_details_role_holders_route_and_secrets_scan_include_apps(monkeypatch, t
     http = _web(client, tmp_path)
     held = http.get(f"/api/explore/role-holders?id={VAULT}").get_json()
     assert held["identities"][0]["name"] == "deploy-pipeline" and held["labels"]["manage_access"] == "Manages access"
+    assert len(held["identities"]) == 1 and held["above"] == 1
     job_id = http.post("/api/secrets", json={"subscriptions": [SUB]}).get_json()["job_id"]
     for _ in range(100):
         job = http.get(f"/api/checks/{job_id}").get_json()
@@ -289,7 +362,7 @@ def test_details_role_holders_route_and_secrets_scan_include_apps(monkeypatch, t
     assert result["app_registrations"] == 1 and result["counts"]["expired"] == 1
     assert [r["vault"] for r in result["rows"] if r["source"] == "App registration"] == ["deploy-pipeline"]
     md = http.get(f"/api/secrets/{job_id}/export?format=md&include_old=1&view=apps").get_data(as_text=True)
-    assert "deploy-pipeline" in md and "1 app registration(s)" in md and "App registration |" in md
+    assert "deploy-pipeline" in md and "1 app registration(s)" in md and "| App |" in md
     assert http.get(f"/api/secrets/{job_id}/export?format=pdf&include_old=1&view=apps").status_code == 200
     assert "deploy-pipeline" not in http.get(f"/api/secrets/{job_id}/export?format=md&include_old=1&view=apps&which=owned").get_data(as_text=True)
     vaults = http.get(f"/api/secrets/{job_id}/export?format=md&include_old=1").get_data(as_text=True)
@@ -342,3 +415,86 @@ def test_service_principal_search_by_name_or_by_app_or_object_id(monkeypatch):
     assert session.calls[1][1]["$filter"] == f"appId eq '{SPS[PIPE]['app_id']}' or id eq '{SPS[PIPE]['app_id']}'"
     graph.forget()
 
+
+
+# ------------------------------------------------------------------ owners, single sign-on, federated
+
+def owner(name, upn="", enabled=True):
+    return {"id": name.lower(), "name": name, "upn": upn, "kind": "user", "enabled": enabled}
+
+
+@pytest.mark.parametrize("owners,words", [
+    ([], "nobody"),
+    ([owner("Ana", "ana@contoso.example")], "Ana (ana@contoso.example)"),
+    ([owner("robot", "robot")], "robot"),
+    ([owner("Old", "old@x.example", enabled=False), owner("Ana")], "Ana"),
+    ([owner("Old", "old@x.example", enabled=False)], "only disabled accounts: Old (old@x.example)"),
+    ([owner(n) for n in "ABCDE"], "A, B, C, and 2 more"),
+])
+def test_owners_in_words_say_nobody_disabled_or_the_first_three(owners, words):
+    assert app_identities.owner_words(owners) == words
+
+
+def days(n):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) + timedelta(days=n)).isoformat()
+
+
+def test_single_sign_on_rows_colour_the_certificate_in_use_unless_the_app_is_off():
+    apps = {"s1": {"id": "s1", "app_id": "a1", "name": "HR", "enabled": True, "signing": {"name": "CN=hr", "start": None, "end": days(3)}},
+            "s2": {"id": "s2", "app_id": "a2", "name": "Old", "enabled": False, "signing": {"name": "", "start": None, "end": days(-200)}},
+            "s3": {"id": "s3", "app_id": "a3", "name": "No cert", "enabled": True, "signing": None}}
+    rows = {r["vault"]: r for r in app_identities.sso_rows(apps, 30, 7, owned={"s1"})}
+    assert set(rows) == {"HR", "Old"}
+    assert rows["HR"]["status"] == "critical" and rows["HR"]["owned"] and rows["HR"]["kind"] == "single sign-on certificate"
+    assert rows["HR"]["source"] == "Enterprise app" and "a1" in rows["HR"]["portal"] and not rows["HR"]["role_in_scope"]
+    assert rows["Old"]["status"] == "info" and "turned off" in rows["Old"]["note"] and rows["Old"]["name"] == "(no description)"
+
+
+def test_owners_are_read_for_app_registrations_that_need_action_most_urgent_first(monkeypatch):
+    asked = []
+
+    def owners(provider, ids):
+        asked.append(list(ids))
+        return {"o1": [], "o2": [owner("Ana")]}
+    monkeypatch.setattr(graph, "app_owners", owners)
+    monkeypatch.setattr(app_identities, "OWNER_APPS", 2)
+    row = lambda oid, status, left, source="App registration": {"object_id": oid, "status": status, "days_left": left,  # noqa: E731
+                                                                "source": source}
+    rows = [row("o1", "critical", -3), row("o2", "warning", 20), row("o0", "warning", 25), row("o4", "healthy", 300),
+            row("o5", "critical", -400), row("s1", "critical", 1, "Enterprise app"), row("o2", "critical", 2)]
+    errors = []
+    app_identities.with_owners(FakeTokens(), rows, errors)
+    assert asked == [["o1", "o2"]]  # o0 is third; o4 is fine, o5 long expired, s1 isn't a registration
+    assert [r.get("owners") for r in rows] == ["nobody", "Ana", None, None, None, None, "Ana"] and errors == []
+
+    def refused(provider, ids):
+        raise ArmError("Graph returned 403", 403)
+    monkeypatch.setattr(graph, "app_owners", refused)
+    fresh = [row("o1", "critical", -3)]
+    app_identities.with_owners(FakeTokens(), fresh, errors)
+    assert "owners" not in fresh[0] and "couldn't be read" in errors[0]
+
+
+def test_who_can_act_on_it_names_group_owners_and_where_an_app_signs_in_without_a_secret(monkeypatch):
+    monkeypatch.setattr(graph, "group_owners", lambda provider, ids: {OPS: [owner("Dana", "dana@contoso.example")]})
+    monkeypatch.setattr(graph, "app_credentials", lambda provider, app_ids: {
+        SPS[PIPE]["app_id"]: {"id": "REG-1", "app_id": SPS[PIPE]["app_id"]}} if SPS[PIPE]["app_id"] in app_ids else {})
+    monkeypatch.setattr(graph, "app_federated", lambda provider, ids: {"reg-1": [
+        {"name": "ado", "issuer": "https://vstoken.dev.azure.com/x", "subject": "sc://contoso/shop/deploy"}]} if "REG-1" in ids else {})
+    client = Client({VAULT: [assignment(PIPE, OWNER, VAULT), assignment(OPS, READER, VAULT, kind="Group")]})
+    held = {i["name"]: i for i in app_identities.holders(client, FakeTokens(), VAULT, levels)["identities"]}
+    assert held["Ops"]["owners"] == "Dana (dana@contoso.example)"
+    assert len(held["deploy-pipeline"]["federated"]) == 1 and "shop" in held["deploy-pipeline"]["federated"][0]
+
+    def refused(provider, ids):
+        raise ArmError("Graph returned 403", 403)
+    monkeypatch.setattr(graph, "group_owners", refused)
+    notes = app_identities.holders(client, FakeTokens(), VAULT, levels)["notes"]
+    assert any("Group owners" in n for n in notes)
+
+
+def test_a_site_s_identity_is_an_app_service_app_since_its_id_can_t_tell_which_kind():
+    site = f"{RG}/providers/Microsoft.Web/sites/jobs"
+    assert app_identities.resource_label(site) == "App Service app jobs"
+    assert app_identities.resource_label(VM) == "Virtual Machine vm-1"

@@ -53,9 +53,9 @@ def test_needs_are_checked_by_what_roles_allow(monkeypatch):
     assert rows["insights"]["have"] == 1 and rows["insights"]["total"] == 2
 
 
-def test_every_requirement_is_in_the_readme_permissions_table():
-    text = open("README.md").read()
-    table = text[text.index("## Permissions"):text.index("## Configuration reference")]
+def test_every_requirement_is_in_the_permissions_doc_table():
+    text = open("docs/features/permissions.md").read()
+    table = text[:text.index("## What it never reads")]
     for req in requirements.REQUIREMENTS:
         assert f"| {req['feature']} |" in table, req["feature"]
 

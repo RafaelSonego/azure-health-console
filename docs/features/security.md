@@ -10,7 +10,7 @@ than by resource type, so a new type that has the setting is covered too:
 
 | Area | Warning | Info |
 |---|---|---|
-| Exposure | public network access with no firewall; AKS API server with no authorized ranges; anonymous blob access; NSG inbound rules from the internet to SSH, RDP, WinRM or database ports (or all ports); public IPs on network interfaces | public access whose firewall sits in child resources the console doesn't read (PostgreSQL, Redis…); Recovery Services vaults and Data Factories with public access (they have no IP firewall); Databricks workspaces with public access (their IP access lists are a workspace setting, not in ARM); other ports open to the internet; disks exportable by SAS from any network |
+| Exposure | public network access with no firewall; AKS API server with no authorized ranges; anonymous blob access; NSG inbound rules from the internet to SSH, RDP, WinRM or database ports (or all ports); public IPs on network interfaces | public access whose firewall sits in child resources the console doesn't read (PostgreSQL, Redis…); Recovery Services vaults and Data Factories with public access (they have no IP firewall); Log Analytics workspaces and Application Insights that accept data or answer queries from public networks, and data collection endpoints with public access (no IP firewall: making them private takes an Azure Monitor private link scope first, or data stops arriving and queries fail); Databricks workspaces with public access (their IP access lists are a workspace setting, not in ARM); other ports open to the internet; disks exportable by SAS from any network |
 | Keys & local auth | | local (key or SAS) auth, storage shared keys, admin users, SQL logins |
 | Transport | | minimum TLS below 1.2, HTTP allowed, Redis's non-TLS port |
 | Deletion protection | | Key Vault purge protection or soft delete off |
@@ -27,6 +27,11 @@ says what to do and who created the resource, or last changed one of those setti
 Resource Graph keeps); **only created or changed in the last 14 days** shows just those: the usual mistake at
 creation. The area tiles filter the list, grouped **by resource** (one row each, worst first, every finding with
 what to do) or **by finding**.
+
+A resource's Overview runs the same checks for that one resource in its Security card, which links to
+**All resources in Security**. Security lists only your scope, so for a resource outside it the card says why (its
+subscription or resource group isn't in it, or the tag filter leaves it out) and offers **Add … to the scope**,
+which adds the subscription or group and applies the scope; a tag filter is yours to change.
 
 ## Vulnerabilities
 
@@ -139,6 +144,9 @@ people and the apps and managed identities (below); the rest of this section is 
   account), showing only those roles; roles given above it show under the resource group's or subscription's name.
   An app's **Show** in the in-scope view ends with *See its roles across the whole tenant →*, which opens this list on
   that app under a *Showing … across the whole tenant · Back to the full list* line (Secrets' *Its roles* does the same).
+  When the app holds no Azure role you can read, that page lists instead its **permissions outside Azure** (Microsoft
+  Graph and other APIs, granted in Microsoft Entra ID), yellow where it can change data or access across the whole
+  tenant as itself, or says it has none: what to check before deleting an app whose secret has expired.
 - **What it can't tell:** group memberships made through PIM for Groups look the same as standing ones (Microsoft
   Graph needs a permission the Azure CLI sign-in doesn't have); the page says so.
 - **Saved on this machine:** the last result per scope is kept in `cache_dir` (readable only by you) for

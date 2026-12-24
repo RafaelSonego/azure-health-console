@@ -2,7 +2,7 @@
 the internet, public IPs), keys and local auth, transport and deletion protection. Settings are checked by property
 name, not by resource type, so every type that has the setting is covered. Each finding is a warning or info;
 "restricted" marks a public endpoint behind a firewall, listed but not counted as a problem."""
-from . import exposure, taxonomy
+from . import exposure, ports, taxonomy
 from .arm import ArmError, kql_list
 
 WARNING, INFO, RESTRICTED = "warning", "info", "restricted"
@@ -11,10 +11,6 @@ CATEGORIES = (("exposure", "Exposure"), ("keys", "Keys & local auth"), ("transpo
 MAX_ROWS = 10000
 CHANGE_DAYS = 14  # how long Resource Graph keeps change history
 STORAGE, KEY_VAULT, SQL_SERVER = exposure.STORAGE_TYPE, "microsoft.keyvault/vaults", "microsoft.sql/servers"
-# Names for well-known ports (a label only); which ports are a finding is the setting security.risky_ports.
-PORT_NAMES = {21: "FTP", 22: "SSH", 23: "Telnet", 445: "SMB", 1433: "SQL Server", 1521: "Oracle", 2375: "Docker",
-              2379: "etcd", 3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL", 5672: "RabbitMQ", 5985: "WinRM", 5986: "WinRM",
-              6379: "Redis", 9042: "Cassandra", 9200: "Elasticsearch", 10250: "kubelet", 11211: "Memcached", 27017: "MongoDB"}
 RISKY_PORTS = (22, 3389, 1433, 3306, 5432, 6379, 27017, 5985, 5986)  # the setting's default
 INTERNET = ("*", "internet", "0.0.0.0/0", "any")
 CHANGED_FIELDS = ("publicNetworkAccess", "networkAcls", "apiServerAccessProfile", "ipRules", "securityRules",
@@ -37,7 +33,8 @@ COLUMNS = (exposure.COLUMNS +
            " softDelete=tolower(tostring(properties.enableSoftDelete))")
 COLUMN_NAMES = ", ".join(part.split("=", 1)[0].strip() for part in COLUMNS.split(", ") if "=" in part)
 # Only resources with something to say come back; the rest of the scope never leaves Resource Graph.
-CANDIDATES = (f"(pna != 'disabled' and (isnotempty(pna) or isnotempty(acl))"
+CANDIDATES = ("pnaIngest == 'enabled' or pnaQuery == 'enabled'"
+              f" or (pna != 'disabled' and (isnotempty(pna) or isnotempty(acl))"
               f" and not(type in~ ({exposure.DISK_LIST}) and diskPolicy == 'denyall'))"
               f" or (type =~ '{exposure.AKS_TYPE}' and privateCluster != 'true')"
               " or localAuth == 'false' or adminUser == 'true'"
@@ -83,20 +80,20 @@ def findings(row):
     return out
 
 
+def risky_named(ranges, risky=None):
+    """The risky ports these port ranges let through, named: ["SSH (22)"]; "*" is ["all ports"]."""
+    if any(str(p).strip() == "*" for p in ranges):
+        return ["all ports"]
+    spans = [s for s in map(ports.span, ranges) if s]
+    return list(dict.fromkeys(f"{ports.name(port) or 'port'} ({port})" for low, high in spans
+                              for port in (risky or RISKY_PORTS) if low <= port <= high))
+
+
 def _ports(rule, risky=None):
     """(label, risky) for a rule's destination ports: "all ports", or the named risky ones first."""
     ranges = [p for p in [rule.get("port"), *(rule.get("ports") or [])] if p]
-    if any(p == "*" for p in ranges):
-        return "all ports", True
-    named = []
-    for text in ranges:
-        low, _, high = str(text).partition("-")
-        try:
-            low, high = int(low), int(high or low)
-        except ValueError:
-            continue
-        named += [f"{PORT_NAMES.get(port, 'port')} ({port})" for port in (risky or RISKY_PORTS) if low <= port <= high]
-    return (", ".join(dict.fromkeys(named)), True) if named else (f"port(s) {', '.join(map(str, ranges))}", False)
+    named = risky_named(ranges, risky)
+    return (", ".join(named), True) if named else (f"port(s) {', '.join(map(str, ranges))}", False)
 
 
 def nsg_findings(rows, ports=None):

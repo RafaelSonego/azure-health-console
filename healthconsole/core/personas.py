@@ -7,7 +7,7 @@ VIEWS = ("summary", "triage", "investigate", "readiness", "security", "cost", "b
          "watchlist", "access")
 CARDS = ("alerts", "appinsights", "service_health", "failed", "aks", "autoscale", "private_endpoints", "public_access",
          "subnets")
-TABS = ("overview", "timeline", "metrics", "workloads", "nodes", "kubectl", "appinsights", "details", "scaling", "diagnostics",
+TABS = ("overview", "timeline", "metrics", "workloads", "nodes", "kubectl", "capacity", "appinsights", "details", "scaling", "diagnostics",
         "vulnerabilities", "recommendations", "cost", "security")
 SUMMARY = ("problems", "changes", "cost", "security", "readiness", "access")  # Summary's cards; empty means all
 DETAIL = ("full", "summary")

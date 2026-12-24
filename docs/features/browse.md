@@ -10,8 +10,9 @@ of more than 20 resources opens folded (the type of the resource you're on stays
 deployments and similar settings come last, under their own folded heading. One filter box finds groups by name and
 resources by name or type across every group in scope: "kubernetes" lists each AKS cluster (Azure's own product names
 count too, such as Kubernetes service or Azure Cache for Redis; *web app*, *function app* and *logic app* each find
-only their own kind), each group with a match opened to just its matches (its arrow folds them, and a subscription's
-arrow folds the subscription; **collapse all** and **expand all** above). A dot next to a resource shows its last check; **☆** and **+ Watch** appear when you point at a
+only their own kind, *logic app* both Consumption and Standard ones), each group with a match opened to just its matches (its arrow folds them, and a subscription's
+arrow folds the subscription; **collapse all** and **expand all** above). A dot next to a resource shows its last check, turned red or yellow by what its tabs found once you've opened it (the
+same colour as the pill beside its name, and the same in a group check's Table, counts and graph, which then says why); **☆** and **+ Watch** appear when you point at a
 row. **☆** puts the resource in **★ Favourites** at the top of the tree (kept in this browser), where a click opens
 it from any group; the filter box narrows them too, and those in subscriptions outside the scope are counted, not
 listed. Every search box has an **×** that empties it.
@@ -50,7 +51,9 @@ in one line. Plumbing is left out unless it joins two other resources (network
 interfaces, private endpoints, Event Grid system topics, API connections, autoscale settings, registry replications;
 links to the Network band don't count): a private endpoint shows as 🔒 on what it serves, and what runs inside a
 resource as +N on it (an AKS cluster's load balancer; its node pool scale sets are drawn, and a scale set's graph
-shows its cluster). Anything critical or warning is always drawn, a
+shows its cluster). Backup and Site Recovery keep their links in their own records, and the graph reads them too: a
+vault *backs up* or *replicates* a VM, a VM has its *Site Recovery copy* disks, a replica disk shows the machine it
+copies and its vault; a vault's own graph draws what it protects, the first 20, with a line saying how many there are. Anything critical or warning is always drawn, a
 line names what was left out, and **Show everything** draws it all; the Table lists every resource either way. The
 diagram is drawn at 100% with right-angle connectors that run along the gaps between boxes (none passes behind one),
 Azure's icons, a health dot and colour per box, a critical or warning box's worst signal on its third line (the hover
@@ -82,7 +85,9 @@ dependencies** on its page (next section).
 
 The tree follows whatever is open (from search, the Watchlist or a link), with a breadcrumb
 *subscription › resource group › resource*. When it's **outside the scope**, a note says so and offers
-**Show its resource group** or **Back to scope**; the scope itself never changes.
+**Show its resource group** or **Back to scope**; the scope itself never changes. Its **×** closes the note until the
+next resource outside the scope. A group outside the scope has its own page too (**‹ Group page (cost, access)**
+after its check), marked *outside the current scope*, with its cost, your access and *Who can act on it*.
 
 **One check at a time.** While a check runs, whatever would start another is dimmed, and **Cancel** stops it,
 including its requests to Azure.

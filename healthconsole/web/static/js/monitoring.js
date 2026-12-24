@@ -617,22 +617,34 @@ function toggleRowLogs(button) {
 
 // Triage: one "alerting" card per tool, from its selected connection.
 // Triage: App Insights failing now, from metrics (one GET per component, every one in scope), after the Azure cards.
-async function loadAppInsightsCard(scope) {
+function loadAppInsightsCard(scope) {
+  return loadScanCard(scope, "App Insights: failing now", "Reading every component's last hour (about 5 s per 100 components)…",
+    "api/triage/appinsights", "component");
+}
+
+function loadAiModelsCard(scope) {
+  return loadScanCard(scope, "AI model retirements", "Reading every Azure OpenAI account's deployments (about 4 s per 50 accounts)…",
+    "api/triage/ai-models", "account");
+}
+
+// A Triage card that reads each resource in scope, so it comes after the rest, its place held meanwhile; gone when
+// the scope has none (`total`), else saying how many it checked.
+async function loadScanCard(scope, title, waiting, path, noun) {
   const token = state.triageToken;
   const holder = document.createElement("div");
   holder.className = "card";
-  holder.innerHTML = `<h3>App Insights: failing now</h3>${loading("Reading every component's last hour (about 5 s per 100 components)…")}`;
+  holder.innerHTML = `<h3>${esc(title)}</h3>${loading(waiting)}`;
   $("triage-cards").append(holder);
   let card;
   try {
-    card = await api("api/triage/appinsights", { params: scopeParams(scope) });
+    card = await api(path, { params: scopeParams(scope) });
   } catch (error) {
-    if (!error.signedOut && token === state.triageToken) holder.innerHTML = `<h3>App Insights: failing now</h3>${noticeHtml(error)}`;
+    if (!error.signedOut && token === state.triageToken) holder.innerHTML = `<h3>${esc(title)}</h3>${noticeHtml(error)}`;
     return;
   }
   if (token !== state.triageToken) return;
-  if (!card.total) { holder.remove(); return; }  // no components in scope: nothing to say
-  holder.outerHTML = renderCard({ ...card, description: `${card.description} (${card.checked} component${card.checked === 1 ? "" : "s"} checked)` });
+  if (!card.total) { holder.remove(); return; }
+  holder.outerHTML = renderCard({ ...card, description: `${card.description} (${card.checked} ${noun}${card.checked === 1 ? "" : "s"} checked)` });
 }
 
 async function loadMonitorCards(scope) {

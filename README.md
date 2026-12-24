@@ -44,9 +44,10 @@ What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md). MIT licensed 
 - **Python 3.11 or later** and **pipx**, unless you install with Homebrew, which brings its own Python. The
   [install line](#install) says what's missing; [Prerequisites](#prerequisites) has the commands per system.
 - An Azure account with **Reader** on what you want to look at (see [Permissions](#permissions)). PIM roles work:
-  activate them, then click **Refresh access** (in your account menu, top right).
+  activate them, then click **Refresh access** (in your account menu, top right). Azure Government and Azure China
+  work too: the console follows `az cloud set` ([Other Azure clouds](docs/features/getting-around.md#other-azure-clouds)).
 - A browser. The console runs on `127.0.0.1` and sends nothing about you anywhere else; besides Azure and the tools
-  you connect, it reads only public pages: Azure's status feed, this app's PyPI page (whether a newer version is
+  you connect, it reads only public pages: Azure's status feed, Azure's public price list (Capacity planning), this app's PyPI page (whether a newer version is
   out, every 6 hours, `updates.check`) and, when About opens, its PyPI and pypistats.org numbers; `azure-health-console upgrade` reads this
   app's GitHub release files when you run it.
 
@@ -89,7 +90,7 @@ If you aren't signed in to Azure, the page's **Sign in** button does it for you 
 If the line says *Open a new terminal*, do that first: the command was just added to your `PATH`.
 
 Tested on macOS and on Ubuntu 22.04 and 24.04. Windows hasn't been tested on a real machine yet; please
-[open an issue](https://github.com/RafaelSonego/azure-health-console/issues) if something breaks.
+[open an issue](https://github.com/RafaelSonego/azure-health-console/issues) if something breaks. To report a problem or change the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 **What the line does:** on a Mac with Homebrew it installs with Homebrew, then the Azure CLI (`brew install --cask
 azure-cli`) if it's missing. Everywhere else it uses
@@ -175,7 +176,7 @@ the release's signature; [Check what you install](#check-what-you-install) shows
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=2.0.1   # the version to install: the newest is at the top of the Releases page
+V=2.1.0   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -189,7 +190,7 @@ pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "2.0.1"   # the version to install: the newest is at the top of the Releases page
+$V = "2.1.0"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }
@@ -484,56 +485,9 @@ waits at most 20 s on Azure's throttling before it says so; background jobs wait
 
 ## Permissions
 
-The console only reads, and only what your account can already read. Nothing here is required up front: where
-something is missing, the page says what and how to get it. **Access → What the console needs** checks each row below
-against your own roles in the scope you picked (✓ what you have, *activate* what a PIM-eligible role would give, ✗ what
-neither does), worked out from what your roles allow, so custom roles count.
-
-**Recommended access** for everything: **Reader** on the subscriptions (Cost included), **Azure Kubernetes Service
-Cluster User Role** and **Azure Kubernetes Service RBAC Reader** on the clusters, **AcrPull** on the registries.
-Or one custom role that holds exactly that: **Access → What the console needs → Download the custom role**
-(`azure-health-console-reader.json`: `*/read`, the AKS user credential, Kubernetes objects other than secrets, registry
-images). Set its `AssignableScopes`, then `az role definition create --role-definition azure-health-console-reader.json`.
-Plus the settings in the table that aren't roles (Defender plans, Container Insights).
-
-| Feature | Needs | Exact actions (for a custom role) | Without it |
-|---|---|---|---|
-| Triage, Browse, health, metrics, timeline, Readiness, Search, Secrets (names and dates), Network | **Reader** on the subscriptions | `*/read` | Subscriptions you can't read aren't in the scope picker; resources you can't read show as not readable |
-| Cost | **Cost Management Reader** or **Reader** on the subscriptions (a resource group's costs: on the group). Some offer types (sponsorships, some credit-based subscriptions) have no Cost Management at all | `Microsoft.CostManagement/*/read`, `Microsoft.Consumption/*/read` | The Cost card names the subscriptions it couldn't read and the role to ask for |
-| Access audit, Check someone's access | **Reader** on the subscriptions (role assignments and PIM records) | `Microsoft.Authorization/*/read` | Those subscriptions are read resource group by resource group from Resource Graph; groups still refused can't be told from PIM activations |
-| AKS Workloads, Nodes, pod logs, Running image | **AKS Cluster User Role** and a Kubernetes read role (**AKS RBAC Reader**, or a `view` binding), plus a network path to the API server (VPN for private clusters) | `Microsoft.ContainerService/managedClusters/listClusterUserCredential/action`; data `Microsoft.ContainerService/managedClusters/*/read` | Workloads and Nodes name the role, binding or network path that's missing; platform metrics and Container Insights still show |
-| Vulnerabilities: find tags (registry images) | **AcrPull** on the registries (or *Container Registry Repository Reader* where it uses repository permissions), and a network its firewall allows (often VPN) | `Microsoft.ContainerRegistry/registries/pull/read`, or data `…/repositories/content/read` | The image's digest still shows; the page says what refused |
-| Access audit (group members), Check someone's access | Your account can read groups' members and other users in **Microsoft Graph** (the default for members; some tenants restrict it) | none (directory setting) | The audit names the groups whose members couldn't be listed; the user search shows Graph's refusal |
-| Apps & identities, Who can act on it, Secrets → app registrations, apps in the graph, Check someone's access for an app | Your account can read service principals and app registrations in **Microsoft Graph** (the default for members) | none (directory setting) | Apps show by object ID; an app registration Graph doesn't show is counted under *Not readable* |
-| Vulnerabilities: findings, Recommendations from Defender | **Defender for Servers** and **Defender for Containers** turned on (paid plans, a setting, not a role); the free tier gives some recommendations | none (setting) | Only the platform checks show (AKS versions and node images, runtimes, TLS); Advisor's recommendations still show |
-| AKS dependencies of a workload | **Reader** on the cluster's subscription (managed identities and their federated credentials, role assignments, Cosmos DB role assignments); for its configuration, the AKS roles and network path above | `*/read` | Without the Kubernetes API the list comes from the workload identity's roles alone, and says so |
-| AKS workload details | As AKS Workloads (above); its CPU and memory history from **Container Insights** or a monitoring tool; the app's heap from the monitoring tool (New Relic's APM agents) | `*/read` | Each part says what it couldn't read |
-| AKS logs and pod history (Container Insights) | **Container Insights** turned on for the cluster (a setting), and **Reader** on the cluster or **Log Analytics Reader** on its workspace | `*/read` | Workloads says Container Insights isn't available and shows the other layers |
-| Key Vault expiry (Secrets, a vault's page) | **Reader** on the vault: names and dates only, never values. Data roles like *Key Vault Secrets User* aren't enough. A vault firewall that doesn't allow trusted Azure services blocks it | `*/read` | The page says the firewall or role refused it |
-| vCPU quota (Readiness) | **Reader** on the subscription | `*/read` | That check is skipped and named |
-| Investigate | **Reader** on the Application Insights components; on API Management for its loggers and gateway logs; on the AKS clusters for the pod's Container Insights rows | `*/read` | Each step names what it couldn't read |
-| Resource Health | the `Microsoft.ResourceHealth` provider registered in the subscription | none (registration is a write, so the console never does it) | That signal is reported as not registered |
-| Diagnostics | a resource type with detectors in Azure's read API: App Service, AKS, Redis, Logic Apps, Batch | `*/read` | The tab says the type has none (or that Azure refused it), links to the portal and shows Microsoft's troubleshooting guides |
-| Application Insights tab | an Application Insights resource (for an app, linked to it) | `*/read` | The tab says no component is linked to the app, and how to find one |
-| ServiceNow, monitoring tools (tabs, cards, alert signals) | a connection in Settings → Integrations (New Relic); the account rules below | none (their own accounts) | Their tabs and cards don't appear |
-| PIM hints (Access tab, "activate" on refusals) | roles assigned through PIM | none | The tab shows your standing access only |
-| Saving integration secrets | an OS keychain (macOS Keychain, Windows Credential Manager, or a Secret Service on Linux) | none | Set them as `AHC_…` environment variables instead |
-| Browser notifications (Alerts) | notifications allowed for `127.0.0.1` in your browser | none | Alerts still show in the bar on every tab |
-
-**ServiceNow:** the connection's account needs **read access to the records** of each table it reads: `incident`,
-`change_request`, and when ticked `task_ci`, `change_task`, `em_alert`, `em_event`. Being allowed to call the API
-isn't enough: ServiceNow counts the records a query matches, then removes every row its read rules (ACLs) keep from
-that account, so an account without read access gets an empty answer, not an error. The console says so on the
-ServiceNow tab, on Triage and in Test connection ("ServiceNow has 6,363 matching change_request records but shows none
-to <account>"), and once for the whole connection when no table is readable. Commonly the **itil** role gives that
-access, with **snc_read_only** to keep the account read-only; your ServiceNow admins know which role fits. A table
-whose records are all hidden is skipped for 15 minutes (Refresh asks again).
-
-**Which AKS credential is used:** first a local kubeconfig context for the cluster (`~/.kube/config`,
-`$KUBECONFIG`, AKS desktop's folder, or `aks.kubeconfig_paths`), with the console's own Entra token; its sign-in
-command is never run. Only when nothing matches does it fetch the user credential from Azure, kept in memory
-(`aks.fetch_credentials: false` turns that off). PIM fixes the Azure roles; a Kubernetes binding or a network
-path it doesn't.
+The console only reads, and only what your account can already read: **Reader** on the subscriptions covers almost
+everything. What each feature needs, a custom role with exactly that, what it never reads and what Reader can't show
+are in [Permissions](docs/features/permissions.md).
 
 ---
 
@@ -639,6 +593,7 @@ to end) is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 python3 -m venv .venv && .venv/bin/pip install -e ".[test]"
 .venv/bin/pytest -q                                  # every test uses fakes: no Azure, keychain or ServiceNow
 .venv/bin/python tools/mutation.py healthconsole/core/graph.py   # before a release: which breaks no test notices
+python tools/a11y_check.py '<the demo address>'      # before a release: accessibility (needs Playwright and axe)
 .venv/bin/python -m flake8 . --select=E              # the pipeline's lint (errors only), with the repo's .flake8
 .venv/bin/python -m healthconsole --log-calls serve  # see every request as it goes out
 demo/cluster/up.sh && .venv/bin/python -m demo.run   # an AKS-sized local cluster behind a fake Azure: demo/README.md

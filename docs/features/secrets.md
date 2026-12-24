@@ -19,7 +19,21 @@ empty list says how many are hidden. **All in the tenant** reads every app regis
 about 2 seconds per thousand, with progress; kept 10 minutes), still tagged *yours* and with the subscription where
 one holds a role: with all in the tenant, anywhere in the tenant, with its widest access (from the same kept list as
 the audit's *Whole tenant*). The table lists the 500 most urgent (filter by name or app ID to find one); the export
-has them all. **Its roles** on an app's row opens Access audit → Apps & identities → *Whole tenant*, filtered to it.
+has them all. **Its roles** on an app's row opens Access audit → Apps & identities → *Whole tenant*, filtered to it;
+for an app with no Azure role, that page lists its permissions outside Azure instead ([Security](security.md)).
+
+**Who can rotate it:** an app registration's row that needs action (up to 90 days expired) says its owners under the
+name, e.g. *owners: Ana Silva (ana@contoso.example), and 2 more*, *only disabled accounts: …*, or *no owner: nobody is
+set to rotate it* (then only directory admins and Application Administrators can). It's a note, not a colour: many
+tenants leave most registrations ownerless. The 200 most urgent apps are read; the export has an **Owners** column.
+
+**Single sign-on certificates:** *you own* and *all in the tenant* also list the enterprise apps that sign people in
+with SAML, marked *single sign-on*, with the certificate the app signs with now (Azure keeps the next one beside it;
+only the one in use counts). When it expires, nobody can sign in to that app. An app that's turned off is grey (*the
+app is turned off: nobody signs in with it*). *With a role in scope* doesn't list them: they hold no Azure role.
+
+**Not shown: who signed in, and when.** Sign-in logs and an app's last sign-in need a directory role (Reports Reader
+or Security Reader), more than Reader, so the console doesn't read them.
 
 - **Counters:** **Needs action** (the default view) · Expired (red) · Critical, within 7 days (orange) ·
   Warning, within 30 days (yellow) · Healthy · No expiry date. Click one to list only those.

@@ -8,7 +8,8 @@ const LONG_EXPIRED_DAYS = 90;
 // Key Vaults (and App Service certificates) | App registrations: one scan, two lists, so a vault's rows and an app's
 // credentials never share a table.
 state.secretsView = stored.choice("ahc.secretsView", ["vaults", "apps"], "vaults");
-const isAppRow = (r) => r.source === "App registration";
+const isAppRow = (r) => r.source === "App registration" || r.source === "Enterprise app";
+const isSsoRow = (r) => r.source === "Enterprise app";
 const appWord = (n) => (n === 1 ? "app" : "apps");
 const appsText = (n) => `${fmt(n)} ${appWord(n)}`;
 const inSecretsView = (r) => isAppRow(r) === (state.secretsView === "apps");
@@ -302,17 +303,16 @@ function secretAppsHtml(heading, rows) {
   const apps = [...groups.values()];
   const tally = (list) => ["expired", "critical", "warning", "healthy", "info"].map((b) => [b, list.filter((r) => secretBucket(r) === b).length])
     .filter(([, n]) => n).map(([b, n]) => `${fmt(n)} ${b === "info" ? "no expiry" : b}`).join(", ");
-  const roleless = apps.filter((list) => !list[0].subscription_id && !list[0].role_level).length;
+  const roleless = apps.filter((list) => !isSsoRow(list[0]) && !list[0].subscription_id && !list[0].role_level).length;
   return `<h3>${esc(heading)} <span class="muted">(${appsText(apps.length)}, ${fmt(rows.length)} secret(s) and certificate(s))</span></h3>
     ${roleless ? noRoleNoteHtml(roleless, apps.length) : ""}
     ${apps.length > SECRETS_SHOWN ? `<p class="muted">The first ${SECRETS_SHOWN} apps shown, most urgent first: filter by name or app ID to find one, or export them all.</p>` : ""}
-    <table class="data-table" data-list="secrets-apps" data-nofilter><thead><tr><th>Status</th><th>App registration</th><th>Holds a role in</th>
+    <table class="data-table" data-list="secrets-apps" data-nofilter><thead><tr><th>Status</th><th>App</th><th>Holds a role in</th>
       <th class="num">Secrets and certificates</th><th>Most urgent</th><th></th></tr></thead>
     <tbody>${apps.slice(0, SECRETS_SHOWN).map((list, i) => {
       const r = list[0];
       return `<tr title="${esc(r.note)}"><td>${secretPill(r)}</td>
-        <td>${esc(r.vault)}${r.owned ? ' <span class="new-chip" title="You\'re an owner of this app registration">yours</span>' : ""}
-          <div class="muted">app ID <code>${esc(r.app_id)}</code></div></td>
+        <td>${secretAppHtml(r)}</td>
         <td>${secretHeldHtml(r)}</td>
         <td class="num" data-v="${list.length}">${fmt(list.length)}<div class="muted">${esc(tally(list))}</div></td>
         <td data-v="${r.days_left ?? ""}">${esc(r.kind)} ${esc(r.name)}<div class="muted">${esc(r.expires || "no expiry date")}${r.days_left != null ? ` · ${daysText(r.days_left)}` : ""}</div></td>
@@ -333,7 +333,17 @@ const noRoleNoteHtml = (n, total) => {
     authentication), or code outside Azure. Ask the app's owners before you delete it or let its secret expire.</p>`;
 };
 
+// The app's cell: its name, yours, single sign-on, its app ID, and who owns it when that was read (rows needing action).
+function secretAppHtml(r) {
+  const owners = r.owners == null ? ""
+    : `<div class="muted">${r.owners === "nobody" ? "no owner: nobody is set to rotate it" : `owners: ${esc(r.owners)}`}</div>`;
+  return `${esc(r.vault)}${r.owned ? ` <span class="new-chip" title="You're an owner of this app">yours</span>` : ""}
+    ${isSsoRow(r) ? ' <span class="new-chip" title="An enterprise app that signs people in with SAML: when its certificate expires, sign-in to it stops">single sign-on</span>' : ""}
+    <div class="muted">app ID <code>${esc(r.app_id)}</code></div>${owners}`;
+}
+
 function secretHeldHtml(r) {
+  if (isSsoRow(r)) return '<span class="muted">signs people in (SAML)</span>';
   const more = r.subscriptions > 1 ? ` <span class="muted">+${r.subscriptions - 1} more</span>` : "";
   const level = r.role_level ? `${pillHtml(AUDIT_TONES[r.role_level], (((state.secretsTenant || {}).result || {}).labels || {})[r.role_level] || r.role_level)} ` : "";
   return r.subscription_id ? `${level}${esc(subName(r.subscription_id))}${more}`
@@ -341,17 +351,17 @@ function secretHeldHtml(r) {
     : `<span class="muted" title="No Azure role doesn't mean unused: see the note above the list">no role ${state.secretsTenant && tenantPicked() ? "you can read" : "in scope"}</span>`;
 }
 
-const secretAppActions = (r) => `<button type="button" class="link" data-app-roles="${esc(JSON.stringify({ app_id: r.app_id, name: r.vault }))}"
+// A single sign-on app holds no Azure role: only its portal link.
+const secretAppActions = (r) => `${isSsoRow(r) ? "" : `<button type="button" class="link" data-app-roles="${esc(JSON.stringify({ app_id: r.app_id, name: r.vault }))}"
     title="Every Azure role it holds across the tenant, under Security → Access audit">Its roles</button>
-  · <a href="${safeHref(tenantPortal(r.portal))}" target="_blank" rel="noopener" title="Its Certificates &amp; secrets in the Azure portal">Open in portal ↗</a>`;
+  · `}<a href="${safeHref(tenantPortal(r.portal))}" target="_blank" rel="noopener" title="${isSsoRow(r) ? "Its single sign-on settings" : "Its Certificates &amp; secrets"} in the Azure portal">Open in portal ↗</a>`;
 
 // An app registration isn't an Azure resource: its row opens its Certificates & secrets page in the portal instead.
 function secretRowHtml(r) {
   const cells = (where, actions) => `<td>${secretPill(r)}</td>${where}<td>${esc(r.kind)}</td><td>${esc(r.name)}</td>
     <td>${esc(r.expires || "–")}</td><td>${daysCell(r.days_left)}</td><td>${actions}</td>`;
   if (isAppRow(r)) {
-    return `<tr title="${esc(r.note)}">${cells(`<td>${esc(r.vault)}${r.owned ? ' <span class="new-chip" title="You\'re an owner of this app registration">yours</span>' : ""}
-      <div class="muted">app ID <code>${esc(r.app_id)}</code></div></td><td>${secretHeldHtml(r)}</td>`, secretAppActions(r))}</tr>`;
+    return `<tr title="${esc(r.note)}">${cells(`<td>${secretAppHtml(r)}</td><td>${secretHeldHtml(r)}</td>`, secretAppActions(r))}</tr>`;
   }
   return `<tr class="clickable" data-open="${esc(JSON.stringify({ kind: "resource", id: r.vault_id, name: r.source === "App Service" ? r.name : r.vault }))}"
     title="${esc(r.note)}">${cells(`<td>${esc(subName(r.subscription_id))}</td><td>${esc(r.resource_group)}</td>

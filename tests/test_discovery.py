@@ -1,3 +1,4 @@
+from healthconsole.core import ids
 from healthconsole.core.discovery import DiscoveryOptions, discover
 from tests.conftest import SUB, FakeClient, rid
 
@@ -188,11 +189,10 @@ def test_one_resources_picture_adds_what_its_identity_holds_a_role_on(monkeypatc
 
 
 def test_nested_resource_is_part_of_its_parent_without_managed_by():
-    from healthconsole.core import discovery
     server = rid("rg", "Microsoft.Sql/servers", "srv")
     db = {"id": f"{server}/databases/app", "type": "microsoft.sql/servers/databases", "managedBy": "", "properties": {}}
-    assert discovery._referenced_ids(db) == {server.lower()}
-    assert discovery._referenced_ids({"id": server, "properties": {}}) == set()  # top level: no parent
+    assert ids.referenced_ids(db) == {server.lower()}
+    assert ids.referenced_ids({"id": server, "properties": {}}) == set()  # top level: no parent
 
 
 def test_a_cluster_and_its_node_pool_are_linked_once():
@@ -211,3 +211,57 @@ def test_a_resources_group_keeps_its_name_as_azure_spells_it():
     listed = dict(row(pool, "Microsoft.Compute/virtualMachineScaleSets"), resourceGroup="mc_k8s-rg_k8s_canadacentral")
     graph = discover(FakeClient([listed]), pool, DiscoveryOptions(depth=0))
     assert graph.nodes[pool.lower()].resource_group == "MC_k8s-rg_k8s_canadacentral"
+
+
+# Backup and Site Recovery keep their links in their own records, not in the resources' properties.
+RSV = rid("dr-rg", "Microsoft.RecoveryServices/vaults", "dr-vault")
+VM = rid("app-rg", "Microsoft.Compute/virtualMachines", "license-vm")
+OTHER_VM = rid("app-rg", "Microsoft.Compute/virtualMachines", "other-vm")
+REPLICA = rid("dr-rg", "Microsoft.Compute/disks", "license-vm-osdisk-replica")
+
+
+def recovery_client(vault_protects=None):
+    lower = lambda x: x.lower()  # noqa: E731
+    rows = [row(RSV, "Microsoft.RecoveryServices/vaults"), row(VM, "Microsoft.Compute/virtualMachines"),
+            row(OTHER_VM, "Microsoft.Compute/virtualMachines"), row(REPLICA, "Microsoft.Compute/disks")]
+    machine = [{"vault": lower(RSV), "source": lower(VM), "type": "microsoft.recoveryservices/vaults/backupfabrics/"
+                "protectioncontainers/protecteditems", "disks": None},
+               {"vault": lower(RSV), "source": lower(VM), "type": "microsoft.recoveryservices/vaults/replicationfabrics/"
+                "replicationprotectioncontainers/replicationprotecteditems", "disks": [{"recoveryReplicaDiskId": REPLICA}]}]
+    protects = vault_protects or [lower(VM), lower(OTHER_VM)]
+    handlers = [
+        ("mv-expand d", lambda q: [{"replica": lower(REPLICA), "vault": lower(RSV), "source": lower(VM)}]
+         if lower(REPLICA) in q else []),
+        ("where source in", lambda q: machine if lower(VM) in q else []),
+        ("where vault in", lambda q: [{"vault": lower(RSV), "source": s, "type": machine[0]["type"]} for s in protects]
+         if lower(RSV) in q else []),
+    ]
+    return FakeClient(rows, query_handlers=handlers)
+
+
+def _edges(graph):
+    return sorted((ids.name_of(e.source), ids.name_of(e.target), e.label) for e in graph.edges)
+
+
+def test_a_site_recovery_replica_disk_shows_the_machine_it_copies_and_its_vault():
+    graph = discover(recovery_client(), REPLICA, DiscoveryOptions(depth=1, inbound=False))
+    assert _edges(graph) == [("dr-vault", "license-vm-osdisk-replica", "replica disk"),
+                             ("license-vm", "license-vm-osdisk-replica", "Site Recovery copy")]
+
+
+def test_a_vm_shows_the_vault_that_backs_it_up_and_replicates_it_and_its_replica_disks():
+    graph = discover(recovery_client(), VM, DiscoveryOptions(depth=2, inbound=False))
+    assert ("dr-vault", "license-vm", "backs up and replicates") in _edges(graph)
+    assert ("license-vm", "license-vm-osdisk-replica", "Site Recovery copy") in _edges(graph)
+    assert OTHER_VM.lower() not in graph.nodes  # the vault's other machines only on the vault's own graph
+
+
+def test_a_vault_shows_what_it_protects_and_says_when_there_are_more_than_shown(monkeypatch):
+    from healthconsole.core import recovery_links
+    graph = discover(recovery_client(), RSV, DiscoveryOptions(depth=1, inbound=False))
+    assert {OTHER_VM.lower(), VM.lower()} <= set(graph.nodes) and not graph.warnings
+    monkeypatch.setattr(recovery_links, "VAULT_SHOWN", 1)
+    deleted = rid("app-rg", "Microsoft.Compute/virtualMachines", "deleted-vm").lower()
+    graph = discover(recovery_client([VM.lower(), OTHER_VM.lower(), deleted]), RSV, DiscoveryOptions(depth=1, inbound=False))
+    assert graph.warnings == ["The vault protects 3 resources; the first 1 are shown."]
+    assert deleted not in graph.nodes

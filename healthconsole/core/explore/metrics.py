@@ -51,7 +51,9 @@ def read(client, resource_id, metric, aggregation, start, end, grain, namespace=
     for item in payload.get("value", []):
         for ts in item.get("timeseries") or []:
             label = ", ".join(m.get("value") or "(empty)" for m in ts.get("metadatavalues") or []) or metric
-            out.append({"label": label, "points": [[p["timeStamp"], p.get(key)] for p in ts.get("data") or []]})
+            out.append({"label": label, "points": [[p["timeStamp"], p.get(key)] for p in ts.get("data") or []],
+                        "dims": {(m.get("name") or {}).get("value", "").lower(): m.get("value") or ""
+                                 for m in ts.get("metadatavalues") or []}})
     return payload, out
 
 

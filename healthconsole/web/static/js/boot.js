@@ -119,7 +119,7 @@ $("home").addEventListener("click", (event) => {
 
 // The header, menus and scope bar wrap with the window, so Browse's height is measured from where they end.
 const topBars = () => [".topbar", ".viewbar", ".scopebar"].map((q) => document.querySelector(q))
-  .concat(["alert-bar", "session-bar", "service-health", "persona-first"].map($));
+  .concat(["alert-bar", "session-bar", "scope-size", "service-health", "persona-first"].map($));
 function fitTopChrome() {
   const bars = topBars();
   const bottom = Math.max(0, ...bars.filter((el) => el && el.offsetParent !== null).map((el) => el.getBoundingClientRect().bottom + scrollY));

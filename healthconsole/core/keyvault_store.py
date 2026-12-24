@@ -31,6 +31,11 @@ class VaultStore:
     def get(self, vault_id):
         return self._new.get(vault_id.lower()) or self.vaults.get(vault_id.lower())
 
+    def by_name(self, name):
+        """A kept vault by its name (vault names are unique across Azure), as a Key Vault URL gives it."""
+        suffix = f"/vaults/{name.lower()}"
+        return next((self.get(key) for key in {**self.vaults, **self._new} if key.endswith(suffix)), None)
+
     def due(self, vault_id):
         entry = self.get(vault_id)
         return not entry or datetime.fromisoformat(entry["at"]) < self._now() - timedelta(hours=self.refresh_hours)

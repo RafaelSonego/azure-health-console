@@ -30,8 +30,13 @@ time you pick it). Browse's cards, Summary and the Cost view are answered from i
   with a **Cost** card: this month, last month by the same day, all of last month, where this month is heading, its
   purchases, the last 30 days of usage by day, by service, its top resource groups and its budgets. A group's summary has the same card with
   its top resources. A resource has a **Cost** tab: 30 days by day and by meter. A few seconds each.
-- **The Cost view** reads every subscription in scope (one query each, about 20 a minute before Azure throttles, so a
+- **The Cost view** reads every subscription in scope (one query each, about two dozen a minute before Azure throttles, so a
   big scope takes a few minutes the first time; the page fills in as they're read, and **Stop** keeps what's read).
+  **Read costs:** with more than 30 subscriptions in scope (`triage.big_scope_subscriptions`), costs saved in the
+  last day still show at once; when some aren't saved yet, or were saved more than a day ago (they need their last
+  days read again, which is quicker), it says how many of each and up to about how long, and waits for **Read
+  costs**. What it reads is saved, and the background read then saves your other subscriptions too, so the next
+  scope, or the next visit within the day, shows at once without asking.
   Group by subscription, resource group or any tag key on your resource groups (a tag's row counts every group with
   that value, e.g. "2 groups, 1 with costs"); with several subscriptions in scope, a **subscription filter** narrows the
   counters and the table to one. Columns this month, all of last month

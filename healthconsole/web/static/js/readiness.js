@@ -189,7 +189,7 @@ function applyPersona() {
     const off = !inPersona(b.dataset.view);
     b.classList.toggle("persona-off", off);
     if (off && !b.classList.contains("hidden")) {
-      more.insertAdjacentHTML("beforeend", `<button data-view="${esc(b.dataset.view)}" role="tab">${esc(b.dataset.short || b.firstChild.textContent.trim())}</button>`);
+      more.insertAdjacentHTML("beforeend", `<button data-view="${esc(b.dataset.view)}">${esc(b.dataset.short || b.firstChild.textContent.trim())}</button>`);
     }
   }
   for (const menu of document.querySelectorAll(".views .nav-menu:not(#more-menu)")) {

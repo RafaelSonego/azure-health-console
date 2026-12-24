@@ -228,7 +228,7 @@ async function refreshIntegrationTabs() {
   } catch { state.connections = {}; state.selected = {}; state.connDraft = {}; state.snEnabled = false; renderConnectionPickers(); }
   $("tab-servicenow").classList.toggle("hidden", !state.snEnabled);
   $("tool-tabs").innerHTML = toolKinds().map((kind) =>
-    `<button data-view="tool-${esc(kind)}" role="tab" class="${state.view === `tool-${kind}` ? "active" : ""}">${esc(toolLabel(kind))}</button>`).join("");
+    `<button data-view="tool-${esc(kind)}" class="${state.view === `tool-${kind}` ? "active" : ""}">${esc(toolLabel(kind))}</button>`).join("");
   const gone = (state.view === "servicenow" && !state.snEnabled) || (state.view?.startsWith("tool-") && !toolKinds().includes(state.view.slice(5)));
   if (gone) showView("triage");
   renderNavMenus();

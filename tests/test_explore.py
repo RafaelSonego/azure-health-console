@@ -406,10 +406,15 @@ def test_service_bus_reads_topic_subscriptions_and_says_what_needs_attention():
     assert queues["old"] == "on 2026-03-02" and queues["orders"] == "4 h ago"
     subs = sections["Topic subscriptions (2)"]["table"]["rows"]
     assert subs[0] == ["events / billing", "Active", 0, 3, 2, "5 min ago"]
-    rules = {r[0]: r[1:] for r in sections["Delivery rules"]["table"]["rows"]}
-    assert rules["Subscription events / billing"] == ["10 tries", "30 s", "dead-lettered after 14 days", "ledger",
-                                                     "its own dead-letter queue"]
-    assert rules["Queue payments"][2:] == ["never expire", None, "payments-dlq"]
+    queue_rules = sections["Delivery rules: queues (5)"]["table"]  # queues and subscriptions each their own table
+    sub_rules = sections["Delivery rules: topic subscriptions (2)"]["table"]
+    assert queue_rules["columns"][0] == "Queue" and sub_rules["columns"][0] == "Topic / subscription"
+    rules = {r[0]: r[1:] for r in sub_rules["rows"]}
+    assert rules["events / billing"] == ["10 tries", "30 s", "dead-lettered after 14 days", "ledger",
+                                         "its own dead-letter queue"]
+    rules = {r[0]: r[1:] for r in queue_rules["rows"]}
+    assert set(rules) == {"payments", "orders", "idle", "unused", "old"}
+    assert rules["payments"][2:] == ["never expire", None, "payments-dlq"]
 
 
 def test_service_bus_with_nothing_wrong_says_so_and_idle_check_can_be_off():
@@ -419,6 +424,7 @@ def test_service_bus_with_nothing_wrong_says_so_and_idle_check_can_be_off():
     client = ServiceBusArm({"/queues": [_sb("quiet", active=5, accessed="2026-12-09T15:00:00Z")]})
     quiet = details_module._service_bus(client, {"id": SB}, {**SB_OPTIONS, "idle_minutes": 0}, now=SB_NOW)
     assert quiet[0]["facts"][0]["status"] == HEALTHY and "nothing full" in quiet[0]["facts"][0]["value"]
+    assert not any(t.startswith("Delivery rules: topic") for t in sections)  # no subscriptions, no empty table
     assert _service_bus({})[0] == {}  # an empty namespace adds no sections
 
 
@@ -653,6 +659,31 @@ def test_advisor_text_and_links_from_either_format():
     assert by["Cost"]["guide"] == advice.ADVISOR_GUIDES["Cost"] and by["Security"]["guide"] == advice.ADVISOR_GUIDES["Security"]
 
 
+def test_recommendations_leave_cached_rows_as_they_were():
+    from healthconsole.core.explore import advice
+    from tests.conftest import FakeClient
+
+    cached = [{"own": True, "n": 1, "parts": [""], "category": "Cost", "impact": "Low", "problem": "p", "solution": "s"}]
+    client = FakeClient(query_handlers=[("AdvisorResources", lambda kql: cached), ("securityresources", lambda kql: [])])
+    first, second = advice.recommendations(client, "/x/r"), advice.recommendations(client, "/x/r")
+    assert first == second and cached[0]["own"] is True and len(first["advisor"]) == 1
+
+
+def test_advisor_merges_a_reviews_copy_of_a_recommendation():
+    from healthconsole.core.explore import advice
+    from tests.conftest import FakeClient
+
+    queries = []
+    advice.recommendations(FakeClient(query_handlers=[("AdvisorResources", lambda kql: queries.append(kql) or []),
+                                                      ("securityresources", lambda kql: [])]), "/x/r")
+    kql = queries[0]
+    assert "rtype = coalesce(tostring(properties.recommendationTypeId), name)" in kql
+    assert kql.index("where rid ==") < kql.index(advice.ONE_PER_TYPE) < kql.index("extend own") and "by rid, rtype" in advice.ONE_PER_TYPE
+    assert "link = max(link)" in advice.ONE_PER_TYPE and "review = max(review)" in advice.ONE_PER_TYPE
+    assert advice.ONE_PER_TYPE.endswith(" by rid, rtype")  # not by link: the review's copy differs only there
+    assert kql.endswith("by own, category, impact, problem, solution, link, review")
+
+
 def test_diagnostics_lists_detectors_then_runs_one_at_a_time(monkeypatch):
     from healthconsole.core.explore import detectors
     listed = [{"name": "health-a", "title": "A", "category": "Availability and Performance"},
@@ -707,6 +738,29 @@ def test_a_detector_answer_is_read_once_for_the_check_the_tab_and_its_count(monk
     assert "error" in detectors.run_one(fresh, "/r", "oomkilled") and len(calls) == 4  # a Refresh always asks
     kept = detectors.run_one(Arm(), "/r", "oomkilled")
     assert kept["failed_at"] and len(calls) == 4  # a visit reuses the failure for a few minutes, no second 30 s wait
+
+
+def test_a_detector_azure_fails_on_is_unknown_not_fine(monkeypatch):
+    """A 500/503 from a detector is Azure failing to run it: unknown with its error, never "info, nothing found"."""
+    from healthconsole.core.arm import ArmError
+    from healthconsole.core.explore import detectors
+    listed = [{"name": "hostoffline", "title": "Host offline", "category": "Availability and Performance"}]
+    monkeypatch.setattr(detectors, "available", lambda client, rid: (listed, "2024-01-01", None, None))
+
+    class Arm:
+        def __init__(self, status):
+            self.status = status
+
+        def get(self, path, version, params=None, tolerate=()):
+            if self.status in tolerate:
+                return None
+            raise ArmError(f"Azure returned {self.status}: Internal error", self.status)
+
+        def api_version(self, rid):
+            return "2024-01-01"
+    for status in (500, 503):
+        (result,) = detectors.run(Arm(status), f"/failing-{status}")["results"]
+        assert result["status"] == "unknown" and f"Azure returned {status}" in result["error"]
 
 
 def test_a_pod_pending_for_a_moment_is_not_a_pending_pod(monkeypatch):

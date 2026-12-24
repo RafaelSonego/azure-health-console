@@ -5,6 +5,22 @@
 // virtual machines and scale sets among them (a failing host, a redeploy). A problem underneath joins Needs attention.
 const RUNS_ON_SHOWN = 12;  // rows before "Show N more"
 const UNDER_STATE = { Unavailable: "critical", Degraded: "warning", Unknown: "unknown", Available: "healthy" };
+// The same card both ways: what a resource runs on, and what runs on it (a plan's apps, an environment's container apps).
+const UNDER_VIEW = {
+  "runs-on": { title: "What it runs on", as: "it runs on", hint: "A problem underneath often shows up here first." },
+  hosted: { title: "What runs on it", as: "running on it", hint: "Everything whose own settings name this as where it runs." },
+};
+
+// What runs on it: shown only when something does.
+async function renderHosted(node) {
+  const data = await exploreGet("hosted", node).catch((error) => ({ resources: [], groups: [], errors: [error.message] }));
+  const box = $("ov-hosted");
+  if (!box || !state.exploreNode || state.exploreNode.id !== node.id) return;
+  if (!data.resources.length && !data.errors.length) return;
+  box.classList.remove("hidden");
+  box.innerHTML = runsOnHtml(data, false, "hosted");
+  underAttention(runsOnAttentionRows(data, "hosted"));
+}
 
 async function renderRunsOn(node) {
   const data = await exploreGet("runs-on", node).catch((error) => ({ resources: [], groups: [], errors: [error.message] }));
@@ -31,9 +47,9 @@ const openUnder = (r) => ({ id: r.id, tab: r.type === SCALE_SET_TYPE ? "instance
 const openUnderButton = (target, text) => `<button type="button" class="link" data-open-under="${esc(JSON.stringify(target))}">${text}</button>`;
 
 // Problems underneath, as Needs attention rows: [status, text, from where, what to open].
-function runsOnAttentionRows(data) {
+function runsOnAttentionRows(data, view = "runs-on") {
   return data.resources.filter((r) => ["Unavailable", "Degraded"].includes(r.health)).map((r) => [UNDER_STATE[r.health],
-    `${r.name} is ${r.health.toLowerCase()} now`, `${r.display_type} it runs on · Resource Health: ${r.health_summary || r.health}`, openUnder(r)]);
+    `${r.name} is ${r.health.toLowerCase()} now`, `${r.display_type} ${UNDER_VIEW[view].as} · Resource Health: ${r.health_summary || r.health}`, openUnder(r)]);
 }
 
 function underAttention(rows) {
@@ -44,21 +60,21 @@ function underAttention(rows) {
   signalsNoneNote();
 }
 
-function runsOnHtml(data, asks) {
-  const rows = data.resources, bad = rows.filter((r) => ["Unavailable", "Degraded"].includes(r.health));
+function runsOnHtml(data, asks, view = "runs-on") {
+  const rows = data.resources, bad = rows.filter((r) => ["Unavailable", "Degraded"].includes(r.health)), text = UNDER_VIEW[view];
   const where = [data.groups.length ? `the resource group Azure manages for it (${data.groups.map(esc).join(", ")})` : "",
     rows.some((r) => r.via === "named") ? "its own settings" : ""].filter(Boolean).join(" and ");
   const line = (r) => [markup(openUnderButton(openUnder(r), `<strong>${esc(r.name)}</strong>`)), r.display_type,
     markup(r.health ? `<span title="${esc(r.health_summary)}">${pill(UNDER_STATE[r.health] || "unknown")} ${esc(r.health)}</span>` : '<span class="muted">not reported</span>'),
-    r.via === "managed" ? `managed group ${r.group}` : "named in its settings"];
-  const cols = ["Resource", "Type", "Health now", "Found in"];
-  return `<h4>What it runs on <span class="muted">· ${fmt(rows.length)}${data.truncated ? "+" : ""} resource${rows.length === 1 ? "" : "s"}, health now from Azure</span></h4>
+    ...(view === "hosted" ? [r.group] : [r.via === "managed" ? `managed group ${r.group}` : "named in its settings"])];
+  const cols = ["Resource", "Type", "Health now", view === "hosted" ? "Resource group" : "Found in"];
+  return `<h4>${text.title} <span class="muted">· ${fmt(rows.length)}${data.truncated ? "+" : ""} resource${rows.length === 1 ? "" : "s"}, health now from Azure</span></h4>
     ${noticesHtml(data.errors)}
     <p>${bad.length ? `${pill(bad.some((r) => r.health === "Unavailable") ? "critical" : "warning")} <strong>${fmt(bad.length)} with a problem now</strong>`
-      : '<span class="ok">✓ No problem reported now for what it runs on</span>'}
-      <br><span class="muted">A problem underneath often shows up here first. Found from ${where || "Azure"}; click one to open it.</span></p>
-    ${table(cols, rows.slice(0, RUNS_ON_SHOWN).map(line), "runs-on")}
-    ${rows.length > RUNS_ON_SHOWN ? `<details><summary>Show ${fmt(rows.length - RUNS_ON_SHOWN)} more</summary>${table(cols, rows.slice(RUNS_ON_SHOWN).map(line), "runs-on-more")}</details>` : ""}
+      : `<span class="ok">✓ No problem reported now for what ${view === "hosted" ? "runs on it" : "it runs on"}</span>`}
+      <br><span class="muted">${text.hint} ${view === "hosted" ? "" : `Found from ${where || "Azure"}. `}Click one to open it.</span></p>
+    ${table(cols, rows.slice(0, RUNS_ON_SHOWN).map(line), view)}
+    ${rows.length > RUNS_ON_SHOWN ? `<details><summary>Show ${fmt(rows.length - RUNS_ON_SHOWN)} more</summary>${table(cols, rows.slice(RUNS_ON_SHOWN).map(line), `${view}-more`)}</details>` : ""}
     ${asks ? `<div id="ov-runs-on-events">${loading("Reading Azure's own events about the virtual machines underneath…")}</div>` : ""}`;
 }
 
