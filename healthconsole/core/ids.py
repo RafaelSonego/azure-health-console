@@ -68,3 +68,26 @@ def parent_of(resource_id):
 def top_level(resource_id):
     segments = normalise(resource_id).split("/")
     return "/".join(segments[:TOP_LEVEL_ID_SEGMENTS])
+
+
+def _walk(value, found):
+    """IDs hide in values and in dict keys (how user-assigned identities are encoded)."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                found.update(RESOURCE_ID_PATTERN.findall(key))
+            _walk(item, found)
+    elif isinstance(value, list):
+        for item in value:
+            _walk(item, found)
+    elif isinstance(value, str):
+        found.update(RESOURCE_ID_PATTERN.findall(value))
+
+
+def referenced_ids(row):
+    found = set()
+    for key in ("properties", "identity", "managedBy"):
+        _walk(row.get(key), found)
+    own = normalise(row.get("id"))
+    parent = parent_of(own)  # a nested resource (SQL database, Service Bus queue) is linked to its parent by its ID
+    return {normalise(candidate) for candidate in found | ({parent} if parent else set())} - {own}

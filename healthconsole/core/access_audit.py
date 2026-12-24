@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import app_identities, graph, inventory, pim, scopes, taxonomy
 from .arm import AccessDenied, ArmError, Cancelled
-from .user_access import _allows, _pattern, capabilities, role_names, role_permissions
+from .user_access import _allows, _pattern, capabilities, data_blocks, role_names, role_permissions
 
 INSTANCES_PATH = "/subscriptions/{sub}/providers/Microsoft.Authorization/roleAssignmentScheduleInstances"
 ELIGIBLE_PATH = "/subscriptions/{sub}/providers/Microsoft.Authorization/roleEligibilityScheduleInstances"
@@ -94,8 +94,7 @@ def level(permissions, ignore=()):
         return "credentials"
     data = [a.lower() for b in blocks for a in b.get("dataActions") or []
             if not any(_pattern(n).match(a.lower()) for n in b.get("notDataActions") or [])]
-    data_blocks = [{"actions": b.get("dataActions") or [], "notActions": b.get("notDataActions") or []} for b in blocks]
-    if any(_allows(data_blocks, value) for value in _SECRET_VALUES) or any(a.endswith("loginasadmin/action") for a in data):
+    if any(_allows(data_blocks(blocks), value) for value in _SECRET_VALUES) or any(a.endswith("loginasadmin/action") for a in data):
         return "credentials"  # a secret's value, or signing in to a machine as its administrator
     if any(_DATA_WRITE.search(a) for a in data):
         return "data_write"

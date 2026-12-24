@@ -34,3 +34,16 @@ def test_every_view_the_page_asks_for_is_answered_and_an_unknown_one_is_not():
     missing = [v for v in sorted(views) if http.get(f"/api/explore/{v}?id={VAULT}").status_code == 404]
     assert missing == []
     assert http.get(f"/api/explore/nope?id={VAULT}").status_code == 404
+
+
+def test_the_details_tab_gets_the_saved_thresholds(monkeypatch):
+    from healthconsole.core.explore import details
+    seen = []
+    monkeypatch.setattr(details, "details", lambda *args: seen.append(args) or {"sections": [], "errors": []})
+    settings = config.load("/nonexistent")
+    settings["vulnerabilities"]["model_retirement_warning_days"] = 45
+    settings["app_gateway"] = {**settings["app_gateway"], "errors_min": 7}
+    app = Flask("test")
+    app.register_blueprint(create_blueprint(lambda tenant: Refusing(), settings, authorize=lambda: None))
+    assert app.test_client().get(f"/api/explore/details?id={VAULT}").status_code == 200
+    assert seen[0][6]["errors_min"] == 7 and seen[0][8] == 45

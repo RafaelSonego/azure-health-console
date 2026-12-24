@@ -4,8 +4,8 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from ..arm import AccessDenied, ArmError, odata_string
-from ..health import RESOURCE_HEALTH_API_VERSION, _parse_severity
+from ..arm import AccessDenied, ArmError, kql_list, odata_string
+from ..health import _parse_severity, resource_health
 from .. import alert_detail, ids
 
 ACTIVITY_LOG_API_VERSION = "2015-04-01"
@@ -18,6 +18,19 @@ ALERT_ROWS = 500
 
 HOURS = (6, 24, 72, 168, 336, 720)  # up to 30 days: alerts keep 30, the Activity Log 90
 CHANGES_MAX_HOURS = 14 * 24  # Resource Graph keeps 14 days of change history
+
+
+def changes(client, resource_ids, hours, limit=50):
+    """What changed on any of `resource_ids` (Resource Graph keeps 14 days), newest first; `target` names each one."""
+    return client.query(
+        "resourcechanges"
+        " | extend target = tolower(tostring(properties.targetResourceId))"
+        f" | where target in ({kql_list([i.lower() for i in resource_ids])})"
+        f" | extend at = todatetime(properties.changeAttributes.timestamp) | where at > ago({min(int(hours), CHANGES_MAX_HOURS)}h)"
+        " | project at, target, type=tostring(properties.changeType),"
+        " by=tostring(properties.changeAttributes.changedBy),"
+        " client=tostring(properties.changeAttributes.clientType), changes=properties.changes"
+        f" | order by at desc | take {int(limit)}")
 
 
 def activity(client, resource_id, hours=24):
@@ -42,14 +55,7 @@ def activity(client, resource_id, hours=24):
         out["errors"].append(f"alerts: {error}")
 
     try:
-        out["changes"] = client.query(
-            "resourcechanges"
-            f" | where tolower(tostring(properties.targetResourceId)) == {target}"
-            f" | extend at = todatetime(properties.changeAttributes.timestamp) | where at > ago({min(int(hours), CHANGES_MAX_HOURS)}h)"
-            " | project at, type=tostring(properties.changeType),"
-            " by=tostring(properties.changeAttributes.changedBy),"
-            " client=tostring(properties.changeAttributes.clientType), changes=properties.changes"
-            " | order by at desc | take 50")
+        out["changes"] = changes(client, [resource_id], hours)
         if hours > CHANGES_MAX_HOURS:
             out["errors"].append("Changes go back 14 days at most: Azure keeps no older change history.")
     except ArmError as error:
@@ -66,22 +72,23 @@ def activity(client, resource_id, hours=24):
     except ArmError as error:
         out["errors"].append(f"Activity Log: {error}")
 
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     try:
-        payload = client.get(f"{resource_id}/providers/Microsoft.ResourceHealth/availabilityStatuses",
-                             RESOURCE_HEALTH_API_VERSION, tolerate=(400, 404, 409, 422)) or {}
-        for status in payload.get("value", [])[:100]:
-            props = status.get("properties") or {}
-            if _before(props.get("occuredTime") or props.get("occurredTime") or props.get("reportedTime"), cutoff):
-                continue
-            out["health_history"].append({
-                "at": props.get("occuredTime") or props.get("occurredTime") or props.get("reportedTime"),
-                "state": props.get("availabilityState"),
-                "summary": props.get("summary"),
-                "reason": props.get("reasonType"),
-            })
+        out["health_history"] = health_history(client, resource_id, datetime.now(timezone.utc) - timedelta(hours=hours))
     except ArmError as error:
         out["errors"].append(f"Resource Health history: {error}")
+    return out
+
+
+def health_history(client, resource_id, cutoff):
+    """Resource Health's changes since `cutoff`, newest 100 at most; [] when Azure doesn't report the type."""
+    payload = resource_health(client, resource_id, history=True, tolerate=(400, 404, 409)) or {}
+    out = []
+    for status in payload.get("value", [])[:100]:
+        props = status.get("properties") or {}
+        at = props.get("occuredTime") or props.get("occurredTime") or props.get("reportedTime")
+        if not _before(at, cutoff):
+            out.append({"at": at, "state": props.get("availabilityState"), "summary": props.get("summary"),
+                        "reason": props.get("reasonType")})
     return out
 
 

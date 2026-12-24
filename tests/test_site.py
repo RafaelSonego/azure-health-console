@@ -61,6 +61,29 @@ def test_every_link_on_the_page_resolves(built):
     assert [a for a in anchors if f'id="{a}"' not in page] == []
 
 
+def webp_size(path):
+    """A WebP's width and height, from its first chunk (lossy, lossless or extended)."""
+    data = path.read_bytes()
+    kind = data[12:16]
+    if kind == b"VP8 ":
+        return int.from_bytes(data[26:28], "little") & 0x3FFF, int.from_bytes(data[28:30], "little") & 0x3FFF
+    if kind == b"VP8L":
+        bits = int.from_bytes(data[21:25], "little")
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
+
+
+def test_every_screenshot_follows_the_theme_with_its_own_dark_twin():
+    page = (ROOT / "site/index.html").read_text()
+    shots = re.findall(r'<a href="([^"]+)"[^>]*><img src="([^"]+)" data-light="([^"]+)" data-dark="([^"]+)" '
+                       r'width="(\d+)" height="(\d+)"', page)
+    assert len(shots) == page.count('<figure class="shot') > 0, "every screenshot swaps with the theme"
+    for href, src, light, dark, width, height in shots:
+        assert href == src == light and dark == light.replace(".webp", "-dark.webp"), light
+        for name in (light, dark):
+            assert webp_size(ROOT / "site" / name) == (int(width), int(height)), name
+
+
 def test_install_commands_and_disclaimer_match_the_readme(built):
     _, page = built
     for pattern in (r"curl -fsSL \S+/install\.sh \| sh", r"irm \S+/install\.ps1 \| iex",

@@ -6,7 +6,9 @@ import threading
 import time
 from dataclasses import dataclass
 
-ARM_SCOPE = "https://management.azure.com/.default"
+from .clouds import ACTIVE
+
+ARM_SCOPE = f"https://{ACTIVE['arm']}/.default"
 TOKEN_REFRESH_MARGIN_SECONDS = 120
 
 

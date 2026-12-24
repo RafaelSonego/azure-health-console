@@ -35,10 +35,17 @@ SQL_TYPE, SQL_API = "microsoft.sql/servers", "2021-11-01"
 # Types whose firewall is a firewallRules child list, read with the API version beside them (judged like SQL's).
 RULE_LIST_APIS = {SQL_TYPE: SQL_API, "microsoft.synapse/workspaces": "2021-06-01"}
 APIM_TYPE, KUSTO_TYPE = "microsoft.apimanagement/service", "microsoft.kusto/clusters"
+# Azure Monitor: public access is two settings (sending data, querying), no IP firewall; private means a scope first.
+MONITOR_TYPES = {"microsoft.operationalinsights/workspaces", "microsoft.insights/components"}
+MONITOR_ACTION = ("To make it private, first add it to an Azure Monitor private link scope with a private endpoint in "
+                  "every network that uses it, then turn public access off; otherwise data stops arriving and queries "
+                  "fail, this console's included.")
 # Public network access on, and no IP firewall in ARM to read: said plainly instead of "not read".
 NO_ARM_FIREWALL = {
     "microsoft.datafactory/factories": ("public network access on; Data Factory has no IP firewall",
                                         "Disable public network access if it should only be reached through private endpoints."),
+    "microsoft.insights/datacollectionendpoints": ("public network access on; a data collection endpoint has no IP "
+                                                   "firewall", MONITOR_ACTION),
     "microsoft.databricks/workspaces": ("workspace reachable from any network unless its IP access lists (a workspace "
                                         "setting, not in Azure Resource Manager) limit it",
                                         "Check the workspace's IP access lists, or disable public network access."),
@@ -46,9 +53,14 @@ NO_ARM_FIREWALL = {
 RULE_SET_APIS = {"microsoft.servicebus/namespaces": "2021-11-01", "microsoft.eventhub/namespaces": "2024-01-01"}
 FIREWALL_TYPES = {*RULE_LIST_APIS, *RULE_SET_APIS}
 FIREWALL_PARALLEL = MAX_CONNECTIONS  # measured: 228 reads in 3.5 s at 32, 6.5 s at 16
+PE_TYPE = "microsoft.network/privateendpoints"
+NETWORK_KEYS = ("privateEndpointConnections", "publicNetworkAccess", "networkAcls", "networkRuleSet", "ipRules")
 DISK_LIST = ", ".join(f"'{t}'" for t in sorted(DISK_TYPES))
 
-COLUMNS = ("pna=tolower(coalesce(tostring(properties.publicNetworkAccess), tostring(properties.network.publicNetworkAccess))),"
+COLUMNS = ("pna=tolower(coalesce(tostring(properties.publicNetworkAccess), tostring(properties.network.publicNetworkAccess),"
+           " tostring(properties.networkAcls.publicNetworkAccess))),"
+           " pnaIngest=tolower(tostring(properties.publicNetworkAccessForIngestion)),"
+           " pnaQuery=tolower(tostring(properties.publicNetworkAccessForQuery)),"
            " acl=tolower(coalesce(tostring(properties.networkAcls.defaultAction), tostring(properties.networkRuleSet.defaultAction))),"
            " privateCluster=tolower(tostring(properties.apiServerAccessProfile.enablePrivateCluster)),"
            " authorizedRanges=array_length(properties.apiServerAccessProfile.authorizedIPRanges),"
@@ -59,6 +71,12 @@ COLUMNS = ("pna=tolower(coalesce(tostring(properties.publicNetworkAccess), tostr
            " apimVnet=tolower(tostring(properties.virtualNetworkType)),"
            " kustoRanges=array_length(properties.allowedIpRangeList)")
 COLUMN_NAMES = ", ".join(part.split("=", 1)[0].strip() for part in COLUMNS.split(", ") if "=" in part)
+
+
+def has_network_settings(row):
+    """Whether it has a private endpoint or a firewall (Network tab: network_views.shows_network decides)."""
+    props = row.get("properties") or {}
+    return (row.get("type") or "").lower() == PE_TYPE or any(props.get(key) for key in NETWORK_KEYS)
 
 
 def classify(row):
@@ -73,6 +91,8 @@ def classify(row):
             return _found(RESTRICTED, "API server limited to authorized IP ranges")
         return _found(OPEN, "API server reachable from any network",
                       "Make it a private cluster, or set authorized IP ranges.")
+    if kind in MONITOR_TYPES:
+        return _monitor(row)
     if pna == "disabled" or kind in NOT_ENDPOINTS:
         return None
     if kind in DISK_TYPES:
@@ -123,6 +143,13 @@ def classify(row):
         return _found(UNCHECKED, "public network access on; its firewall rules aren't read here",
                       "Check its firewall or access restrictions in the portal.")
     return None
+
+
+def _monitor(row):
+    public = [w for w, key in (("accepts data", "pnaIngest"), ("answers queries", "pnaQuery")) if row.get(key) == "enabled"]
+    if not public:
+        return None
+    return _found(UNCHECKED, f"{' and '.join(public)} from public networks; it has no IP firewall", MONITOR_ACTION)
 
 
 def _found(level, what, action=""):
@@ -221,3 +248,32 @@ def _sql(rules):
         return _found(RESTRICTED, what + " and every Azure service (any customer's)",
                       "Turn off \"Allow Azure services\" unless something needs it.")
     return _found(RESTRICTED, what)
+
+
+def rule_list(row):
+    """Each firewall rule on a row that went through add_web_restrictions / add_firewall_rules, as
+    {"kind", "value", "action"}: the IP and virtual network rules from its properties, a namespace's rule set, a SQL
+    server's ranges, a Web App's access restrictions (site and SCM)."""
+    props = row.get("properties") or {}
+    acl = props.get("networkAcls") or props.get("networkRuleSet") or {}
+    rules = [_rule("IP", r.get("value") or r.get("ipAddressOrRange") or r.get("ipMask"), r.get("action"))
+             for r in (acl.get("ipRules") or []) + (props.get("ipRules") or []) + ((row.get("ruleSet") or {}).get("ipRules") or [])]
+    rules += [_rule("Virtual network", r.get("id") or r.get("virtualNetworkResourceId") or (r.get("subnet") or {}).get("id"),
+                    r.get("action"))
+              for r in (acl.get("virtualNetworkRules") or []) + (props.get("virtualNetworkRules") or [])
+              + ((row.get("ruleSet") or {}).get("virtualNetworkRules") or [])]
+    for rule in row.get("sqlRules") or []:
+        p = rule.get("properties") or {}
+        start, end = p.get("startIpAddress"), p.get("endIpAddress")
+        rules.append(_rule("IP range", start if start == end else f"{start}–{end}", "Allow", rule.get("name")))
+    web = row.get("web") or {}
+    for site, key in (("Site", "main"), ("SCM (Kudu)", "scm")):
+        for r in web.get(key) or []:
+            target = r.get("IpAddress") or r.get("VnetSubnetResourceId") or r.get("Tag") or ""
+            rules.append(_rule(f"{site}: {'virtual network' if r.get('VnetSubnetResourceId') else 'IP'}", target,
+                               r.get("Action"), r.get("Name")))
+    return rules
+
+
+def _rule(kind, value, action=None, name=None):
+    return {"kind": kind, "value": value or "", "action": action or "Allow", "name": name or ""}

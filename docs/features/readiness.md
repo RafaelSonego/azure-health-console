@@ -18,5 +18,7 @@ headroom as it stands now. The page's *How Readiness works* panel says the same 
 
 "Deep" is the Kubernetes and Key Vault part (one request per cluster and vault), on by default. Anything that
 couldn't be checked is listed with the reason and the role it needs. Without it (or when you arrive from Summary, which
-shows its quick checks), HPAs and Certificates are grey with "–" and say how to add them. **Export Markdown / PDF** writes the report
+shows its quick checks), HPAs and Certificates are grey with "–" and say how to add them. A section lists its first
+500 items, worst first; past that it says how many there are, and the counts and its colour still take in all of them.
+**Export Markdown / PDF** writes the report
 for the team; the `readiness` [command](../../README.md#commands) does the same from a terminal.

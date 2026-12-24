@@ -527,7 +527,6 @@ for (const [key, from] of Object.entries(EV_HOW)) Object.defineProperty(KUBE_HOW
 const kubeHowButton = (key, own = null) => `<button type="button" class="kube-info" data-kube-how="${esc(key)}"${own
   ? ` data-kube-from="${esc(own.from)}" data-kube-cmd="${esc(own.cmd)}" data-kube-note="${esc(own.note || "")}"` : ""} title="How to see this with kubectl" aria-label="How to see this with kubectl">ⓘ</button>`;
 const SYSTEM_NOTE = "The console leaves system namespaces out of <em>All namespaces</em> unless you pick one, or <em>All namespaces, including system</em>; <code>-A</code> shows every namespace, <code>-n &lt;namespace&gt;</code> one. The kubectl tab has the rest.";
-const kubeCmdHtml = (cmd) => `<div class="kube-cmd"><pre class="logs">${esc(cmd)}</pre><button type="button" class="link" data-copy="${esc(cmd)}">copy</button></div>`;
 
 // ⓘ opens the command under its heading (and never toggles the fold it sits in).
 document.addEventListener("click", (event) => {
@@ -538,7 +537,7 @@ document.addEventListener("click", (event) => {
   const next = anchor.nextElementSibling;
   if (next && next.classList.contains("kube-how")) { next.remove(); return; }
   const own = button.dataset.kubeCmd !== undefined, how = own ? { from: button.dataset.kubeFrom, cmd: button.dataset.kubeCmd } : KUBE_HOW[button.dataset.kubeHow];
-  anchor.insertAdjacentHTML("afterend", `<div class="kube-how"><p class="muted">${esc(how.from)}</p>${kubeCmdHtml(how.cmd)}
+  anchor.insertAdjacentHTML("afterend", `<div class="kube-how"><p class="muted">${esc(how.from)}</p>${cmdHtml(how.cmd)}
     <p class="muted">${own ? esc(button.dataset.kubeNote) : SYSTEM_NOTE}</p></div>`);
   const part = button.closest("details");
   if (part) part.open = true;
@@ -560,7 +559,7 @@ async function tabKubectl(node) {
       ["What you're allowed to do", "kubectl auth can-i --list\nkubectl auth can-i delete pods -n <namespace>", "Your role in this cluster: read only, or more."],
       ["A private API server", `az aks command invoke ${az} --command "kubectl get pods -A"`, "No network path to a private cluster: Azure runs the command for you (in a short-lived pod in the cluster)."]]), true)}
     ${kubectlPart("2. What the console shows", "the same as the ⓘ on Workloads and Nodes",
-      table(["Section", "Command", "Where the console reads it"], Object.values(KUBE_HOW).map((h) => [h.title, markup(kubeCmdHtml(h.cmd)), h.from]), "kubectl-how"), true)}
+      table(["Section", "Command", "Where the console reads it"], Object.values(KUBE_HOW).map((h) => [h.title, markup(cmdHtml(h.cmd)), h.from]), "kubectl-how"), true)}
     ${kubectlLookParts()}
     ${kubectlMoreParts(names)}
     ${kubectlChangesPart(names)}`;
@@ -571,7 +570,7 @@ function kubectlNames(node) {
   return { sub, az: `--resource-group ${rg} --name ${name}`, pools: `--resource-group ${rg} --cluster-name ${name}` };
 }
 
-const kubectlSteps = (key, rows) => table(["What", "Command", "When"], rows.map(([what, cmd, when]) => [what, markup(kubeCmdHtml(cmd)), when]), `kubectl-${key}`);
+const kubectlSteps = (key, rows) => table(["What", "Command", "When"], rows.map(([what, cmd, when]) => [what, markup(cmdHtml(cmd)), when]), `kubectl-${key}`);
 
 // One folding part; open or closed as the reader last left it.
 function kubectlPart(title, note, html, open = false) {
@@ -771,7 +770,7 @@ function renderTabTools(body, reset) {
     if (stop) {
       const el = body.querySelector(`[data-jump-at="${stop.dataset.jumpTo}"]`);
       if (!el) return;
-      if (el.tagName === "DETAILS" && !el.open) { el.dataset.auto = "1"; el.open = true; }
+      openForJump(el);
       el.style.scrollMarginTop = `${tools.offsetHeight + 8}px`;
       el.scrollIntoView({ behavior: "smooth", block: "start" });
       spotlight(el);

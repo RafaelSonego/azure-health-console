@@ -2,7 +2,7 @@
 import json
 
 from . import exposure, taxonomy
-from .arm import ArmError, kql_list
+from .arm import ArmError, kql_list, rg_clause
 from .cache import TtlCache
 
 TENANTS_API_VERSION = "2022-12-01"
@@ -93,6 +93,14 @@ def list_resources(client, groups):
     return {"resources": resources, "hidden": len(noise), "hidden_resources": noise}
 
 
+def scope_size(client, subscriptions, groups, most_subscriptions, most_resources):
+    """How big the scope in use is, and whether it's past either setting (the notice under the scope bar)."""
+    rows = client.query("Resources" + rg_clause(groups) + " | summarize n=count()", subscriptions=subscriptions)
+    resources = sum(int(row.get("n") or 0) for row in rows)  # one row per batch of subscriptions
+    return {"subscriptions": len(subscriptions), "resources": resources,
+            "big": len(subscriptions) > most_subscriptions or resources > most_resources}
+
+
 def _resource(row):
     return {
         "id": row.get("id"),
@@ -111,6 +119,19 @@ def _resource(row):
 
 FIND_MIN = 2
 FIND_LIMIT = 500
+SITES = "microsoft.web/sites"
+# Each product Azure files under microsoft.web/sites: a kind it has, and the KQL that picks only it.
+SITE_KINDS = [("functionapp,workflowapp", "kind contains 'workflowapp'"),
+              ("functionapp", "kind contains 'functionapp' and kind !contains 'workflowapp'"),
+              ("app", "kind !contains 'functionapp'")]
+
+
+def _site_kinds(text):
+    """The KQL picking the web sites whose product `text` names ("logic app" → Standard Logic Apps), so a few
+    products aren't cut by hundreds of other sites; None when it names them all ("app service")."""
+    lowered = text.lower()
+    picked = [clause for kind, clause in SITE_KINDS if lowered in taxonomy.names_for(SITES, kind)]
+    return None if len(picked) == len(SITE_KINDS) else " or ".join(f"({c})" for c in picked)
 
 
 def find_resources(client, text, subscriptions, groups=None, limit=FIND_LIMIT):
@@ -121,7 +142,10 @@ def find_resources(client, text, subscriptions, groups=None, limit=FIND_LIMIT):
         return {"resources": [], "truncated": False}
     needle = json.dumps(text)
     types = taxonomy.types_called(text)
-    where = f"name contains {needle} or type contains {needle}" + (f" or type in~ ({kql_list(types)})" if types else "")
+    sites = _site_kinds(text) if SITES in types else None
+    types = [t for t in types if t != SITES or sites is None]
+    where = f"name contains {needle} or type contains {needle}" + (f" or type in~ ({kql_list(types)})" if types else "") \
+        + (f" or (type =~ '{SITES}' and ({sites}))" if sites else "")
     scope = (f" | where strcat(tolower(subscriptionId), '/', tolower(resourceGroup)) in ({kql_list([g.lower() for g in groups])})"
              if groups is not None else "")
     rows = client.query(

@@ -2,13 +2,17 @@
 attached to it (wherever that identity lives), and, for an AKS cluster, of its kubelet identity. A user-assigned
 identity resource is its own identity. One Resource Graph query for the identities, one for their role assignments."""
 import json
+import re
 
-from .. import discovery, ids, taxonomy
+from .. import discovery, graph, ids, taxonomy
 from ..arm import ArmError
+from ..model import WARNING
 from .dependencies import role_assignments
 
 USER_ASSIGNED = "microsoft.managedidentity/userassignedidentities"
 KINDS = {"system": "System-assigned", "user": "User-assigned", "kubelet": "Kubelet (node pools)", "self": "This identity"}
+# An application permission that changes data or access tenant-wide, by Microsoft's own naming of permissions.
+WIDE = re.compile(r"ReadWrite|Manage|FullControl|FullAccess|^Mail\.Send$|^RoleManagement\.|^AppRoleAssignment\.", re.I)
 
 
 def _identities(row):
@@ -70,4 +74,23 @@ def identity_roles(client, resource_id):
     roles.sort(key=lambda r: (r["identity"], r["role"], r["scope_name"]))
     out = [{**i, "kind_label": KINDS[i["kind"]], "roles": sum(1 for r in roles if r["identity"] == i["name"] and r["kind"] == i["kind"])}
            for i in found]
-    return {"identities": [{k: v for k, v in i.items() if k != "principal"} for i in out], "roles": roles, "notes": notes}
+    permissions, more = api_permissions(getattr(client, "token_provider", None), found)
+    return {"identities": [{k: v for k, v in i.items() if k != "principal"} for i in out], "roles": roles,
+            "permissions": permissions, "notes": notes + more}
+
+
+def api_permissions(token_provider, identities):
+    """([{identity, api, permission, kind, everyone, status, setting}], notes): what each identity may do through
+    Microsoft Graph and other APIs. An application permission that writes or manages tenant-wide is a yellow setting."""
+    if token_provider is None:
+        return [], []
+    try:
+        found = graph.api_permissions(token_provider, [i["principal"] for i in identities])
+    except ArmError as error:
+        return [], [f"Its permissions outside Azure couldn't be read: {str(error).splitlines()[0][:200]}"]
+    rows = []
+    for i in identities:
+        for p in found.get(i["principal"].lower()) or []:
+            wide = p["kind"] == "application" and bool(WIDE.search(p["permission"]))
+            rows.append({**p, "identity": i["name"], "status": WARNING if wide else None, "setting": wide})
+    return rows, []

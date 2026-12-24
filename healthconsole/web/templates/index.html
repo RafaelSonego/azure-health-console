@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-portal="{{ portal }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -66,37 +66,37 @@
 <section id="signin" class="signin hidden" aria-live="assertive"></section>
 
 <nav class="viewbar">
-  <div class="views" role="tablist">
-    <button data-view="summary" role="tab" title="Problems now, costs, security and readiness in a few lines">Summary</button>
-    <button data-view="triage" role="tab">Triage</button>
-    <button data-view="investigate" role="tab" title="One failing request end to end, down to its pod">Investigate</button>
-    <button data-view="readiness" role="tab">Readiness</button>
-    <button data-view="security" role="tab" title="Exposure, keys, transport and deletion protection across the scope, and Defender's vulnerabilities">Security</button>
-    <button data-view="cost" role="tab" title="What the scope costs, what moved and spiked, and resources billed while doing nothing">Cost</button>
-    <button data-view="browse" role="tab">Browse</button>
+  <div class="views">
+    <button data-view="summary" title="Problems now, costs, security and readiness in a few lines">Summary</button>
+    <button data-view="triage">Triage</button>
+    <button data-view="investigate" title="One failing request end to end, down to its pod">Investigate</button>
+    <button data-view="readiness">Readiness</button>
+    <button data-view="security" title="Exposure, keys, transport and deletion protection across the scope, and Defender's vulnerabilities">Security</button>
+    <button data-view="cost" title="What the scope costs, what moved and spiked, and resources billed while doing nothing">Cost</button>
+    <button data-view="browse">Browse</button>
     <span class="nav-menu">
       <button type="button" class="nav-menu-btn" data-menu="menu-sweeps" aria-haspopup="true"
         title="Sweeps across the scope: Secrets and certificates, Network">Sweeps<span class="nav-current"></span> <span id="secrets-badge" class="badge hidden"></span></button>
       <div id="menu-sweeps" class="nav-panel hidden">
-        <button data-view="secrets" role="tab" data-short="Secrets">Secrets &amp; certificates</button>
-        <button data-view="network" role="tab">Network</button>
+        <button data-view="secrets" data-short="Secrets">Secrets &amp; certificates</button>
+        <button data-view="network">Network</button>
       </div>
     </span>
     <span class="nav-menu" id="tools-menu">
       <button type="button" class="nav-menu-btn" data-menu="menu-tools" aria-haspopup="true" title="ServiceNow and monitoring tools">Tools<span class="nav-current"></span></button>
       <div id="menu-tools" class="nav-panel hidden">
-        <button data-view="servicenow" role="tab" id="tab-servicenow" class="hidden">ServiceNow</button>
+        <button data-view="servicenow" id="tab-servicenow" class="hidden">ServiceNow</button>
         <span id="tool-tabs" class="tool-tabs"></span>
       </div>
     </span>
-    <button data-view="watchlist" role="tab">Watchlist</button>
-    <button data-view="access" role="tab">Access <span id="access-badge" class="badge ok hidden"></span></button>
+    <button data-view="watchlist">Watchlist</button>
+    <button data-view="access">Access <span id="access-badge" class="badge ok hidden"></span></button>
     <span class="nav-menu hidden" id="more-menu">
       <button type="button" class="nav-menu-btn" data-menu="menu-more" aria-haspopup="true" title="Views outside your persona: all still here">More<span class="nav-current"></span></button>
       <div id="menu-more" class="nav-panel hidden"></div>
     </span>
     <span class="spacer"></span>
-    <button data-view="settings" role="tab">Settings</button>
+    <button data-view="settings">Settings</button>
   </div>
 </nav>
 
@@ -157,6 +157,7 @@
   </span>
   <span id="scope-summary" class="muted"></span>
 </div>
+<div id="scope-size" class="banner scope-size-strip hidden" role="status" aria-label="Scope size"></div>
 <div id="service-health" class="banner service-health-strip hidden" role="status" aria-label="Azure Service Health"></div>
 <section id="persona-first" class="persona-first hidden" aria-label="Pick how you use the console"></section>
 
@@ -495,7 +496,7 @@
         <button type="button" id="pane-fold" class="pane-fold" title="Hide this list for more room (it's kept in this browser)" aria-expanded="true">«</button></h2>
       <input id="rg-filter" type="search" placeholder="Filter by name or type, e.g. kubernetes"
              title="Groups by name; resources by name or type across every group in scope (2 characters or more)">
-      <div id="rgs" class="list tree" role="tree"></div>
+      <nav id="rgs" class="list tree" aria-label="Resource groups and resources"></nav>
       <div id="resources" class="hidden"></div>
       <p class="muted tree-hint">Click a group to open it; a dot shows a resource&#39;s last check. ☆ next to a resource keeps it in Favourites, at the top of this list.</p>
     </section>
@@ -508,6 +509,7 @@
     <nav id="crumbs" class="crumbs hidden" aria-label="Where this is"></nav>
     <div id="summary" class="summary hidden"></div>
     </div>
+    <div id="pending-note" class="pending-line hidden" role="status"></div>
     <div class="head-row">
     <div id="res-title" class="res-title hidden"></div>
     <div class="controls">

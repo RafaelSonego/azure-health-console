@@ -13,18 +13,22 @@ ADVISOR_GUIDES = {
     "Security": "https://learn.microsoft.com/azure/defender-for-cloud/review-security-recommendations",
 }
 EXAMPLES = 5
+# A Well-Architected review adds its own copy of a recommendation (sourceSystem Review): one row per type and resource.
+ONE_PER_TYPE = (" | summarize category = take_any(category), impact = take_any(impact), problem = max(problem),"
+                " solution = max(solution), link = max(link), review = max(review) by rid, rtype")
 
 
-def _rows(client, kql, target, keys):
+def _rows(client, kql, target, keys, merge=""):
     """Rows on the resource itself, then one row per problem for what's inside it, with a count and a few examples:
     an API Management service can carry the same finding on hundreds of APIs (checked live 2026-11-09)."""
     exact, below = json.dumps(target), json.dumps(target + "/")
     rows = client.query(
-        f"{kql} | where rid == {exact} or rid startswith {below}"
+        f"{kql} | where rid == {exact} or rid startswith {below}{merge}"
         f" | extend own = rid == {exact}, part = substring(rid, {len(target) + 1})"
         f" | summarize n = count(), parts = make_set(part, {EXAMPLES}) by own, {', '.join(keys)}")
     out = []
     for r in rows:
+        r = dict(r)  # the query cache hands the same rows to the next caller: never change them
         own = bool(r.pop("own"))
         n, parts = r.pop("n"), [p for p in r.pop("parts") or [] if p]
         out.append({**r, "count": 1 if own else n, "on": "" if own else parts, "inside": not own})
@@ -40,8 +44,9 @@ def recommendations(client, resource_id):
                              " category = tostring(properties.category), impact = tostring(properties.impact),"
                              " problem = coalesce(tostring(properties.shortDescription.problem), tostring(properties.label)),"
                              " solution = coalesce(tostring(properties.shortDescription.solution), tostring(properties.description)),"
-                             " link = tostring(properties.learnMoreLink)",
-                     target, ("category", "impact", "problem", "solution", "link"))
+                             " link = tostring(properties.learnMoreLink), review = tostring(properties.review.name),"
+                             " rtype = coalesce(tostring(properties.recommendationTypeId), name)",
+                     target, ("category", "impact", "problem", "solution", "link", "review"), ONE_PER_TYPE)
         for r in rows:
             if r.get("solution") == r.get("problem"):
                 r["solution"] = ""  # Advisor often repeats the problem as its solution

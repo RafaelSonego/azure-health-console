@@ -129,10 +129,32 @@ IP = [{"action": "Allow", "ipMask": "203.0.113.0/24"}]
     (dict(type="microsoft.search/searchservices", pna="disabled"), None),
     (dict(type="microsoft.kubernetesconfiguration/privatelinkscopes", pna="enabled"), None),
     (dict(type="microsoft.recoveryservices/vaults", pna="enabled"), "unchecked"),
+    (dict(type="microsoft.insights/datacollectionendpoints", pna="enabled"), "unchecked"),
+    (dict(type="microsoft.insights/datacollectionendpoints", pna="disabled"), None),
+    (dict(type="microsoft.operationalinsights/workspaces", pnaIngest="enabled", pnaQuery="disabled"), "unchecked"),
+    (dict(type="microsoft.insights/components", pnaIngest="disabled", pnaQuery="enabled"), "unchecked"),
+    (dict(type="microsoft.insights/components", pnaIngest="disabled", pnaQuery="disabled"), None),
+    (dict(type="microsoft.insights/components", pnaIngest="securedbyperimeter", pnaQuery="disabled"), None),
 ])
 def test_types_judged_from_their_own_properties(props, level):
     found = exposure.classify(props)
     assert (found["level"] if found else None) == level
+
+
+def test_monitoring_says_which_public_access_is_on_and_to_set_up_a_private_link_scope_first():
+    both = exposure.classify(dict(type="microsoft.insights/components", pnaIngest="enabled", pnaQuery="enabled"))
+    assert both["what"].startswith("accepts data and answers queries from public networks")
+    query = exposure.classify(dict(type="microsoft.operationalinsights/workspaces", pnaIngest="disabled", pnaQuery="enabled"))
+    assert query["what"].startswith("answers queries from public")
+    endpoint = exposure.classify(dict(type="microsoft.insights/datacollectionendpoints", pna="enabled"))
+    for found in (both, query, endpoint):
+        assert found["action"].startswith("To make it private, first add it to an Azure Monitor private link scope")
+    assert "data collection endpoint has no IP firewall" in endpoint["what"]
+
+
+def test_a_data_collection_endpoints_public_access_is_read_where_it_keeps_it():
+    assert "properties.networkAcls.publicNetworkAccess" in exposure.COLUMNS
+    assert "pnaIngest" in exposure.COLUMN_NAMES and "pnaQuery" in exposure.COLUMN_NAMES
 
 
 def test_a_recovery_vault_says_it_has_no_firewall_instead_of_not_read():

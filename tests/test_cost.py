@@ -459,3 +459,18 @@ def test_a_scope_without_a_subscription_is_refused_with_its_reason(tmp_path):
     user = {"id": "00000000-0000-0000-0000-000000000001"}
     answer = web.post("/api/access/user", json={"user": user, "subscriptions": []})
     assert answer.status_code == 400 and answer.get_json()["error"].startswith("Pick at least one subscription in the Scope bar: roles")
+
+
+def test_read_costs_counts_saved_costs_as_shown_while_fresh_and_as_a_reread_once_outdated(tmp_path):
+    today, now = [TODAY], Now()
+    store = cost_store.Store(tmp_path / "costs.json.gz", cost.fetch, cost._body, lambda: today[0], now)
+    fake = FakeClient(posts={"CostManagement/query": azure()}, gets={"budgets": {"value": []}})
+    cost.summary(fake, f"/subscriptions/{SUB}", store, TODAY)
+    store.stop()
+    other = "00000000-0000-0000-0000-00000000000b"
+    assert cost.ask_first(store, [SUB], 0) is None  # saved today: shown at once, nothing to press
+    assert cost.ask_first(store, [SUB, other], 1) == \
+        {"too_many": 2, "unread": 1, "outdated": 0, "limit": 1, "minutes": 1}
+    today[0], now.at = TODAY + timedelta(days=3), now.at + timedelta(days=3)  # after a weekend
+    assert cost.ask_first(store, [SUB, other], 1) == \
+        {"too_many": 2, "unread": 1, "outdated": 1, "limit": 1, "minutes": 1}

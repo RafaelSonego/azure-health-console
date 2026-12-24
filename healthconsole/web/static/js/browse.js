@@ -65,16 +65,16 @@ function renderGroups() {
     const children = matches ? treeResources(matches, `find:${key}`, false)
       : open ? treeResources(filter ? state.resources.filter(resMatch) : state.resources, `res:${key}`, state.resourcesLoading,
         filter ? state.settingsLike.filter(resMatch) : state.settingsLike) : "";
-    return `<div class="item grp ${open ? "open" : ""} ${state.groupSummary === key ? "active" : ""}" data-key="${esc(key)}" role="treeitem" aria-expanded="${shown}">
-      <button type="button" class="chev" data-toggle aria-label="${shown ? "Close" : "Open"} ${esc(g.name)}">${shown ? "▾" : "▸"}</button>
+    return `<div class="item grp ${open ? "open" : ""} ${state.groupSummary === key ? "active" : ""}" data-key="${esc(key)}">
+      <button type="button" class="chev" data-toggle aria-expanded="${shown}" aria-label="${shown ? "Close" : "Open"} ${esc(g.name)}">${shown ? "▾" : "▸"}</button>
       <span class="grp-name">${esc(g.name)}${tags ? `<span class="meta">${esc(tags)}</span>` : ""}</span>${count}</div>
-      ${shown ? `<div class="tree-children" role="group">${children}</div>` : ""}`;
+      ${shown ? `<div class="tree-children">${children}</div>` : ""}`;
   };
   const openAt = (list) => list.findIndex((g) => groupKey(g) === state.browseGroup);
   let html;
   if (!multiSub) {
     const only = rows.length ? rows[0].subscription_id : null;
-    html = (only ? `<div class="item sub-head" role="treeitem"><span class="grp-name">${esc(subName(only))}</span>
+    html = (only ? `<div class="item sub-head"><span class="grp-name">${esc(subName(only))}</span>
       <button type="button" class="link sub-page" data-sub-summary="${esc(only)}" title="Its costs, budgets and your access">cost</button></div>` : "")
       + pagedHtml("rgs", rows, groupHtml, openAt(rows));
   }
@@ -86,11 +86,11 @@ function renderGroups() {
     html = subs.map((id) => {
       const list = bySub.get(id);
       const open = filter ? !state.findSubClosed.has(id) : state.subOpen[id] ?? (openAt(list) >= 0 || subs.length <= SUBS_OPEN);
-      return `<div class="item sub-head" data-sub-toggle="${esc(id)}" role="treeitem" aria-expanded="${open}">
-        <button type="button" class="chev" aria-label="${open ? "Close" : "Open"} ${esc(subName(id))}">${open ? "▾" : "▸"}</button>
+      return `<div class="item sub-head" data-sub-toggle="${esc(id)}" data-open="${open}">
+        <button type="button" class="chev" aria-expanded="${open}" aria-label="${open ? "Close" : "Open"} ${esc(subName(id))}">${open ? "▾" : "▸"}</button>
         <span class="grp-name">${esc(subName(id))}</span><span class="count">${list.length}</span>
         <button type="button" class="link sub-page" data-sub-summary="${esc(id)}" title="Its costs, budgets and your access">cost</button></div>
-        ${open ? `<div class="tree-children" role="group">${pagedHtml(`rgs:${id}`, list, groupHtml, openAt(list))}</div>` : ""}`;
+        ${open ? `<div class="tree-children">${pagedHtml(`rgs:${id}`, list, groupHtml, openAt(list))}</div>` : ""}`;
     }).join("");
   }
   $("rgs").innerHTML = favouritesHtml(filter) + treeFindNote(found) + html
@@ -137,19 +137,21 @@ function favouritesHtml(filter) {
   if (!inScope.length) return "";
   state.favOpen = state.favOpen ?? true;
   const outside = favourites().length - inScope.length;
-  return `<div class="item sub-head fav-head" data-fav-toggle role="treeitem" aria-expanded="${state.favOpen}">
-      <button type="button" class="chev" aria-label="${state.favOpen ? "Close" : "Open"} Favourites">${state.favOpen ? "▾" : "▸"}</button>
+  return `<div class="item sub-head fav-head" data-fav-toggle>
+      <button type="button" class="chev" aria-expanded="${state.favOpen}" aria-label="${state.favOpen ? "Close" : "Open"} Favourites">${state.favOpen ? "▾" : "▸"}</button>
       <span class="grp-name">★ Favourites</span><span class="count">${shown.length}</span></div>
-    ${state.favOpen ? `<div class="tree-children fav-list" role="group">${shown.length ? shown.map((f) => `<div class="item res ${sameId(state.selectedResource, f.id) ? "active" : ""}" data-id="${esc(f.id)}" data-name="${esc(f.name)}" role="treeitem">
-      <span class="dot ${lastStatus(f.id)}" aria-hidden="true"></span><span class="res-name">${esc(f.name)}${f.type ? `<span class="meta">${esc(f.type)}</span>` : ""}</span>${favButton(f)}</div>`).join("")
+    ${state.favOpen ? `<div class="tree-children fav-list">${shown.length ? shown.map((f) => `<div class="item res ${sameId(state.selectedResource, f.id) ? "active" : ""}" data-id="${esc(f.id)}" data-name="${esc(f.name)}">
+      <span class="dot ${lastStatus(f.id)}" aria-hidden="true"></span><button type="button" class="res-name">${esc(f.name)}${f.type ? `<span class="meta">${esc(f.type)}</span>` : ""}</button>${favButton(f)}</div>`).join("")
       : '<p class="muted tree-note">None matches the filter.</p>'}${outside ? `<p class="muted tree-note">${fmt(outside)} more outside this scope.</p>` : ""}</div>` : ""}`;
 }
 
 const DOT_STATUS = { critical: "critical", warning: "warning", healthy: "healthy", unknown: "unknown" };
 
+// Its last check, made worse by what its tabs found (the header pill's colour); "" when neither is known.
 function lastStatus(id) {
   const node = state.snapshot && state.snapshot.nodes.find((n) => sameId(n.id, id));
-  return node ? DOT_STATUS[node.status] || "unknown" : "";
+  const status = shownStatus(id, node && node.status);
+  return status ? DOT_STATUS[status] || "unknown" : "";
 }
 
 // A group's resources under one foldable heading per type, busiest first: "Function App (15)". A group with more than
@@ -173,8 +175,8 @@ function sortTypes(types, by) {
 function treeResourceRow(r) {
   const failed = r.provisioning_state && r.provisioning_state !== "Succeeded";
   const busy = sameId(state.loadingResource, r.id) ? '<span class="spinner small" aria-label="checking"></span>' : "";
-  return `<div class="item res ${sameId(state.selectedResource, r.id) ? "active" : ""}" data-id="${esc(r.id)}" role="treeitem">
-    <span class="dot ${lastStatus(r.id)}" aria-hidden="true"></span><span class="res-name">${esc(r.name)}</span>${busy}${failed ? `<span class="sub">${esc(r.provisioning_state)}</span>` : ""}
+  return `<div class="item res ${sameId(state.selectedResource, r.id) ? "active" : ""}" data-id="${esc(r.id)}">
+    <span class="dot ${lastStatus(r.id)}" aria-hidden="true"></span><button type="button" class="res-name">${esc(r.name)}</button>${busy}${failed ? `<span class="sub">${esc(r.provisioning_state)}</span>` : ""}
     ${r.exposure && r.exposure.level === "open" ? exposureChip(r.exposure) : ""}
     ${favButton(r)}${watchButton({ id: r.id, name: r.name, kind: "resource" })}</div>`;
 }
@@ -373,6 +375,7 @@ async function startSnapshot(value, options = {}) {
     }
     if (state.cancelled) {
       $("summary").classList.add("hidden");
+      $("pending-note").classList.add("hidden");
       $("graph").innerHTML = `<p class="empty">Cancelled. Pick another resource, or click Check again to run this one again.</p>`;
     }
   } catch (error) {
@@ -435,18 +438,25 @@ function updateBrowseControls() {
   document.querySelectorAll("#group-view button").forEach((b) => b.classList.toggle("active", b.dataset.groupview === state.groupView));
 }
 
-function renderSnapshot() {
+// The check's line: its colour and counts by what the tabs found too, as its table and graph show them.
+function renderSummary() {
   const s = state.snapshot;
-  const c = s.counts;
-  $("summary").classList.remove("hidden");
+  const { status, counts: c } = shownSummary(s);
   const single = s.kind !== "group" && s.nodes.length === 1;  // the resource's own header carries its status
-  const waiting = (s.pending || []).includes("detectors")
-    ? `<div class="pending-line">${loading("Azure's detectors (Diagnose and solve problems) are still answering; this updates when they do")}</div>` : "";
-  $("summary").innerHTML = waiting + (single ? `<span class="muted">Checked ${escTimes(s.taken_at)} by ${esc(s.taken_by)} · ${s.arm_calls} Azure calls</span>`
-    : `${pill(s.status)} <strong>${s.kind === "group" ? esc(s.title) + ": " : ""}${s.nodes.length} resource${s.nodes.length === 1 ? "" : "s"}</strong>
+  $("summary").innerHTML = (single ? `<span class="muted">Checked ${escTimes(s.taken_at)} by ${esc(s.taken_by)} · ${s.arm_calls} Azure calls</span>`
+    : `${pill(status)} <strong>${s.kind === "group" ? esc(s.title) + ": " : ""}${s.nodes.length} resource${s.nodes.length === 1 ? "" : "s"}</strong>
     <span class="muted">${c.critical} critical · ${c.warning} warning · ${c.healthy} healthy · ${c.unknown} unknown ·
     taken ${escTimes(s.taken_at)} by ${esc(s.taken_by)} · ${s.arm_calls} Azure calls</span>
     ${s.kind === "group" && state.target && state.target.group ? `<button type="button" class="primary" data-group-page="${esc(state.target.group)}" title="Back to the group's page: what's in it, its cost and your access. This check stays one click away (Show last check)">‹ Group page (cost, access)</button>` : ""}`);
+}
+
+function renderSnapshot() {
+  const s = state.snapshot;
+  $("summary").classList.remove("hidden");
+  const waiting = (s.pending || []).includes("detectors");  // its own line on the left, by what it's still judging
+  $("pending-note").classList.toggle("hidden", !waiting);
+  $("pending-note").innerHTML = waiting ? loading("Azure's detectors (Diagnose and solve problems) are still answering; this updates when they do") : "";
+  renderSummary();
 
 
   $("notes").classList.toggle("hidden", !s.warnings.length);
@@ -482,7 +492,8 @@ function nodeWhy(node) {
 
 // A resource group reads best as a list, worst first; the graph is one click away. A resource it connects to in
 // another group says so under its name.
-function renderGroupTable(s) {
+function renderGroupTable(checked) {
+  const s = withShownStatus(checked);  // by what the tabs found too, as the graph
   state.diagramSeq = (state.diagramSeq || 0) + 1;  // a diagram still on its way doesn't replace the table
   const box = $("graph");
   box.classList.remove("has-diagram");
@@ -554,14 +565,14 @@ $("graph").addEventListener("click", (event) => {
 $("summary").addEventListener("click", (event) => {
   const page = event.target.closest("[data-group-page]");
   if (!page) return;
-  const key = page.dataset.groupPage.toLowerCase();
-  const group = appliedGroups().find((g) => groupKey(g).toLowerCase() === key);
+  const group = groupAtKey(page.dataset.groupPage);
   if (group) showGroupSummary(groupKey(group));
 });
 
 // The graph appears as soon as discovery finishes; boxes take their colour as each check completes.
 function renderPartial(partial, phase) {
   state.snapshot = partial;
+  $("pending-note").classList.add("hidden");
   $("summary").classList.remove("hidden");
   const panelShown = !!$("graph").querySelector(".graph-loading");  // it has its own Cancel
   $("summary").innerHTML = `${loading(`${phase}…`, panelShown ? "" : "graph-phase")}
@@ -581,8 +592,8 @@ function renderPartial(partial, phase) {
 
 function updateStatuses(s) {
   const svg = $("graph").querySelector(".diagram svg");
-  if (svg) {  // recolour in place; a left-out item that now has a problem needs a redraw
-    for (const node of s.nodes) {
+  if (svg) {  // recolour in place, by what the tabs found too; a left-out item that now has a problem needs a redraw
+    for (const node of withShownStatus(s).nodes) {
       const g = svg.querySelector(`.dg-node[data-id="${CSS.escape(node.id)}"]`);
       if (!g) { if (GRAPH_PROBLEM.has(node.status) && !state.graphAll) { drawGraph(s); return; } continue; }
       for (const el of [g, g.querySelector(".dg-dot")]) {
@@ -664,7 +675,7 @@ const diagramTitle = (s) => s.title
 
 async function fetchDiagram(s) {
   const response = await api("api/diagram", { method: "POST", raw: true, body: {
-    snapshot: s, show_all: !!state.graphAll, title: diagramTitle(s) } });
+    snapshot: withShownStatus(s), show_all: !!state.graphAll, title: diagramTitle(s) } });
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${response.status} ${response.statusText}`);
   return response.text();
 }

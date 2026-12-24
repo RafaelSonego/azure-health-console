@@ -333,6 +333,25 @@ def test_the_health_check_runs_the_same_detectors_as_the_diagnostics_tab(monkeyp
     assert asked == [{}]  # no narrower words: the plan's own, as the tab uses
 
 
+def test_a_detectors_untimed_best_practice_is_listed_but_doesnt_colour_the_resource(monkeypatch):
+    from healthconsole.core import health
+    from healthconsole.core.explore import detectors
+    from healthconsole.core.model import CRITICAL, HEALTHY, WARNING, Signal, signals_status
+
+    def result(title, status, times=()):
+        return {"title": title, "status": status, "category": "Availability", "times": list(times),
+                "insights": [{"status": status, "text": f"{title} found"}]}
+    found = [result("Health Check feature", WARNING), result("Restarts", WARNING, ["2026-12-21T10:00:00Z"]),
+             result("Duplicate connection", CRITICAL)]
+    monkeypatch.setattr(detectors, "run", lambda client, rid, **kw: {"results": found})
+    signals = health._detector_signals(FakeClient(), types.SimpleNamespace(id="/r"))
+    assert [(s.name, s.status, s.counts) for s in signals] == [("Health Check feature", WARNING, False),
+                                                               ("Restarts", WARNING, True), ("Duplicate connection", WARNING, True)]
+    fine = Signal("resource health", "available", HEALTHY)
+    assert signals_status([fine, signals[0]]) == HEALTHY  # what Overview says: nothing needs attention
+    assert signals_status([fine, *signals[:2]]) == WARNING
+
+
 def test_a_metric_only_some_tiers_have_is_left_out_where_absent_and_says_how_it_was_measured():
     client = FakeClient(gets={
         "metricDefinitions": {"value": [{"name": {"value": "serverLoad", "localizedValue": "Server Load"}, "unit": "Percent",

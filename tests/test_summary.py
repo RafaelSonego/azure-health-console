@@ -149,6 +149,21 @@ def test_budgets_are_read_per_subscription_and_a_refusal_is_a_note():
     assert found["notes"][0]["subscription_id"] == other and "needs" in found["notes"][0]["note"]
 
 
+def test_budgets_are_read_many_at_once_not_at_cost_managements_pace():
+    import threading
+    from healthconsole.core import cost_store
+    assert cost.BUDGET_PARALLEL > cost_store.PARALLEL
+    together = threading.Barrier(cost.BUDGET_PARALLEL, timeout=5)  # breaks unless that many read at once
+
+    class Waiting(FakeClient):
+        def get(self, path, api_version, params=None, tolerate=(), timeout=None):
+            together.wait()
+            return {"value": []}
+
+    subs = [f"{i:08d}-0000-0000-0000-000000000000" for i in range(cost.BUDGET_PARALLEL)]
+    assert cost.budgets_for(Waiting(), subs) == {"budgets": [], "notes": []}
+
+
 # ---- Vulnerabilities headline
 
 def test_the_headline_is_two_defender_queries_and_keeps_the_findings_priority():

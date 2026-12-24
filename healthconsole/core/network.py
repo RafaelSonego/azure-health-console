@@ -73,7 +73,7 @@ def subnet_status(used, usable_ips, delegated, warn_pct, crit_pct):
     return HEALTHY, percent
 
 
-def _subnet(row, warn_pct, crit_pct, used_override=None, counts_reported=True):
+def subnet_usage(row, warn_pct, crit_pct, used_override=None, counts_reported=True):
     prefixes = _networks(row.get("prefixes") or ([row["prefix"]] if row.get("prefix") else []))
     usable_ips = sum(usable(n) for n in prefixes)
     delegations = ", ".join((d.get("properties") or {}).get("serviceName") or d.get("serviceName") or ""
@@ -104,7 +104,7 @@ def overview(client, subscriptions, group_keys, warn_pct, crit_pct):
     by_vnet = {}
     for row in rows:
         by_vnet.setdefault(row["vnetId"].lower(), []).append(
-            _subnet(row, warn_pct, crit_pct, counts_reported=reported))
+            subnet_usage(row, warn_pct, crit_pct, counts_reported=reported))
     out = []
     for vnet in vnets:
         spaces = _networks(vnet.get("spaces"))
@@ -168,7 +168,7 @@ def vnet_detail(client, vnet_id, warn_pct, crit_pct):
         raise ArmError("That VNet wasn't found, or your session can't read it.", 404)
     vnet = vnets[0]
     usages = _usages(client, vnet_id)
-    subnets = [_subnet(row, warn_pct, crit_pct, usages.get((row.get("subnetId") or "").lower()))
+    subnets = [subnet_usage(row, warn_pct, crit_pct, usages.get((row.get("subnetId") or "").lower()))
                for row in client.query(_SUBNETS.format(clause=clause))]
     subnets.sort(key=lambda s: s["name"].lower())
 

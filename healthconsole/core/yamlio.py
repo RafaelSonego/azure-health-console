@@ -48,6 +48,11 @@ def load(source):
     return _yaml().load(source)
 
 
+def load_all(source):
+    """Every document in a str → a list of plain Python data (empty documents left out)."""
+    return [doc for doc in _yaml().load_all(source) if doc is not None]
+
+
 def dump(data):
     """Plain data → block-style YAML text, keys in their own order."""
     yaml = _yaml()

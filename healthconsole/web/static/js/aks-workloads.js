@@ -845,7 +845,8 @@ document.addEventListener("click", (event) => {
 });
 // Triage cards whose result a setting decides.
 const CARD_SETTINGS = { autoscale: "triage.capacity_near_max_percent", service_health: "triage.resolved_hours",
-  public_access: "security.risky_ports", subnets: "network.subnet_warning_percent", appinsights: "appinsights.failed_min" };
+  public_access: "security.risky_ports", subnets: "network.subnet_warning_percent", appinsights: "appinsights.failed_min",
+  ai_models: "vulnerabilities.model_retirement_warning_days" };
 
 // What a check rests on (`rule` from the server): Kubernetes' own behaviour, a recommended practice, or the console's
 // threshold, named with its setting so it can be changed; and the official page that explains it.

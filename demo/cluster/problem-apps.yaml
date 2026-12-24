@@ -146,3 +146,15 @@ spec:
             - name: warm
               image: busybox:1.37
               command: ["sh", "-c", "echo warmed"]
+---
+# The NSG's port 24321 is no well-known port: the Network tab finds it here (in this cluster).
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments-api
+  namespace: shop-demo
+spec:
+  type: NodePort
+  selector: {app: payments-api}
+  ports:
+    - {name: http, port: 24321, targetPort: 80, nodePort: 31321}

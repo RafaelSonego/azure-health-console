@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-from . import localfiles, yamlio
+from . import localfiles, ports, yamlio
 
 DEFAULT_PATH = Path("~/.config/azure-health-console/config.yaml")
 
@@ -20,7 +20,7 @@ DEFAULTS = {
     "health": {"window_minutes": 15, "compare_last_week": True, "changes_hours": 24, "alert_hours": 24,
                "critical_max_severity": 1, "warning_max_severity": 2, "heuristic_limit": 8,
                "detectors": True, "expiry_warning_days": 30, "expiry_critical_days": 7, "baseline_change_percent": 200},
-    "network": {"subnet_warning_percent": 80, "subnet_critical_percent": 90},
+    "network": {"subnet_warning_percent": 80, "subnet_critical_percent": 90, "port_names": {}},
     "servicebus": {"full_warning_percent": 80, "full_critical_percent": 95, "idle_minutes": 60},
     "alerts": {"history_hours": 24},
     "alert_check": {"days": 7, "min_buckets": 24, "always_on_percent": 50, "rare_percent": 5, "change_percent": 50},
@@ -36,17 +36,21 @@ DEFAULTS = {
             "hpa_overshoot_percent": 150, "pool_requests_percent": 80, "restarts_warning": 5, "leftover_hours": 24,
             "rollout_hours": 24, "node_image_warning_days": 60, "node_image_critical_days": 180, "host_events_days": 30,
             "restarts_look_back_hours": 1, "oom_look_back_hours": 24, "events_look_back_hours": 1,
-            "oom_near_limit_percent": 90, "oom_node_full_percent": 95},
+            "oom_near_limit_percent": 90, "oom_node_full_percent": 95, "plan_headroom_percent": 15},
     # When an App Insights component's last hour counts as worse than the same hour last week (Triage, Investigate,
     # Path's requests): the same rule everywhere.
     "appinsights": {"failed_min": 5, "failed_rate_points": 1, "exceptions_min": 10, "exceptions_percent": 200,
                     "critical_rate_percent": 20, "critical_failed_min": 20},
+    # An Application Gateway's or API Management service's 5xx (Details): by share once there are enough, by count at any volume.
+    "app_gateway": {"errors_min": 20, "errors_warning_percent": 1, "errors_critical_percent": 5,
+                    "errors_warning_count": 1000, "errors_critical_count": 10000},
     "security": {"risky_ports": [22, 3389, 1433, 3306, 5432, 6379, 27017, 5985, 5986]},
     "triage": {"scope": "none", "changes_hours": 1, "include_system_changes": False,
                "secret_scan_max_vaults": 200, "auto_refresh_minutes": 0,
+               "big_scope_subscriptions": 30, "big_scope_resources": 5000,
                "azure_status_feed": True, "aks_pod_check": False, "capacity_near_max_percent": 80, "resolved_hours": 24},
     "cost": {"spike_percent": 200},
-    "vulnerabilities": {"eol_warning_days": 90},
+    "vulnerabilities": {"eol_warning_days": 90, "model_retirement_warning_days": 60},
     "watchlist_file": "~/.config/azure-health-console/watchlist.yaml",
     "integrations": {"servicenow": [], "monitors": []},
     "summary": {"top_items": 3, "readiness_quick": True, "budget_warn_percent": 80, "compare_hours": 24,
@@ -158,8 +162,8 @@ SCHEMA = [
     ("triage", "changes_hours", "int", "How far back Triage looks for changes on the resources it lists as problems, in hours."),
     ("triage", "include_system_changes", "bool", "Include changes made by Azure itself (noisy)."),
     ("triage", "azure_status_feed", "bool",
-     "Read the public Azure status feed (azure.status.microsoft) for Azure-wide outages on the service status card. "
-     "No token; nothing about you is sent."),
+     "Read the public Azure status feed (azure.status.microsoft) for Azure-wide outages on the service status card "
+     "(the public cloud only: not read on Azure Government or China). No token; nothing about you is sent."),
     ("triage", "aks_pod_check", "bool",
      "Check AKS clusters' pods each time Triage reads its cards (opening, Refresh, auto-refresh), as the AKS card's "
      "button does; slower with many clusters. Off: the card is grey until you press the button."),
@@ -169,6 +173,11 @@ SCHEMA = [
     ("triage", "secret_scan_max_vaults", "int",
      "The Secrets tab scans Key Vaults automatically up to this many vaults; above it, a Scan now button. Readiness "
      "reads at most this many and names the rest."),
+    ("triage", "big_scope_subscriptions", "int",
+     "A scope with more subscriptions than this gets a notice under the scope bar saying what that means for Triage, "
+     "costs and secrets, and how to narrow it; costs not saved on this machine in the last day wait for Read costs (Azure throttles them)."),
+    ("triage", "big_scope_resources", "int",
+     "The same notice for a scope with more resources than this, whatever its number of subscriptions."),
     ("graph", "auto", "bool",
      "Draw the dependency graph on every click. Off: a click checks only that resource (fast), "
      "and Show dependencies draws the graph."),
@@ -196,13 +205,24 @@ SCHEMA = [
      "or at its inverse or less (halved)."),
     ("cost", "spike_percent", "int", "Cost: a day at this share of the usual day or more (the median of the 7 before) is a spike."),
     ("vulnerabilities", "eol_warning_days", "int", "Security: an App Service runtime turns yellow this many days before its end of support."),
+    ("vulnerabilities", "model_retirement_warning_days", "int", "Azure OpenAI Details and Triage's AI model "
+     "retirements card: a deployment's model version turns yellow this many days before Azure retires it (red within 7), when "
+     "the deployment won't move to a newer version by itself."),
     ("network", "subnet_warning_percent", "int", "A subnet with this share of its usable IPs in use turns yellow."),
     ("network", "subnet_critical_percent", "int", "...and red at this share."),
+    ("network", "port_names", "names", "Network tab: your own names for ports, shown before the well-known ones "
+     "(one per line, a port or range = what it is, e.g. 9449 = Payments API)."),
     ("servicebus", "full_warning_percent", "int", "A Service Bus queue or topic this full (% of its maximum size) turns yellow."),
     ("servicebus", "full_critical_percent", "int", "...and red at this share; once full, senders are refused."),
     ("servicebus", "idle_minutes", "int",
      "A queue or subscription with messages waiting, and nothing sent to it or read from it for this many minutes, "
      "is flagged: its reader may be down. 0 turns it off."),
+    ("app_gateway", "errors_min", "int", "Application Gateway, API Management, Front Door, Container Apps and Azure OpenAI: 5xx "
+     "responses in the last hour count by their share only from this many (3 of 10 is noise, not 30% failing)."),
+    ("app_gateway", "errors_warning_percent", "int", "Its 5xx turn yellow at this share of its requests or more (with the minimum above)..."),
+    ("app_gateway", "errors_critical_percent", "int", "...and red at this share or more."),
+    ("app_gateway", "errors_warning_count", "int", "They also turn yellow at this many in the hour, whatever the share: at high volume 1% is many people."),
+    ("app_gateway", "errors_critical_count", "int", "...and red at this many."),
     ("audit", "keep_days", "int",
      "Access audit: keep its last result per scope on this machine this many days, so it opens at once with its age "
      "shown; Refresh reads it again. 0 keeps nothing. Readable only by you; Clear cached data removes it."),
@@ -235,6 +255,8 @@ SCHEMA = [
     ("aks", "hpa_overshoot_percent", "int", "An HPA metric at this share of its target or more means the request is too low (150 = 1.5×)."),
     ("aks", "pool_requests_percent", "int", "A node pool whose pods request this share of its allocatable CPU or memory has little room "
      "left: it and its nodes turn yellow, and it's a finding when the pool can't grow."),
+    ("aks", "plan_headroom_percent", "int", "Capacity planning's suggestions leave this much room above what a workload uses now, or "
+     "above the limit its pods were killed at."),
     ("aks", "restarts_warning", "int", "Container restarts from this many on are a warning; fewer are only shown."),
     ("aks", "leftover_hours", "int", "A Failed pod older than this many hours is left over (usually already replaced): listed apart on Workloads, "
      "and info rather than a warning on Check and the AKS card."),
@@ -290,6 +312,11 @@ SCHEMA = [
 ]
 
 
+def _port_names_ok(value):
+    return isinstance(value, dict) and all(
+        ports.span(k) and isinstance(v, str) and v.strip() and not isinstance(k, bool) for k, v in value.items())
+
+
 def _check_types(settings, where):
     for section, key, kind, _help in SCHEMA:
         value = settings[section][key] if section else settings[key]
@@ -303,6 +330,9 @@ def _check_types(settings, where):
         if kind == "ports" and not (isinstance(value, list) and all(
                 isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in value)):
             raise ConfigError(f"{where}: {label} must be a list of port numbers, 1 to 65535 (got {value!r}).")
+        if kind == "names" and not _port_names_ok(value):
+            raise ConfigError(f"{where}: {label} must map a port or range (1 to 65535) to its name, "
+                              f"like 9449: Payments API (got {value!r}).")
         if kind == "text" and not isinstance(value, str):
             raise ConfigError(f"{where}: {label} must be text (got {value!r}).")
         if isinstance(kind, tuple) and (isinstance(value, bool) or value not in kind):

@@ -471,6 +471,41 @@ def test_samples_can_be_only_one_http_code():
     assert "resultCode ==" not in src.samples_queries("GET /a", "api", "1h")[0]["query"]
 
 
+def test_measure_reads_the_5xx_split_while_the_counts_are_read(monkeypatch):
+    import threading
+    from healthconsole.core import investigate
+    from healthconsole.core.explore import appinsights as ai
+    split_started = threading.Event()
+    counts = {"requests/count": (400, 380), "requests/failed": (40, 2), "exceptions/count": (0, 0)}
+
+    def last_hour(c, rows):
+        assert split_started.wait(2), "the 5xx split waited for the counts"
+        return [(r, counts, None) for r in rows]
+    monkeypatch.setattr(ai, "last_hour", last_hour)
+    monkeypatch.setattr(ai, "server_errors", lambda c, rows: split_started.set() or {r["id"]: (3, None, {"502": 3}) for r in rows})
+    assert investigate.measure(FakeClient(), [{"id": APP}])[APP]["server_errors"] == 3
+
+
+def test_an_unread_component_shows_no_5xx_even_when_its_split_answered(monkeypatch):
+    from healthconsole.core import investigate
+    from healthconsole.core.explore import appinsights as ai
+    monkeypatch.setattr(ai, "last_hour", lambda c, rows: [(r, None, ArmError("refused", 403)) for r in rows])
+    monkeypatch.setattr(ai, "server_errors", lambda c, rows: {r["id"]: (3, None, {"502": 3}) for r in rows})
+    got = investigate.measure(FakeClient(), [{"id": APP}])[APP]
+    assert got["unread"] and got["server_errors"] is None and got["codes"] == {}
+
+
+@pytest.mark.parametrize("read", ["last_hour", "server_errors"])
+def test_component_metrics_are_read_up_to_the_connection_limit_at_once(read):
+    import threading
+    from healthconsole.core.explore import appinsights as ai
+    together = threading.Barrier(ai.METRICS_PARALLEL, timeout=2)  # fewer at once: the barrier breaks
+    rows = [{"id": APP.replace("shop-appi", f"appi-{n}")} for n in range(ai.METRICS_PARALLEL)]
+    client = FakeClient(gets={"/metrics": lambda params: together.wait() and None or {"value": []}})
+    found = getattr(ai, read)(client, rows)
+    assert len(found) == ai.METRICS_PARALLEL and ai.METRICS_PARALLEL >= 32
+
+
 def test_the_start_list_comes_at_once_and_each_batch_is_measured_on_its_own(monkeypatch):
     """424 components took 21 s to measure: the list shows A–Z first, then the page measures it a batch at a time."""
     quiet = APP.replace("shop-appi", "a-quiet-appi")

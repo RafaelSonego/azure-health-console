@@ -4,20 +4,34 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from .. import ids
-from ..arm import ArmError, kql_list
+from ..arm import ArmError, kql_list, unreadable
 from ..model import CRITICAL, HEALTHY, INFO, WARNING
+from . import scale_own, scale_rules
 
 NEAR_MAX = 0.8
 
 
-def _status(current, maximum):
-    if current is None or not maximum:
+def _status(current, maximum, minimum=None):
+    """Red at the maximum, yellow near it; a minimum as high as the maximum is a fixed size, not a limit reached."""
+    if current is None or not maximum or fixed(minimum, maximum):
         return INFO
     if current >= maximum:
         return CRITICAL
     if current >= NEAR_MAX * maximum:
         return WARNING
     return HEALTHY
+
+
+def fixed(minimum, maximum):
+    return isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and 0 < maximum <= minimum
+
+
+def _fixed_note(item):
+    """Says why a fixed size has no colour, so "3 of max 3" doesn't read as a limit reached."""
+    if fixed(item.get("min"), item.get("max")):
+        item["detail"] = (f"{item['detail']} Its minimum is also its maximum, so it stays at {item['max']}: "
+                          "a fixed size, not a limit reached.").strip()
+    return item
 
 
 def autoscale_settings(client, target_ids):
@@ -40,23 +54,7 @@ def _capacity(row):
     return int(capacity) if isinstance(capacity, (int, float)) else None
 
 
-GATEWAY = "microsoft.network/applicationgateways"
 UNITS_PER_INSTANCE = 10  # Azure: one v2 instance is about 10 capacity units (FixedBillableCapacityUnits = min x 10)
-
-
-def _gateway_item(row, name):
-    """An Application Gateway's own scale (properties.autoscaleConfiguration, else properties.sku.capacity): it uses
-    no autoscale setting and its top-level sku is empty. None for any other resource."""
-    props = row.get("properties") or {}
-    auto, sku = props.get("autoscaleConfiguration") or {}, props.get("sku") or {}
-    if auto:
-        low, high = auto.get("minCapacity"), auto.get("maxCapacity")
-        return {"kind": "autoscale (built in)", "name": name, "current": None, "min": low, "max": high, "status": INFO,
-                "detail": f"{sku.get('tier') or 'v2'} autoscales between {low} and {high if high else 'no set maximum'} instances."}
-    if isinstance(sku.get("capacity"), (int, float)):
-        return {"kind": "fixed", "name": name, "current": int(sku["capacity"]), "min": None, "max": None, "status": INFO,
-                "detail": f"{sku.get('tier') or ''} runs a fixed {int(sku['capacity'])} instance(s); no autoscale.".strip()}
-    return None
 
 
 def gateway_instances(client, resource_id, now=None):
@@ -73,7 +71,7 @@ def gateway_instances(client, resource_id, now=None):
 
 
 def items_for(row, settings):
-    """Scaling facts for one resource row (with properties and sku). Works for any type."""
+    """Scaling facts for one resource row (with id, type, kind, properties and sku). Works for any type."""
     items = []
     current = _capacity(row)
     for setting in settings:
@@ -82,33 +80,42 @@ def items_for(row, settings):
         minima = [int((p.get("capacity") or {}).get("minimum") or 0) for p in profiles]
         highest = max(maxima) if maxima else None
         enabled = setting.get("enabled") is not False
-        status = _status(current, highest) if enabled else WARNING
+        status = _status(current, highest, min(minima) if minima else None) if enabled else WARNING
         detail = ("Autoscale is disabled." if not enabled else
                   f"{len(profiles)} profile(s); highest maximum across profiles {highest}.")
         items.append({"kind": "autoscale", "name": setting.get("name"), "current": current,
-                      "min": min(minima) if minima else None, "max": highest,
-                      "status": status, "detail": detail})
+                      "min": min(minima) if minima else None, "max": highest, "status": status, "detail": detail,
+                      "profiles": scale_rules.profiles(setting, row.get("id") or "")})
 
     props = row.get("properties") or {}
-    if not settings and (row.get("type") or "").lower() == GATEWAY:
-        item = _gateway_item(row, ids.name_of(row.get("id") or ""))
-        if item:
-            items.append(item)
+    for own in scale_own.items(row, ids.name_of(row.get("id") or "")):
+        items.append({**own, "status": _status(own["current"], own["max"], own["min"]) if own["current"] is not None
+                      else own["status"]})
     for pool in props.get("agentPoolProfiles") or []:
         autoscale = bool(pool.get("enableAutoScaling"))
         count, maximum = pool.get("count"), pool.get("maxCount")
         if autoscale:
-            status = _status(count, maximum)
-            detail = f"{pool.get('vmSize')}, autoscaler {pool.get('minCount')}–{maximum}"
+            status, detail = _status(count, maximum, pool.get("minCount")), _pool_role(pool)
         else:
             # A system pool may legitimately run fixed-size; user pools can't absorb a peak without it.
             status = WARNING if pool.get("mode") != "System" else INFO
-            detail = f"{pool.get('vmSize')}, autoscaling disabled ({pool.get('mode')} pool)"
+            detail = f"{_pool_role(pool)}; autoscaling disabled"
         if (pool.get("powerState") or {}).get("code") == "Stopped":
             status, detail = WARNING, detail + "; pool is stopped"
         items.append({"kind": "node pool", "name": pool.get("name"), "current": count,
                       "min": pool.get("minCount"), "max": maximum, "status": status, "detail": detail})
-    return items
+    return [_fixed_note(item) for item in items]
+
+
+def _pool_role(pool):
+    """"D16, system pool: runs Kubernetes' own pods …" or "user pool: runs your workloads", plus Spot when it is."""
+    role = ("system pool: runs Kubernetes' own pods (and workloads, unless tainted)" if pool.get("mode") == "System"
+            else "user pool: runs your workloads")
+    spot = "; Spot: Azure may take its nodes back" if pool.get("scaleSetPriority") == "Spot" else ""
+    return ", ".join(filter(None, [pool.get("vmSize"), role])) + spot
+
+
+COLUMNS = "id, name, type=tolower(type), kind, sku, properties"
 
 
 def scaling(client, resource_id):
@@ -117,18 +124,19 @@ def scaling(client, resource_id):
     errors = []
     try:
         rows = client.query(f"Resources | where tolower(id) == {json.dumps(target)}"
-                            " | project id, type=tolower(type), sku, properties")
+                            f" | project {COLUMNS}")
     except ArmError as error:
         return {"items": [], "errors": [str(error)]}
     if not rows:
-        return {"items": [], "errors": ["Resource not readable."]}
+        return {"items": [], "errors": [unreadable(client, resource_id)]}
     row = rows[0]
-    subject = row
+    subject, own = row, []
     note = ""
-    if row["type"] == "microsoft.web/sites":
+    if row["type"] == scale_own.SITE:
         plan_id = ((row.get("properties") or {}).get("serverFarmId") or "").lower()
         plans = client.query(f"Resources | where tolower(id) == {json.dumps(plan_id)}"
-                             " | project id, type=tolower(type), sku, properties") if plan_id else []
+                             f" | project {COLUMNS}") if plan_id else []
+        own = scale_own.site(row, plans[0] if plans else None)
         if plans:
             subject = plans[0]
             note = f"Capacity comes from its App Service plan, {ids.name_of(plan_id)}."
@@ -136,7 +144,7 @@ def scaling(client, resource_id):
         settings = autoscale_settings(client, [subject["id"]]).get(subject["id"].lower(), [])
     except ArmError as error:
         settings, errors = [], [f"autoscale: {error}"]
-    items = items_for(subject, settings)
+    items = own + items_for(subject, settings)
     for item in items:
         if item["kind"] == "autoscale (built in)":
             try:
@@ -145,11 +153,11 @@ def scaling(client, resource_id):
                 errors.append(f"capacity units: {str(error).splitlines()[0][:200]}")
                 continue
             if current is not None:
-                item.update(current=current, status=_status(peak, item["max"]),
+                item.update(current=current, status=_status(peak, item["max"], item["min"]),
                             detail=f"{item['detail']} About {current} now, {peak} at most in the last hour: estimated from "
                                    f"capacity units (Azure reports no instance count; one instance is about {UNITS_PER_INSTANCE}).")
     if not items and _capacity(subject) is not None:
-        items.append({"kind": "fixed", "name": ids.name_of(subject["id"]), "current": _capacity(subject),
-                      "min": None, "max": None, "status": INFO,
-                      "detail": "No autoscale setting: capacity is fixed at the SKU's instance count."})
+        sku = (subject.get("sku") or {}).get("name")
+        items.append(scale_own.item("fixed", ids.name_of(subject["id"]), _capacity(subject), detail=(
+            f"Nothing scales it: capacity stays at {_capacity(subject)}{f' ({sku})' if sku else ''} until someone changes it.")))
     return {"items": items, "note": note, "errors": errors}

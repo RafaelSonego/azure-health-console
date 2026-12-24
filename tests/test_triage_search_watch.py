@@ -240,6 +240,10 @@ def test_service_status_feed_can_be_off_and_its_failure_is_a_note_not_an_error(m
     client = FakeClient(query_handlers=[("ServiceHealthResources", lambda q: [_sh("Storage down", "ServiceIssue")])])
     assert [i["name"] for i in triage._service_health(client, [SUB], "", {"azure_status_feed": False})] == ["Storage down"]
     assert calls == []
+    from healthconsole.core import clouds
+    monkeypatch.setitem(clouds.ACTIVE, "name", "AzureUSGovernment")  # the public feed says nothing about other clouds
+    assert [i["name"] for i in triage._service_health(client, [SUB], "", {})] == ["Storage down"] and calls == []
+    monkeypatch.setitem(clouds.ACTIVE, "name", "AzureCloud")
     result = triage.triage(client, [SUB], {"changes_hours": 1, "include_system_changes": False}, cards={"service_health"})
     card = result["cards"][0]
     assert card["error"] is None and [i["name"] for i in card["items"]] == ["Storage down"]
@@ -287,6 +291,14 @@ def test_browse_filter_tells_web_apps_from_function_apps():
     client = FakeClient(query_handlers=[("order by name asc", lambda kql: rows)])
     names = lambda text: sorted(r["name"] for r in inventory.find_resources(client, text, [SUB])["resources"])  # noqa: E731
     assert names("web app") == ["shop"]
+    assert names("logic app") == ["flow"] and names("logic app (standard)") == ["flow"]
+    inventory.find_resources(client, "logic app", [SUB])
+    kql = client.queries[-1]  # both products asked for, the sites by kind so other sites can't fill the limit
+    assert '"microsoft.logic/workflows"' in kql and "(type =~ 'microsoft.web/sites' and ((kind contains 'workflowapp')))" in kql
+    inventory.find_resources(client, "function app", [SUB])
+    assert "kind contains 'functionapp' and kind !contains 'workflowapp'" in client.queries[-1]
+    inventory.find_resources(client, "app service", [SUB])
+    assert '"microsoft.web/sites"' in client.queries[-1] and "kind contains" not in client.queries[-1]  # every site
     assert names("webapp") == ["webapp-sync-func"]  # still found by its own name
     assert names("function app") == ["jobs", "webapp-sync-func"]
     assert names("logic app") == ["flow"]

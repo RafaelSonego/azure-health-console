@@ -13,9 +13,12 @@ for an email or a chat.
   of a scope is kept on this machine (`cache_dir`, readable only by you); the first comparison is ready a day after the
   first one. **Clear cached data** removes them.
 - **Cost:** this month, where it's heading at its rate so far against last month, the last 7 days against the 7 before,
-  30 days by day, the top subscriptions and every budget on them (spent and forecast). When the 7-day change includes
+  30 days by day, the top subscriptions and every budget on them (spent and forecast; one read per subscription,
+  16 at once). When the 7-day change includes
   the 1st of the month and that day stands out, the card says so: reservations, Marketplace and similar monthly
-  charges are booked on the 1st.
+  charges are booked on the 1st. With more than 30 subscriptions in scope and some costs not saved in the last
+  day (and no management group to read them all at once), the card waits for **Read costs**, as Cost → Spend does
+  ([Cost](cost.md) says how saved costs count).
 - **Security:** a tile per area of Security's checks, the first warnings, and Defender's vulnerability totals with the
   resources to fix first (reachable from the internet, then running, then CVSS).
 - **Readiness:** the last full report for the scope, or Readiness's quick checks (scaling, vCPU quota, subnets, single

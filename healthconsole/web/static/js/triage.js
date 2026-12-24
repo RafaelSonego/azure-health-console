@@ -76,6 +76,7 @@ async function loadTriage(options = {}) {
     loadServiceNowCards(scope);
     loadMonitorCards(scope);
     loadAppInsightsCard(scope);
+    loadAiModelsCard(scope);
   } catch (error) {
     if (token !== state.triageToken) return;
     if (previous && options.inPlace) $("triage-meta").innerHTML = `${esc(state.triageMetaText || "")} · <span class="stale">refresh failed: ${esc(error.message)}</span>`;
@@ -157,6 +158,11 @@ function cardRowHtml({ pill, title, links = "", where = "", body = "", actions =
 const externalIcon = (url, title) => (url ? `<a class="portal-link" href="${safeHref(url)}" target="_blank" rel="noopener" title="${esc(title)}">↗</a>` : "");
 const toolLinkIcon = (url, label) => externalIcon(url, `Open in ${label}`);
 
+// A row's own list under its detail (an AI account's deployments), each line with its colour.
+function itemLinesHtml(lines) {
+  return (lines || []).length ? `<ul class="item-lines">${lines.map((l) => `<li>${pill(l.status)} ${esc(l.text)}</li>`).join("")}</ul>` : "";
+}
+
 // An alerting resource's alert names, folded when there are several.
 function alertNamesHtml(names) {
   if (!(names || []).length) return "";
@@ -232,7 +238,7 @@ function renderCard(card, marks = null) {
     return cardRowHtml({ cls: `${item.id ? "" : "static"} ${fresh ? "is-new" : ""}`, attrs: open,
       pill: itemPill(item), title: `<strong>${esc(item.name)}</strong>`, where: esc(where),
       links: ` ${portalLinkHtml(item.id)}${item.link ? itemLinkHtml(item.link) : ""}${fresh ? ` <span class="new-chip" title="Not listed at the previous refresh (${esc(marks.since)})">new</span>` : ""}`,
-      body: `<div>${escTimes(item.detail)}</div>${alertNamesHtml(item.names)}
+      body: `<div>${escTimes(item.detail)}</div>${itemLinesHtml(item.lines)}${alertNamesHtml(item.names)}
         ${item.changed ? `<div class="changed" title="${esc(new Date(item.changed.at).toLocaleString())}">↻ ${esc(item.changed.text)} · ${esc(dayTime(item.changed.at))}</div>` : ""}`,
       actions: item.id ? [browseButtonHtml(), diag.button, watchButton({ id: item.id, name: item.name, kind: "resource" })] : [],
       after: diag.box });
@@ -449,7 +455,7 @@ function renderTriageSummary() {
     : at ? ` The pod check${at} found no problem in ${clusters} cluster(s); pods may have changed since: Check again on the AKS clusters card.`
     : ` The pod check found no problem in ${clusters} cluster(s).`;
   $("triage-summary").textContent = (problems.length
-    ? `${problems.length} problem(s) need attention${critical ? `, ${critical} critical` : ""}, in ${data.cards.filter((c) => c.status).length} of ${data.cards.length} areas below. More cards (App Insights, ServiceNow, monitoring tools) may add to it as they load.`
+    ? `${problems.length} problem(s) need attention${critical ? `, ${critical} critical` : ""}, in ${data.cards.filter((c) => c.status).length} of ${data.cards.length} areas below. More cards (App Insights, AI model retirements, ServiceNow, monitoring tools) may add to it as they load.`
     : `No problems in ${data.subscriptions} subscription(s) across ${data.cards.length} areas${clusters && (!done || at) ? " that were read" : ""}; cards still loading may add some.`) + pods;
 }
 

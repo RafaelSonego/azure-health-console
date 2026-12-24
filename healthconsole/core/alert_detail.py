@@ -2,6 +2,8 @@
 signals and its timeline. Read from the alert's own Resource Graph row (`properties.context`), so it costs no call."""
 import re
 
+from .clouds import ACTIVE
+
 # KQL projected next to an alert's essentials (`e`): its ID, rule, and the first criterion that fired.
 FIELDS = (" alert_id=id, rule=tostring(e.alertRule), signal=tostring(e.signalType), description=tostring(e.description),"
           " criterion=properties.context.context.condition.allOf[0],"
@@ -9,7 +11,7 @@ FIELDS = (" alert_id=id, rule=tostring(e.alertRule), signal=tostring(e.signalTyp
 OPERATORS = {"greaterthan": ">", "greaterthanorequal": "≥", "lessthan": "<", "lessthanorequal": "≤", "equals": "=",
              "notequals": "≠", "greaterorlessthan": "outside"}
 DURATION = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$", re.I)
-PORTAL = re.compile(r"^https://portal\.azure\.com[/#]", re.I)
+PORTAL = re.compile(rf"^https://{re.escape(ACTIVE['portal'])}[/#]", re.I)
 
 
 def duration_parts(text):
@@ -31,12 +33,12 @@ def duration(text):
                                       f"{minutes} min" if minutes else "", f"{seconds:g} s" if seconds else "") if part)
 
 
-def _number(value):
+def number(value):
     try:
-        number = float(value)
+        figure = float(value)
     except (TypeError, ValueError):
         return str(value) if value not in (None, "") else ""
-    return f"{number:,.0f}" if number == int(number) else f"{number:,.2f}".rstrip("0").rstrip(".")
+    return f"{figure:,.0f}" if figure == int(figure) else f"{figure:,.2f}".rstrip("0").rstrip(".")
 
 
 def condition(criterion, window=""):
@@ -50,7 +52,7 @@ def condition(criterion, window=""):
     if not what:
         return ""
     operator = OPERATORS.get(str(criterion.get("operator") or "").lower(), criterion.get("operator") or "")
-    value, threshold = _number(criterion.get("metricValue")), _number(criterion.get("threshold"))
+    value, threshold = number(criterion.get("metricValue")), number(criterion.get("threshold"))
     text = f"{what} was {value}" if value else what
     if operator and threshold:
         text += f", alert when {operator} {threshold}"

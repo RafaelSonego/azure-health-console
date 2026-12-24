@@ -3,45 +3,19 @@ Kubernetes side is the kind cluster (its pools come from cluster/fake_cluster.py
 import re
 from datetime import datetime, timedelta, timezone
 
-from . import kql
+from . import (apim, appconfig, apps, automation, backup, capacity, compute, containers, managed_redis, cosmos, databricks, directory, edge, factory, openai,
+               event_hubs, gateway, kql, monitoring, network, registry, scale, sql, storage, streaming, vault)
+from .base import (AUTOSCALE, CLUSTER, DANA, DEGRADED_NODE_INDEX, JOBS_MI, LOCATION, LOGS_WORKSPACE, NODE_RG, PIPELINE_SP, RG,  # noqa: F401
+                   STORAGE_ADMINS, SUB, SUBSCRIPTION_ID, SUBSCRIPTION_NAME, TAGS, TENANT_ID, TENANT_NAME, TERRAFORM_SP, USER_NAME,
+                   USER_OID, resource, rid)
 from .cluster.fake_cluster import IMAGE, POOLS, node_names
-
-TENANT_ID = "7d0c3e10-5a1b-4c2d-9e8f-0a1b2c3d4e5f"
-TENANT_NAME = "Contoso Demo"
-SUBSCRIPTION_ID = "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
-SUBSCRIPTION_NAME = "demo-prod-001"
-USER_OID = "0a9b8c7d-6e5f-4a3b-2c1d-0e9f8a7b6c5d"
-USER_NAME = "demo.user@contoso.example"
-LOCATION = "canadacentral"
-RG = "demo-shop-rg"
-CLUSTER = "demo-shop-aks"
-NODE_RG = f"MC_{RG}_{CLUSTER}_{LOCATION}"
-# The node Azure flags as on a degraded host, with a redeploy date ahead (Nodes → Azure host events).
-DEGRADED_NODE_INDEX = 4
-
-SUB = f"/subscriptions/{SUBSCRIPTION_ID}"
-TAGS = {"workload": "shop", "env": "prod", "costcenter": "1234567"}
-AUTOSCALE = {"system": (3, 5), "web": (5, 22), "orders": (8, 14), "catalog": (7, 17), "reports": (3, 5),
-             "search": (3, 6), "gpu": (1, 5)}
 
 
 class Unknown(Exception):
     """A request the scenario has no answer for yet."""
 
 
-def rid(group, provider, name):
-    return f"{SUB}/resourceGroups/{group}/providers/{provider}/{name}"
-
-
-def _resource(group, provider, name, kind=None, properties=None, sku=None, tags=None):
-    return {"id": rid(group, provider, name), "name": name, "type": provider.lower(), "location": LOCATION,
-            "resourceGroup": group.lower(), "subscriptionId": SUBSCRIPTION_ID, "tenantId": TENANT_ID,
-            "kind": kind or "", "tags": TAGS if tags is None else tags, "sku": sku, "properties": properties or {},
-            "identity": None, "zones": None, "managedBy": ""}
-
-
-WORKSPACE_ID = rid(RG, "Microsoft.OperationalInsights/workspaces", "demo-shop-logs")
-VNET_ID = rid(RG, "Microsoft.Network/virtualNetworks", "demo-shop-vnet")
+WORKSPACE_ID = LOGS_WORKSPACE
 CLUSTER_ID = rid(RG, "Microsoft.ContainerService/managedClusters", CLUSTER)
 
 
@@ -58,7 +32,7 @@ def _pool_profiles():
             "osSKU": "Ubuntu", "maxPods": max_pods, "enableAutoScaling": True, "minCount": low, "maxCount": high,
             "availabilityZones": list(zones), "orchestratorVersion": "1.36.3", "currentOrchestratorVersion": "1.36.3",
             "nodeImageVersion": IMAGE, "provisioningState": "Succeeded", "powerState": {"code": "Running"},
-            "type": "VirtualMachineScaleSets", "vnetSubnetID": f"{VNET_ID}/subnets/aks-nodes",
+            "type": "VirtualMachineScaleSets", "vnetSubnetID": network.NODES_SUBNET,
             "nodeTaints": ["sku=gpu:NoSchedule"] if pool == "gpu" else None,
         })
     profiles.append({**profiles[-1], "name": KIND_POOL, "count": 1, "vmSize": KIND_SIZE, "maxPods": 110,
@@ -67,12 +41,25 @@ def _pool_profiles():
     return profiles
 
 
+OIDC_ISSUER = f"https://canadacentral.oic.prod-aks.azure.com/{TENANT_ID}/4d5e6f70-8192-4a3b-9c4d-5e6f70819203/"
+AKS_IDENTITY_ID = rid(RG, "Microsoft.ManagedIdentity/userAssignedIdentities", "demo-shop-aks-identity")
+FEDERATED = [{"name": "orders-api", "properties": {"issuer": OIDC_ISSUER, "subject": "system:serviceaccount:shop:orders-api",
+                                                   "audiences": ["api://AzureADTokenExchange"]}},
+             {"name": "shop-prod-deploy", "properties": {"issuer": "https://vstoken.dev.azure.com/0a1b2c3d",
+                                                         "subject": "sc://contoso/shop/shop-prod-deploy",
+                                                         "audiences": ["api://AzureADTokenExchange"]}}]
+
+
 def _cluster():
     properties = {
         "provisioningState": "Succeeded", "powerState": {"code": "Running"}, "kubernetesVersion": "1.36.3",
         "currentKubernetesVersion": "1.36.3", "dnsPrefix": "demo-shop", "fqdn": "127.0.0.1",
         "azurePortalFQDN": "", "nodeResourceGroup": NODE_RG, "enableRBAC": True,
         "agentPoolProfiles": _pool_profiles(),
+        "autoScalerProfile": {"scan-interval": "10s", "scale-down-delay-after-add": "10m", "scale-down-unneeded-time": "10m",
+                              "scale-down-utilization-threshold": "0.5", "expander": "least-waste",
+                              "max-node-provision-time": "15m", "skip-nodes-with-system-pods": "true",
+                              "balance-similar-node-groups": "false"},
         "addonProfiles": {"omsagent": {"enabled": True, "config": {"logAnalyticsWorkspaceResourceID": WORKSPACE_ID}},
                           "azureKeyvaultSecretsProvider": {"enabled": False}},
         "aadProfile": {"managed": True, "enableAzureRBAC": True, "tenantID": TENANT_ID},
@@ -82,9 +69,11 @@ def _cluster():
         "autoUpgradeProfile": {"upgradeChannel": "patch", "nodeOSUpgradeChannel": "NodeImage"},
         "apiServerAccessProfile": {"enablePrivateCluster": False},
         "securityProfile": {"defender": {"securityMonitoring": {"enabled": True}}},
+        "identityProfile": registry.kubelet_identity(),
+        "oidcIssuerProfile": {"enabled": True, "issuerURL": OIDC_ISSUER},
     }
-    return _resource(RG, "Microsoft.ContainerService/managedClusters", CLUSTER, kind="Base",
-                     sku={"name": "Base", "tier": "Standard"}, properties=properties)
+    return resource(RG, "Microsoft.ContainerService/managedClusters", CLUSTER, kind="Base",
+                    sku={"name": "Base", "tier": "Standard"}, properties=properties)
 
 
 def _node_sets():
@@ -95,8 +84,9 @@ def _node_sets():
         set_id = rid(NODE_RG, "Microsoft.Compute/virtualMachineScaleSets", scale_set)
         size, count = (POOLS[pool][0], POOLS[pool][5]) if pool in POOLS else (KIND_SIZE, 1)
         if set_id not in instances:
-            sets.append({**_resource(NODE_RG, "Microsoft.Compute/virtualMachineScaleSets", scale_set,
-                                     sku={"name": size, "capacity": count}, tags={"aks-managed-poolName": pool}),
+            sets.append({**resource(NODE_RG, "Microsoft.Compute/virtualMachineScaleSets", scale_set,
+                                    sku={"name": size, "capacity": count}, tags={"aks-managed-poolName": pool},
+                                    properties=network.scale_set_properties()),
                          "id": set_id})
             instances[set_id] = []
         index = len(instances[set_id])
@@ -112,28 +102,45 @@ NODE_SETS, NODE_INSTANCES = _node_sets()
 
 RESOURCES = [
     _cluster(),
-    _resource(RG, "Microsoft.OperationalInsights/workspaces", "demo-shop-logs",
-              properties={"provisioningState": "Succeeded", "retentionInDays": 30, "sku": {"name": "PerGB2018"},
-                          "customerId": "5c4b3a29-1807-4f6e-8d5c-4b3a29180716"}),
-    _resource(RG, "Microsoft.Network/virtualNetworks", "demo-shop-vnet", properties={
-        "provisioningState": "Succeeded", "addressSpace": {"addressPrefixes": ["10.40.0.0/16"]},
-        "subnets": [{"name": "aks-nodes", "id": f"{VNET_ID}/subnets/aks-nodes",
-                     "properties": {"addressPrefix": "10.40.0.0/22", "provisioningState": "Succeeded"}}]}),
-    _resource(RG, "Microsoft.ContainerRegistry/registries", "demoshopacr", sku={"name": "Premium", "tier": "Premium"},
-              properties={"provisioningState": "Succeeded", "loginServer": "demoshopacr.azurecr.io",
-                          "adminUserEnabled": False, "publicNetworkAccess": "Enabled"}),
-    _resource(RG, "Microsoft.KeyVault/vaults", "demo-shop-kv", properties={
+    *network.RESOURCES,
+    *apps.RESOURCES,
+    *scale.RESOURCES,
+    *containers.RESOURCES,
+    *openai.RESOURCES,
+    *registry.RESOURCES,
+    *factory.RESOURCES,
+    *databricks.RESOURCES,
+    *backup.RESOURCES,
+    *compute.RESOURCES,
+    *managed_redis.RESOURCES,
+    *automation.RESOURCES,
+    *appconfig.RESOURCES,
+    *streaming.RESOURCES,
+    *edge.RESOURCES,
+    *gateway.RESOURCES,
+    *monitoring.RESOURCES,
+    *cosmos.RESOURCES,
+    *sql.RESOURCES,
+    *apim.RESOURCES,
+    resource(RG, "Microsoft.OperationalInsights/workspaces", "demo-shop-logs",
+             properties={"provisioningState": "Succeeded", "retentionInDays": 30, "sku": {"name": "PerGB2018"},
+                         "workspaceCapping": {"dailyQuotaGb": 5, "dataIngestionStatus": "ApproachingQuota"},
+                         "customerId": "5c4b3a29-1807-4f6e-8d5c-4b3a29180716", "publicNetworkAccessForIngestion": "Enabled",
+                         "publicNetworkAccessForQuery": "Enabled", **edge.in_scope("logs")}),
+    resource(RG, "Microsoft.KeyVault/vaults", "demo-shop-kv", properties={
         "provisioningState": "Succeeded", "enableRbacAuthorization": True, "enableSoftDelete": True,
         "enablePurgeProtection": True, "publicNetworkAccess": "Enabled", "tenantId": TENANT_ID,
-        "vaultUri": "https://demo-shop-kv.vault.azure.net/", "sku": {"family": "A", "name": "standard"}}),
-    _resource(RG, "Microsoft.ManagedIdentity/userAssignedIdentities", "demo-shop-aks-identity", properties={
+        "vaultUri": "https://demo-shop-kv.vault.azure.net/", "sku": {"family": "A", "name": "standard"},
+        "accessPolicies": vault.POLICIES}),
+    resource(RG, "Microsoft.ManagedIdentity/userAssignedIdentities", "demo-shop-aks-identity", properties={
         "principalId": "6b5a4938-2716-4e5d-9c8b-7a6948372615", "clientId": "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9",
         "tenantId": TENANT_ID}),
-    _resource(RG, "Microsoft.ServiceBus/namespaces", "demo-shop-bus", sku={"name": "Standard", "tier": "Standard"},
-              properties={"provisioningState": "Succeeded", "status": "Active", "minimumTlsVersion": "1.2",
-                          "publicNetworkAccess": "Enabled", "disableLocalAuth": True}),
-    _resource(RG, "Microsoft.Network/publicIPAddresses", "demo-shop-ingress-ip", sku={"name": "Standard"},
-              properties={"provisioningState": "Failed", "publicIPAllocationMethod": "Static"}),  # a deployment that failed
+    resource(RG, "Microsoft.ManagedIdentity/userAssignedIdentities", "demo-old-deploy-id", properties={
+        "principalId": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", "clientId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a0b",
+        "tenantId": TENANT_ID}),
+    resource(RG, "Microsoft.ServiceBus/namespaces", "demo-shop-bus", sku={"name": "Standard", "tier": "Standard"},
+             properties={"provisioningState": "Succeeded", "status": "Active", "minimumTlsVersion": "1.2",
+                         "publicNetworkAccess": "Enabled", "disableLocalAuth": True}),
 ] + NODE_SETS
 
 # One alert still firing on the cluster, so Triage's Fired alerts card has something to show.
@@ -160,8 +167,14 @@ HEALTH = [{"id": f"{target}/providers/Microsoft.ResourceHealth/availabilityStatu
                           "summary": f"There aren't any known Azure platform problems affecting this {what}."}}
           for set_id, vms in NODE_INSTANCES.items()
           for target, what in [(set_id, "virtual machine scale set")] + [(vm["id"], "virtual machine") for vm in vms]]
-TABLES = {"resources": RESOURCES, "resourcecontainers": CONTAINERS, "healthresources": HEALTH,
-          "alertsmanagementresources": ALERTS}
+# One app on the shop's plan is degraded, so the plan's What runs on it card has a problem to show.
+HEALTH.append({**HEALTH[0], "id": f"{network.JOBS_ID}/providers/Microsoft.ResourceHealth/availabilityStatuses/current",
+               "properties": {"targetResourceId": network.JOBS_ID, "availabilityState": "Degraded", "occurredTime": "2026-12-16T08:00:00Z",
+                              "summary": "Some requests to this app are failing because an instance is restarting."}})
+TABLES = {"resources": RESOURCES, "resourcecontainers": CONTAINERS, "healthresources": HEALTH, "resourcechanges": network.CHANGES,
+          "alertsmanagementresources": ALERTS + backup.ALERTS + monitoring.ALERTS, "insightsresources": edge.INSIGHTS, "advisorresources": cosmos.ADVISOR,
+          "securityresources": [], "authorizationresources": registry.ASSIGNMENTS,
+          "recoveryservicesresources": backup.records(), "patchassessmentresources": compute.PATCHES}
 BY_ID = {r["id"].lower(): r for r in RESOURCES + CONTAINERS}
 
 
@@ -189,8 +202,27 @@ def _iso(when):
 
 def _degraded():
     """The node on a degraded host, and its scale set."""
-    node = [v for vs in NODE_INSTANCES.values() for v in vs][DEGRADED_NODE_INDEX]
+    node = _nodes()[DEGRADED_NODE_INDEX]
     return node, node["id"].rsplit("/virtualMachines/", 1)[0]
+
+
+def _nodes():
+    return [vm for vms in NODE_INSTANCES.values() for vm in vms]
+
+
+def _backends():
+    """Every node's IP behind the cluster's load balancer, the one on a degraded host failing its probe."""
+    degraded = _degraded()[0]
+    return [(network.node_address(i), vm is degraded) for i, vm in enumerate(_nodes())]
+
+
+def _node_network(lowered):
+    """A node scale set's NIC list, each instance numbered across every pool as the load balancer sees it."""
+    set_id = next((k for k in NODE_INSTANCES if f"{k.lower()}/networkinterfaces" == lowered), None)
+    if set_id is None:
+        return None
+    index = {vm["id"]: i for i, vm in enumerate(_nodes())}
+    return network.instance_nics(set_id, [(vm["instanceId"], index[vm["id"]]) for vm in NODE_INSTANCES[set_id]])
 
 
 def _host_events(resource_uri):
@@ -241,12 +273,35 @@ def _health_history(set_id):
 PROVIDER_VERSIONS = {
     "Microsoft.ContainerService": {"managedClusters": "2025-08-01"},
     "Microsoft.OperationalInsights": {"workspaces": "2025-02-01"},
-    "Microsoft.Network": {"virtualNetworks": "2024-07-01"},
+    "Microsoft.Insights": {"metricAlerts": "2018-03-01", "actionGroups": "2023-01-01", "components": "2020-02-02"},
+    "Microsoft.AlertsManagement": {"smartDetectorAlertRules": "2021-04-01", "actionRules": "2021-08-08"},
+    "Microsoft.Network": {"virtualNetworks": "2024-07-01", "privateEndpoints": "2024-07-01", "applicationGateways": "2024-07-01",
+                          "publicIPAddresses": "2024-07-01",
+                          "ApplicationGatewayWebApplicationFirewallPolicies": "2024-07-01"},
     "Microsoft.ContainerRegistry": {"registries": "2025-04-01"},
+    "Microsoft.CognitiveServices": {"accounts": "2024-10-01"},
+    "Microsoft.App": {"containerApps": "2025-07-01", "managedEnvironments": "2025-07-01", "jobs": "2025-07-01"},
     "Microsoft.KeyVault": {"vaults": "2024-11-01"},
     "Microsoft.ManagedIdentity": {"userAssignedIdentities": "2024-11-30"},
-    "Microsoft.Compute": {"virtualMachineScaleSets": "2024-07-01"},
+    "Microsoft.Compute": {"virtualMachineScaleSets": "2024-07-01", "virtualMachines": "2024-07-01", "disks": "2024-03-02",
+                          "snapshots": "2024-03-02"},
     "Microsoft.ServiceBus": {"namespaces": "2021-11-01"},
+    "Microsoft.EventHub": {"namespaces": "2024-01-01"},
+    "Microsoft.Storage": {"storageAccounts": "2025-01-01"},
+    "Microsoft.Cache": {"redis": "2024-11-01", "redisEnterprise": "2025-07-01"},
+    "Microsoft.Automation": {"automationAccounts": "2024-10-23"},
+    "Microsoft.AppConfiguration": {"configurationStores": "2024-06-01"},
+    "Microsoft.StreamAnalytics": {"streamingjobs": "2020-03-01"},
+    "Microsoft.Search": {"searchServices": "2025-05-01"},
+    "Microsoft.DocumentDB": {"databaseAccounts": "2024-11-15"},
+    "Microsoft.ApiManagement": {"service": "2024-05-01"},
+    "Microsoft.Cdn": {"profiles": "2024-02-01"},
+    "Microsoft.Sql": {"servers": "2023-08-01", "servers/databases": "2023-08-01", "servers/elasticPools": "2023-08-01"},
+    "Microsoft.Web": {"sites": "2024-04-01", "connections": "2016-06-01"},
+    "Microsoft.DataFactory": {"factories": "2018-06-01"},
+    "Microsoft.Databricks": {"workspaces": "2024-05-01"},
+    "Microsoft.RecoveryServices": {"vaults": "2025-02-01"},
+    "Microsoft.Logic": {"workflows": "2019-05-01"},
 }
 BUS_ID = rid(RG, "Microsoft.ServiceBus/namespaces", "demo-shop-bus")
 
@@ -301,22 +356,40 @@ def arm_get(path, query):
     if lowered.endswith("/virtualmachines") and lowered[:-len("/virtualmachines")] in {k.lower() for k in NODE_INSTANCES}:
         return {"value": next(v for k, v in NODE_INSTANCES.items() if k.lower() == lowered[:-len("/virtualmachines")])}
     if lowered.endswith("/providers/microsoft.authorization/roleassignments") and lowered.startswith(SUB.lower()):
-        return {"value": [_reader_assignment()]}
+        return {"value": [_reader_assignment(), *_app_assignments(), *_config_assignments()]}
     if lowered == "/providers/microsoft.authorization/roledefinitions":
-        return {"value": [{"id": f"/providers/Microsoft.Authorization/roleDefinitions/{READER_ROLE}", "name": READER_ROLE,
-                           "properties": {"roleName": "Reader", "type": "BuiltInRole",
-                                          "permissions": [{"actions": ["*/read"], "notActions": [],
-                                                           "dataActions": [], "notDataActions": []}]}}]}
+        return {"value": [_role(READER_ROLE, "Reader", ["*/read"], []),
+                          _role(CONTRIBUTOR_ROLE, "Contributor", ["*"], ["Microsoft.Authorization/*/Write",
+                                                                         "Microsoft.Authorization/*/Delete"]),
+                          _role(registry.ACRPULL, "AcrPull", ["Microsoft.ContainerRegistry/registries/pull/read"], []),
+                          *[_role(guid, name, [], [], data) for guid, name, data in appconfig.ROLES]]}
     if lowered.endswith("/providers/microsoft.resourcehealth/availabilitystatuses") and lowered.startswith(SUB.lower()):
         return {"value": _health_history(path.rsplit("/providers/", 1)[0])}
     if lowered.endswith("/providers/microsoft.resourcehealth/availabilitystatuses/current") and lowered.startswith(SUB.lower()):
         return {"id": path, "properties": {"availabilityState": "Available", "summary": "There aren't any known Azure "
                                            "platform problems affecting this resource.", "reasonType": "",
                                            "occuredTime": _iso(datetime.now(timezone.utc) - timedelta(days=3))}}
+    if lowered == f"{AKS_IDENTITY_ID.lower()}/federatedidentitycredentials":
+        return {"value": FEDERATED}
+    if lowered.endswith("/federatedidentitycredentials"):
+        return {"value": []}
     if lowered.startswith(BUS_ID.lower() + "/"):
         found = _bus_lists().get(path[len(BUS_ID):].rstrip("/"))
         if found is not None:
             return {"value": found}
+    found = (monitoring.arm_get(lowered, query) or _node_network(lowered) or edge.arm_get(lowered, query)
+             or gateway.arm_get(lowered, query)
+             or apps.arm_get(lowered, query) or event_hubs.arm_get(lowered, query) or vault.arm_get(lowered, query)
+             or storage.arm_get(lowered, query) or cosmos.arm_get(lowered, query) or sql.arm_get(lowered, query)
+             or apim.arm_get(lowered, query) or containers.arm_get(lowered, query)
+             or openai.arm_get(lowered, query) or registry.arm_get(lowered, query) or factory.arm_get(lowered, query)
+             or databricks.arm_get(lowered, query) or backup.arm_get(lowered, query) or compute.arm_get(lowered, query)
+             or capacity.arm_get(lowered, query)
+             or managed_redis.arm_get(lowered, query) or automation.arm_get(lowered, query)
+             or appconfig.arm_get(lowered, query) or streaming.arm_get(lowered, query)
+             or network.arm_get(lowered, query, _backends()))
+    if found is not None:
+        return found
     if lowered in BY_ID:
         return BY_ID[lowered]
     raise Unknown(f"GET {path}")
@@ -333,9 +406,56 @@ def _reader_assignment():
 
 
 def answer(method, host, path, query, body):
+    if host == "prices.azure.com" and method == "GET" and path == "/api/retail/prices":
+        return capacity.prices(query)
+    found = directory.answer(method, path, query) if host == "graph.microsoft.com" else None
+    if found is not None:
+        return found
+    if host == "graph.microsoft.com" and method == "GET" and path.lower() == "/v1.0/serviceprincipals":
+        field = "appId" if (query.get("$filter") or "").startswith("appId") else "id"
+        wanted = set(re.findall(r"'([0-9a-f-]{36})'", query.get("$filter") or ""))
+        return {"value": [sp for sp in SERVICE_PRINCIPALS if sp[field] in wanted]}
+    if host == "graph.microsoft.com" and method == "GET" and path.lower() == "/v1.0/users" \
+            and " in (" in (query.get("$filter") or ""):
+        wanted = set(re.findall(r"'([0-9a-f-]{36})'", query.get("$filter") or ""))
+        return {"value": [o for o in USERS if o["id"] in wanted]}
+    if host == "graph.microsoft.com" and method == "GET" and re.fullmatch(r"/v1\.0/groups/[0-9a-f-]{36}", path.lower()):
+        found = next((g for g in GROUPS if g["id"] == path.rsplit("/", 1)[-1].lower()), None)
+        return found or (404, {"error": {"code": "Request_ResourceNotFound", "message": "Resource does not exist."}})
+    if host == "graph.microsoft.com" and method == "GET" and path.lower().startswith("/v1.0/directoryobjects/"):
+        found = next((sp for sp in SERVICE_PRINCIPALS if sp["id"] == path.rsplit("/", 1)[-1].lower()), None)
+        return ({**found, "@odata.type": "#microsoft.graph.servicePrincipal"} if found else
+                (404, {"error": {"code": "Request_ResourceNotFound", "message": "Resource does not exist."}}))
     if host == "management.azure.com":
         if method == "POST" and path.lower().endswith("/providers/microsoft.resourcegraph/resources"):
             return resource_graph(body or {})
+        if method == "POST" and path.lower() == f"{CLUSTER_ID.lower()}/providers/microsoft.insights/logs" \
+                and (found := capacity.cluster_logs(body)) is not None:
+            return found
+        if method == "POST" and path.lower() == f"{vault.KV_ID.lower()}/providers/microsoft.insights/logs":
+            return vault.audit_log()
+        if method == "POST" and path.lower() == f"{network.STORAGE_ID.lower()}/providers/microsoft.insights/logs":
+            return storage.logs()
+        if method == "POST" and path.lower() == f"{cosmos.COSMOS_ID.lower()}/providers/microsoft.insights/logs":
+            return cosmos.logs()
+        if method == "POST" and path.lower() == f"{network.SQL_DB_ID.lower()}/providers/microsoft.insights/logs":
+            return sql.logs()
+        if method == "POST" and path.lower() == f"{edge.FD_ID.lower()}/providers/microsoft.insights/logs":
+            return edge.logs()
+        if method == "POST" and path.lower() == f"{apim.APIM_ID.lower()}/providers/microsoft.insights/logs":
+            return apim.logs()
+        if method == "POST" and path.lower() == f"{containers.APPS_ENV_ID.lower()}/providers/microsoft.insights/logs":
+            return containers.logs(body)
+        if method == "POST" and path.lower() == f"{openai.OPENAI_ID.lower()}/providers/microsoft.insights/logs":
+            return openai.logs()
+        if method == "POST" and path.lower() == f"{factory.ADF_ID.lower()}/providers/microsoft.insights/logs":
+            return factory.logs()
+        if method == "POST" and path.lower() == f"{databricks.DBW_ID.lower()}/providers/microsoft.insights/logs":
+            return databricks.logs()
+        if method == "POST" and path.lower() == f"{appconfig.CONFIG_ID.lower()}/providers/microsoft.insights/logs":
+            return appconfig.logs(JOBS_MI)
+        if method == "POST" and path.lower() == f"{streaming.JOB_ID.lower()}/providers/microsoft.insights/logs":
+            return streaming.logs()
         if method == "GET":
             return arm_get(path, query)
     raise Unknown(f"{method} {host}{path}")
@@ -348,3 +468,57 @@ def empty_for(method, path, body):
     if lowered.endswith("/providers/microsoft.insights/logs"):
         return {"tables": []}
     return {"value": []} if method == "GET" else {}
+
+
+CONTRIBUTOR_ROLE = "b24988ac-6180-42a0-ab88-20f7382dd24c"
+# Who can act on demoshopst: the jobs app's identity on it; Terraform and a pipeline above it (subscription, group).
+SERVICE_PRINCIPALS = [
+    {"id": JOBS_MI, "appId": "8e4b3f5a-6c7d-4e8f-b09a-0c1d2e3f4a5b", "displayName": "demo-shop-jobs",
+     "servicePrincipalType": "ManagedIdentity", "appOwnerOrganizationId": None, "accountEnabled": True,
+     "alternativeNames": ["isExplicit=False", apps.JOBS_ID]},
+    {"id": TERRAFORM_SP, "appId": "9f5c4a6b-7d8e-4f9a-a1b0-1d2e3f4a5b6c", "displayName": "terraform-platform",
+     "servicePrincipalType": "Application", "appOwnerOrganizationId": TENANT_ID, "accountEnabled": True,
+     "alternativeNames": []},
+    {"id": PIPELINE_SP, "appId": "0a6d5b7c-8e9f-4a0b-b2c1-2e3f4a5b6c7d", "displayName": "shop-deploy-pipeline",
+     "servicePrincipalType": "Application", "appOwnerOrganizationId": TENANT_ID, "accountEnabled": True,
+     "alternativeNames": []},
+    {"id": directory.OLD_WEBHOOK_SP, "appId": directory.APPS[2]["appId"], "displayName": "shop-old-webhook",
+     "servicePrincipalType": "Application", "appOwnerOrganizationId": TENANT_ID, "accountEnabled": True,
+     "alternativeNames": []}]
+
+
+def _role(role_id, name, actions, not_actions, data_actions=()):
+    return {"id": f"/providers/Microsoft.Authorization/roleDefinitions/{role_id}", "name": role_id,
+            "properties": {"roleName": name, "type": "BuiltInRole", "permissions": [
+                {"actions": actions, "notActions": not_actions, "dataActions": list(data_actions), "notDataActions": []}]}}
+
+
+def _config_assignments():
+    """The config store: the jobs app's identity reads its settings, the deploy pipeline owns them."""
+    return appconfig.assignments([(JOBS_MI, "ServicePrincipal", appconfig.DATA_READER, appconfig.CONFIG_ID),
+                                  (PIPELINE_SP, "ServicePrincipal", appconfig.DATA_OWNER, appconfig.CONFIG_ID)])
+
+
+def _app_assignments():
+    def one(n, principal, role, scope, kind="ServicePrincipal"):
+        name = f"1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5{n}"
+        return {"id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/{name}", "name": name, "properties": {
+            "principalId": principal, "principalType": kind, "scope": scope,
+            "roleDefinitionId": f"{SUB}/providers/Microsoft.Authorization/roleDefinitions/{role}"}}
+    return [one(1, JOBS_MI, READER_ROLE, network.STORAGE_ID), one(2, TERRAFORM_SP, CONTRIBUTOR_ROLE, SUB),
+            one(3, PIPELINE_SP, CONTRIBUTOR_ROLE, f"{SUB}/resourceGroups/{RG}"),
+            one(4, DANA, CONTRIBUTOR_ROLE, network.STORAGE_ID, "User"),
+            one(5, STORAGE_ADMINS, READER_ROLE, network.STORAGE_ID, "Group")]
+
+
+# People and groups with roles in the demo, as Microsoft Graph answers for them.
+USERS = [{"id": USER_OID, "displayName": "Demo User", "userPrincipalName": USER_NAME, "accountEnabled": True,
+          "userType": "Member"},
+         {"id": DANA, "displayName": "Dana Silva", "userPrincipalName": "dana@contoso.example", "accountEnabled": True,
+          "userType": "Member"}]
+GROUPS = [{"id": STORAGE_ADMINS, "displayName": "shop-storage-admins"}]
+
+
+# Resource Graph lists the config store's data roles too, so its dependency graph shows the jobs app and the pipeline.
+TABLES["authorizationresources"] = registry.ASSIGNMENTS + [
+    {**a, "type": "microsoft.authorization/roleassignments", "subscriptionId": SUBSCRIPTION_ID} for a in _config_assignments()]

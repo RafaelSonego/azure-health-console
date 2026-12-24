@@ -31,7 +31,7 @@ function showDetail(nodeId, tab = "overview", { push = false, sub = {} } = {}) {
   const node = state.snapshot.nodes.find((n) => n.id === nodeId);
   if (!node) return;
   state.exploreNode = node;
-  const portal = `https://portal.azure.com/#@${state.snapshot.tenant_id}/resource${node.id}`;
+  const portal = `${PORTAL}/#@${state.snapshot.tenant_id}/resource${node.id}`;
   const tabs = personaTabs(allTabs());
   if (tab === "activity") tab = "timeline";  // the Activity tab became the Timeline
   if (!tabs.some(([key]) => key === tab)) tab = "overview";
@@ -77,7 +77,7 @@ function showDetail(nodeId, tab = "overview", { push = false, sub = {} } = {}) {
   checkDiagnostics(node);
 }
 
-const resourceTitleHtml = (node, { group = true } = {}) => `<h3>${esc(node.name)} ${pill(node.status, whyStatus(node))}</h3>
+const resourceTitleHtml = (node, { group = true } = {}) => `<h3>${esc(node.name)} ${resourcePill(node)}</h3>
   <div class="muted">${esc([node.display_type, group && node.resource_group, node.location].filter(Boolean).join(" · "))}</div>`;
 
 // The checked resource's name and actions join the page's header (D11); anything else open keeps its own header.
@@ -98,9 +98,9 @@ async function renderTab(node, tab) {
   const body = $("tab-body");
   if (state.chart) { state.chart.destroy(); state.chart = null; }
   const renderers = { overview: tabOverview, metrics: tabMetrics, details: tabDetails, scaling: tabScaling,
-    diagnostics: tabDiagnostics, timeline: tabTimeline, recommendations: tabRecommendations, vulnerabilities: tabVulnerabilities, workloads: tabWorkloads, nodes: tabNodes, instances: tabInstances,
+    diagnostics: tabDiagnostics, timeline: tabTimeline, recommendations: tabRecommendations, vulnerabilities: tabVulnerabilities, workloads: tabWorkloads, nodes: tabNodes, instances: tabInstances, capacity: tabCapacity,
     kubectl: async (n, b) => { b.innerHTML = await tabKubectl(n); wireAksParts(b); },
-    servicenow: tabServiceNow, appinsights: tabAppInsights, cost: tabCost };
+    servicenow: tabServiceNow, appinsights: tabAppInsights, cost: tabCost, network: tabNetwork };
   body.innerHTML = loading("Loading…");
   try {
     await (tab.startsWith("tool-") ? tabTool(node, body, tab.slice(5)) : renderers[tab](node, body));
@@ -118,14 +118,15 @@ async function renderTab(node, tab) {
 // A portal link without a directory opens in the browser's last one: with two tenants signed in, PIM could open in the other.
 function tenantPortal(url) {
   const tenant = state.tenant || (state.snapshot && state.snapshot.tenant_id) || "";
-  return tenant && /^https:\/\/portal\.azure\.com\/#(?!@)/.test(url || "") ? url.replace("https://portal.azure.com/#", `https://portal.azure.com/#@${tenant}/`) : url;
+  const here = (url || "").replace(/^https:\/\/portal\.azure\.com(?=[/#])/, PORTAL);
+  return tenant && here.startsWith(`${PORTAL}/#`) && !here.startsWith(`${PORTAL}/#@`) ? here.replace(`${PORTAL}/#`, `${PORTAL}/#@${tenant}/`) : here;
 }
 
 function portalUrl(link) {
   const tenant = state.tenant || (state.snapshot && state.snapshot.tenant_id) || "";
-  if (link.resource) return `https://portal.azure.com/#@${tenant}/resource${link.resource}`;
-  if (link.health) return `https://portal.azure.com/#@${tenant}/blade/Microsoft_Azure_Health/AzureHealthBrowseBlade/${encodeURIComponent(link.health)}`;
-  if (link.alert) return `https://portal.azure.com/#@${tenant}/blade/Microsoft_Azure_Monitoring_Alerts/AlertDetails.ReactView/alertId/${encodeURIComponent(link.alert)}`;
+  if (link.resource) return `${PORTAL}/#@${tenant}/resource${link.resource}`;
+  if (link.health) return `${PORTAL}/#@${tenant}/blade/Microsoft_Azure_Health/AzureHealthBrowseBlade/${encodeURIComponent(link.health)}`;
+  if (link.alert) return `${PORTAL}/#@${tenant}/blade/Microsoft_Azure_Monitoring_Alerts/AlertDetails.ReactView/alertId/${encodeURIComponent(link.alert)}`;
   return link.url || "";
 }
 
@@ -194,6 +195,24 @@ function overviewVulnsHtml(v) {
     <button type="button" class="link" data-goto-tab="vulnerabilities">See them on the Vulnerabilities tab</button></p>`;
 }
 
+// Security lists the scope: outside it, say why this resource isn't there and offer to add it, instead of the link.
+function securityLinkHtml() {
+  const why = outsideReason(targetPlace(state.target));
+  const inner = !why ? '<button type="button" class="link" data-goto-security>All resources in Security</button>'
+    : `Security lists the resources in your scope; ${esc(why.what)}.${why.add
+      ? ` <button type="button" class="link" data-add-scope>${esc(why.add)}</button>` : ""}`;
+  return `<span data-security-link>${inner}</span>`;
+}
+
+document.addEventListener("click", async (event) => {
+  const add = event.target.closest("[data-add-scope]");
+  if (!add) return;
+  const slot = add.closest("[data-security-link]");
+  add.disabled = true;
+  await addToScope(targetPlace(state.target));
+  if (slot.isConnected) slot.outerHTML = securityLinkHtml();
+});
+
 // Overview's Security card: the same checks as Security → Exposure & configuration, for this one resource.
 async function renderOverviewSecurity(node) {
   const slot = $("ov-security");
@@ -209,7 +228,7 @@ async function renderOverviewSecurity(node) {
       ${overviewVulnsHtml(data.vulnerabilities)}
       ${fenced.map((f) => `<p class="muted">Public endpoint behind a firewall: ${esc(f.what)}.</p>`).join("")}
       <p class="muted">Checked: public access and firewall, keys and local auth, TLS and HTTPS, deletion protection${
-        data.queries.length > 1 ? ", and its NSG rules or public IPs" : ""}. <button type="button" class="link" data-goto-security>All resources in Security</button></p>`;
+        data.queries.length > 1 ? ", and its NSG rules or public IPs" : ""}. ${securityLinkHtml()}</p>`;
   } catch (error) {
     if (slot.isConnected) slot.innerHTML = noticeHtml(error);
   }
@@ -236,8 +255,11 @@ async function renderOverviewAppInsights(node) {
 // The identities a resource signs in to Azure as (system-assigned, every user-assigned one attached, an AKS cluster's
 // kubelet) and the roles each holds, from GET api/explore/identity-roles: one read, shared by Overview and Details.
 const roleCount = (n) => `${fmt(n)} Azure role${n === 1 ? "" : "s"}`;
-function identityRolesHtml(data) {
-  const head = '<h4>Identities and the Azure roles they hold</h4>';
+const ROLES_TITLE = "Identities and the Azure roles they hold";
+const ROLE_SCOPE_TYPES = { group: "Resource group", subscription: "Subscription", "management group": "Management group" };
+const roleScopeType = (kind) => ROLE_SCOPE_TYPES[kind] || kind;
+function identityRolesHtml(data, titled = true) {  // untitled: inside a section that already has the heading
+  const head = titled ? `<h4>${ROLES_TITLE}</h4>` : "";
   const notes = (data.notes || []).map((n) => `<p class="muted">${esc(n)}</p>`).join("");
   if (!(data.identities || []).length) return `${head}<p class="muted">No managed identity: this resource doesn't sign in to other Azure resources by itself.</p>${notes}`;
   return `${head}<p class="muted">What this resource can do in Azure when it signs in (pull images, read secrets, change a network…), not who
@@ -245,8 +267,21 @@ function identityRolesHtml(data) {
     ${table(["Identity", "Kind", "Roles"], data.identities.map((i) => [
       markup(`${esc(i.name)}${i.id ? ` ${portalLinkHtml(i.id, { label: "↗", title: "Open the identity in the Azure portal" })}` : ""}`), i.kind_label,
       markup(i.roles ? fmt(i.roles) : '<span class="muted">none found</span>')]), "identity-list")}
-    ${data.roles.length ? table(["Role", "On", "Identity"], data.roles.map((r) => [r.role, `${r.scope_kind} ${r.scope_name}`, r.identity]), "identity-roles")
-      : '<p class="muted">None of them holds an Azure role in the subscriptions you can read.</p>'}${notes}`;
+    ${data.roles.length ? table(["Role", "Type", "On", "Identity"], data.roles.map((r) => [r.role, roleScopeType(r.scope_kind), r.scope_name, r.identity]),
+      "identity-roles", { filter: true })
+      : '<p class="muted">None of them holds an Azure role in the subscriptions you can read.</p>'}${permissionsHtml(data.permissions || [])}${notes}`;
+}
+
+// Outside Azure roles: what each identity may do through Microsoft Graph and other APIs (yellow: tenant-wide changes).
+const GRANTED_AS = { application: "application: as itself, nobody signed in", delegated: "delegated: for the person signed in" };
+function permissionsHtml(rows) {
+  if (!rows.length) return "";
+  return `<h5>Permissions outside Azure: Microsoft Graph and other APIs</h5>
+    <p class="muted">Granted in Microsoft Entra ID, not by an Azure role. Yellow: it can change data or access across the whole tenant as
+      itself, nobody signed in.</p>
+    ${table(["Permission", "API", "Granted as", "Identity", ""], rows.map((p) => [p.permission, p.api,
+      `${GRANTED_AS[p.kind] || p.kind}${p.kind === "delegated" ? (p.everyone ? ", for every user" : ", for one user") : ""}`, p.identity,
+      markup(p.status ? pill(p.status) : "")]), "identity-permissions", { filter: true })}`;
 }
 
 // Overview: one line pointing to Details (the whole list when this persona has no Details tab).
@@ -257,7 +292,9 @@ async function renderOverviewRoles(node) {
   if (!personaTabs(allTabs()).some(([key]) => key === "details")) { box.innerHTML = identityRolesHtml(data); return; }
   const kinds = [...new Set(data.identities.map((i) => i.kind_label.toLowerCase()))].join(", ");
   const n = data.identities.length;
-  box.innerHTML = `<p class="muted ov-roles">It signs in as ${fmt(n)} identit${n === 1 ? "y" : "ies"} (${esc(kinds)}) holding ${roleCount(data.roles.length)}
+  const outside = (data.permissions || []).length;
+  box.innerHTML = `<p class="muted ov-roles">It signs in as ${fmt(n)} identit${n === 1 ? "y" : "ies"} (${esc(kinds)}) holding ${roleCount(data.roles.length)}${outside
+    ? ` and ${fmt(outside)} permission${outside === 1 ? "" : "s"} outside Azure` : ""}
     · <button type="button" class="link" data-goto-tab="details">see them in Details ›</button></p>`;
 }
 
@@ -286,12 +323,14 @@ function tabOverview(node, body) {
   const diagnosed = node.signals.filter((sig) => sig.source === "detector" && PROBLEM.has(sig.status))
     .sort((a, b) => (b.at || "").localeCompare(a.at || ""));
   const diagTimed = diagnosed.filter((sig) => sig.at);
-  const slots = '<div id="ov-cluster"></div><div id="ov-under"></div><div id="ov-external"></div>';
-  body.innerHTML = `${node.readable ? "" : pimSlot(node.id, (node.signals[0] || {}).detail)}
+  const slots = '<div id="ov-cluster"></div><div id="ov-under"></div><div id="ov-tabs"></div><div id="ov-external"></div>';
+  const gone = !node.readable && (node.signals[0] || {}).name === "deleted";
+  body.innerHTML = `${node.readable || gone ? "" : pimSlot(node.id, (node.signals[0] || {}).detail)}
     ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-glance" id="aks-glance">${loading("Reading the nodes and the pods on them…")}</div>` : ""}
     <div class="ov-cards">
       <div class="card ov-card ov-wide"><h4>Needs attention</h4>
-        ${!node.readable ? `<p class="notice">This resource can't be read: it may no longer exist in Azure (Resource Graph can
+        ${gone ? `<p class="notice">${esc(node.signals[0].detail)}</p>`
+          : !node.readable ? `<p class="notice">This resource can't be read: it may no longer exist in Azure (Resource Graph can
             list a deleted resource for a while), or your access doesn't cover it. ${esc((node.signals[0] || {}).detail || "")}</p>`
           : attention.length ? slots + attention.map(attentionRow).join("")
           : `${slots}<p class="ok" id="ov-ok">✓ Nothing needs attention${node.signals.length ? ` · ${node.signals.length} signal(s) checked, all below` : ": no signals for this type"}.</p>`}
@@ -306,7 +345,7 @@ function tabOverview(node, body) {
       ${node.readable ? `<div class="card ov-card"><h4>Security</h4><div id="ov-security">${loading("Checking its settings and vulnerabilities…")}</div></div>` : ""}
       ${state.snEnabled || toolKinds().length ? `<div class="card ov-card"><h4>Open elsewhere</h4><div id="ov-elsewhere">${loading("Reading ServiceNow and monitoring tools…")}</div></div>` : ""}
     </div>
-    ${node.readable ? '<div class="card hidden" id="ov-runs-on"></div>' : ""}
+    ${node.readable ? '<div class="card hidden" id="ov-hosted"></div><div class="card hidden" id="ov-runs-on"></div>' : ""}
     ${isVault ? `<div id="vault-expiry">${loading("Reading secret and key expiry dates…")}</div>` : ""}
     ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-one" id="aks-one" data-cluster="${esc(node.id)}">${aksOneHtml(node.id)}</div>` : ""}
     <details class="ov-signals"${attention.length ? " open" : ""}><summary><h4 id="signals">Signals</h4>
@@ -319,9 +358,14 @@ function tabOverview(node, body) {
   if ($("ov-ai-now")) renderOverviewAppInsights(node);
   if ($("aks-glance")) renderAksGlance(node);
   if ($("ov-runs-on")) renderRunsOn(node);
+  if ($("ov-hosted")) renderHosted(node);
   if ($("ov-security")) renderOverviewSecurity(node);
   fillAccessHere(body);
-  if (node.readable) { renderOverviewEvents(node); renderOverviewRoles(node); }
+  if (node.readable) {
+    renderOverviewEvents(node);
+    renderOverviewRoles(node);
+    renderTabFindings(node, personaTabs(allTabs()).filter(([, , when]) => !when || when(node)).map(([key]) => key));
+  }
   else {
     noteBlocked(node.id, node.name, (node.signals[0] || {}).detail);
     const box = $("ov-timeline");  // nothing reads events for a resource that can't be read: say so instead of waiting
@@ -459,7 +503,7 @@ function vaultExpiryHtml(section, node) {
   if (!items.length) return `<p class="muted">${esc((section.facts[0] || {}).value || "None.")}</p>`;
   const urgent = items.filter((f) => ["critical", "warning"].includes(f.status)), rest = items.filter((f) => !urgent.includes(f));
   const rows = (list) => table(["Status", "Name", "Expiry", ""], list.map((f) => [markup(pill(f.status)), f.label, f.value,
-    markup(portalLinkHtml(node.id, { page: kind, label: "Open in portal ↗", title: `The vault's ${kind} in the Azure portal` }))]));
+    markup(portalLinkHtml(node.id, { page: kind, label: "Open in portal ↗", title: `The vault's ${kind} in the Azure portal` }))]), undefined, { filter: true });
   const fine = rest.filter((f) => f.status === "healthy").length, other = rest.length - fine;
   const restText = [fine ? `${fmt(fine)} fine` : "", other ? `${fmt(other)} with no expiry date or disabled` : ""].filter(Boolean).join(", ");
   return (urgent.length ? rows(urgent) : `<p class="ok">✓ Nothing expired or expiring${restText ? ` (${restText})` : ""}.</p>`)
@@ -467,12 +511,18 @@ function vaultExpiryHtml(section, node) {
 }
 
 function factsHtml(section) {
-  if (section.table) {
-    return table(section.table.columns, section.table.rows.map((r) => r.map((cell) => markup(fmt(cell)))));
-  }
+  const rows = section.table ? table(section.table.columns, section.table.rows.map((r) => r.map((cell) => markup(fmt(cell)))), undefined,
+    { filter: true }) : "";
+  return ((section.facts || []).length ? factsTableHtml(section) : "") + rows;
+}
+
+function factsTableHtml(section) {
   const kinds = section.facts.some((f) => f.kind);  // a list of things of several kinds names each one's kind first
-  return table(kinds ? ["", "", "", ""] : ["", "", ""], section.facts.map((f) => [...(kinds ? [markup(`<span class="muted">${esc(f.kind || "")}</span>`)] : []),
-    f.label, markup(fmt(f.value)), markup(f.status ? pill(f.status) : "")]))
+  const notes = section.facts.some((f) => f.note);  // what a red or yellow value means, beside it
+  const columns = 3 + kinds + notes;
+  return table(Array(columns).fill(""), section.facts.map((f) => [...(kinds ? [markup(`<span class="muted">${esc(f.kind || "")}</span>`)] : []),
+    markup(`<span class="fact-label">${esc(f.label)}</span>`), markup(fmt(f.value)), markup(f.status ? pill(f.status) : ""),
+    ...(notes ? [f.note || ""] : [])]))
     .replace(/<tr>(<th><\/th>)+<\/tr>/, "");
 }
 
@@ -480,48 +530,86 @@ function factsHtml(section) {
 const roleScopeText = (r) => (r.scope_kind.startsWith("this ") ? r.scope_kind
   : r.scope_kind === "inside" || ["management group", "tenant root"].includes(r.scope_kind) ? r.scope_label : `${r.scope_kind} ${r.scope_label}`);
 
-// Inward: apps and managed identities with a role on it, above it or (a group's or subscription's page) inside it,
-// searchable and filtered by role; assignments to deleted apps fold into their own line (they give nobody access).
+// Inward: people, groups, apps and managed identities with a role on it, above it or (a group's or subscription's page)
+// inside it, searchable and filtered by role; assignments to deleted ones fold into their own line (they give nobody access).
+const HOLDERS_TITLE = "Who can act on it: people, groups, apps and managed identities";
 const HOLDERS_WHERE = { "resource group": "this resource group, on a resource in it, or on its subscription or management group",
   subscription: "this subscription, on a resource group or resource in it, or on its management group" };
-function roleHoldersHtml(data, role = "", text = "") {
-  const head = "<h4>Who can act on it: apps and managed identities</h4>";
+// A group's owners (who can change its members) and where an app signs in from without a secret.
+function holderExtraHtml(i) {
+  const owners = i.owners == null ? "" : `<div class="muted">${i.owners === "nobody"
+    ? "no owner: only directory admins can change who's in it" : `owners, who can change who's in it: ${esc(i.owners)}`}</div>`;
+  const federated = (i.federated || []).length ? `<div class="muted">signs in without a secret from: ${i.federated.map(esc).join("; ")}</div>` : "";
+  return owners + federated;
+}
+
+const HOLDERS_SHOWN = 10, HOLDERS_STEP = 25, HOLDER_ROLES = 3;  // rows first, rows per "show more", roles per row unfolded
+
+function holderRolesHtml(roles) {
+  const line = (r) => `<div>${esc(r.role)}${r.scope_kind === "this resource" ? "" : ` <span class="muted">on ${esc(roleScopeText(r))}</span>`}</div>`;
+  const rest = roles.slice(HOLDER_ROLES);
+  return roles.slice(0, HOLDER_ROLES).map(line).join("")
+    + (rest.length ? `<details class="more"><summary>+${fmt(rest.length)} more role${rest.length === 1 ? "" : "s"}</summary>${rest.map(line).join("")}</details>` : "");
+}
+
+// One filter pick: its options with how many each keeps, given every other pick.
+function holdersPickHtml(attr, label, allText, options, picked, count) {
+  return `<label class="inline">${label} <select ${attr} aria-label="${esc(label)}"><option value="">${allText}</option>
+    ${options.map(([value, text]) => `<option value="${esc(value)}" ${value === picked ? "selected" : ""}>${esc(text)} (${fmt(count(value))})</option>`).join("")}</select></label>`;
+}
+
+function roleHoldersHtml(data, { role = "", text = "", kind = "", level = "" } = {}, titled = true) {
+  const head = titled ? `<h4>${HOLDERS_TITLE}</h4>` : "";
   const notes = (data.notes || []).map((n) => `<p class="muted">${esc(n)}</p>`).join("");
   const live = (data.identities || []).filter((i) => !i.deleted), gone = (data.identities || []).filter((i) => i.deleted);
   const labels = data.labels || {};
-  const deleted = gone.length ? `<details class="more holders-deleted"><summary><strong>${fmt(gone.length)} assignment(s) to deleted apps</strong>
+  const deleted = gone.length ? `<details class="more holders-deleted"><summary><strong>${fmt(gone.length)} assignment(s) to deleted people, groups or apps</strong>
       <span class="muted">give nobody access; worth removing</span></summary>
       ${table(["Deleted (object ID)", "Role", "On"], gone.flatMap((i) => i.roles.map((r) => [markup(`<code>${esc(i.id)}</code>`), r.role, roleScopeText(r)])), "role-holders-deleted")}</details>` : "";
-  if (!live.length) return `${head}<p class="muted">No app or managed identity holds a role here.</p>${deleted}${notes}`;
+  const above = data.above ? `<p class="muted">${fmt(data.above)} more hold a role above it (its resource group, subscription
+      or management group), usually automation, Terraform or admins: <button type="button" class="link" data-goto-audit="people">Security → Access audit</button>
+      lists them.</p>` : "";
+  if (!live.length) return `${head}<p class="muted">No one holds a role ${HOLDERS_WHERE[data.target] ? "here" : "on this resource itself"}: no person, group, app or managed identity.</p>${above}${deleted}${notes}`;
   const roles = [...new Set(live.flatMap((i) => i.roles.map((r) => r.role)))].sort((a, b) => a.localeCompare(b));
-  const needle = text.trim().toLowerCase();  // name, app (client) ID, object ID or the resource it belongs to
-  const matched = live.filter((i) => !needle || `${i.name} ${i.app_id} ${i.id} ${i.resource_label}`.toLowerCase().includes(needle));
-  const shown = matched.map((i) => ({ ...i, roles: i.roles.filter((r) => !role || r.role === role) })).filter((i) => i.roles.length);
-  const count = (name) => matched.filter((i) => i.roles.some((r) => r.role === name)).length;  // with the search as typed
-  return `${head}<p class="muted">Every app and managed identity with an Azure role on ${HOLDERS_WHERE[data.target]
-      || "this resource, or on its resource group, subscription or management group"}, widest access first${data.readers ? `; the ${fmt(data.readers)} that only read are last` : ""}. People with access are under
-      <button type="button" class="link" data-goto-audit="people">Security → Access audit</button>.</p>
-    <div class="table-tools filters"><input type="search" data-holders-text value="${esc(text)}" placeholder="Find an app: name, client ID or object ID"
-      aria-label="Find an app by name, client ID or object ID"> <label class="inline">Role <select data-holders-role aria-label="Only this role"><option value="">all roles (${fmt(matched.length)})</option>
-      ${roles.map((name) => `<option value="${esc(name)}" ${name === role ? "selected" : ""}>${esc(name)} (${fmt(count(name))})</option>`).join("")}</select></label></div>
-    ${table(["App or identity", "Kind", "Widest access", "Roles"], shown.map((i) => [
-      markup(`<strong>${esc(i.name || i.id)}</strong>
-        <div class="muted">${i.app_id ? `client ID <code>${esc(i.app_id)}</code> · ` : ""}object ID <code>${esc(i.id)}</code></div>
-        ${i.resource_id ? `<div class="muted">belongs to ${esc(i.resource_label)} ${portalLinkHtml(i.resource_id, { label: "↗", title: "Open the resource in the Azure portal" })}</div>` : ""}`),
+  const kinds = [...new Set(live.map((i) => i.kind_label))].sort((a, b) => a.localeCompare(b));
+  const levels = AUDIT_ORDER.filter((k) => live.some((i) => i.roles[0].level === k));
+  const needle = text.trim().toLowerCase();  // name, sign-in name, app (client) ID, object ID or the resource it belongs to
+  const keeps = (i, skip) => (!needle || `${i.name} ${i.upn || ""} ${i.app_id} ${i.id} ${i.resource_label}`.toLowerCase().includes(needle))
+    && (skip === "kind" || !kind || i.kind_label === kind) && (skip === "level" || !level || i.roles[0].level === level)
+    && (skip === "role" || !role || i.roles.some((r) => r.role === role));
+  const shown = live.filter((i) => keeps(i)).map((i) => ({ ...i, roles: i.roles.filter((r) => !role || r.role === role) }));
+  const count = (skip, test) => live.filter((i) => keeps(i, skip) && test(i)).length;  // each pick counts with the others applied
+  return `${head}<p class="muted">Every person, group, app and managed identity with an Azure role on ${HOLDERS_WHERE[data.target]
+      || "this resource itself or on something inside it"}, widest access first${data.readers ? `; the ${fmt(data.readers)} that only read are last` : ""}.
+      A group's members get its roles; they aren't listed one by one. Roles waiting to be activated through PIM aren't listed.</p>
+    <div class="table-tools filters"><input type="search" data-holders-text value="${esc(text)}" placeholder="Find someone: name, sign-in name, client ID or object ID"
+      aria-label="Find someone by name, sign-in name, client ID or object ID">
+      ${holdersPickHtml("data-holders-pick=\"kind\"", "Kind", `all kinds (${fmt(count("kind", () => true))})`, kinds.map((k) => [k, k]), kind,
+        (k) => count("kind", (i) => i.kind_label === k))}
+      ${holdersPickHtml("data-holders-pick=\"level\"", "Widest access", `any (${fmt(count("level", () => true))})`, levels.map((k) => [k, labels[k] || k]), level,
+        (k) => count("level", (i) => i.roles[0].level === k))}
+      ${holdersPickHtml("data-holders-pick=\"role\"", "Role", `all roles (${fmt(count("role", () => true))})`, roles.map((r) => [r, r]), role,
+        (r) => count("role", (i) => i.roles.some((x) => x.role === r)))}</div>
+    ${table(["Who", "Kind", "Widest access", "Roles"], shown.map((i) => [
+      markup(`<strong>${esc(i.name || i.id)}</strong>${i.enabled === false ? ` ${pillHtml("unknown", "disabled")}` : ""}
+        <div class="muted">${i.upn ? `${esc(i.upn)} · ` : ""}${i.app_id ? `client ID <code>${esc(i.app_id)}</code> · ` : ""}object ID <code>${esc(i.id)}</code></div>
+        ${i.resource_id ? `<div class="muted">belongs to ${esc(i.resource_label)} ${portalLinkHtml(i.resource_id, { label: "↗", title: "Open the resource in the Azure portal" })}</div>` : ""}
+        ${holderExtraHtml(i)}`),
       i.kind_label,
       markup(pillHtml(AUDIT_TONES[i.roles[0].level], labels[i.roles[0].level] || i.roles[0].level, { rank: AUDIT_ORDER.indexOf(i.roles[0].level) })),
-      markup(`<button type="button" class="link" data-app-roles="${esc(JSON.stringify({ id: i.id, app_id: i.app_id, name: i.name }))}"
-        title="Every Azure role it holds across the tenant, under Security → Access audit">Its roles</button>`)]),
-      "role-holders")}${!shown.length ? '<p class="muted">Nothing matches.</p>' : ""}${deleted}${notes}`;
+      markup(`${holderRolesHtml(i.roles)}
+        ${["person", "guest", "group", "other"].includes(i.kind) ? "" : `<button type="button" class="link" data-app-roles="${esc(JSON.stringify({ id: i.id, app_id: i.app_id, name: i.name }))}"
+        title="Every Azure role it holds across the tenant, under Security → Access audit">All its roles</button>`}`)]),
+      "role-holders", { shown: HOLDERS_SHOWN, step: HOLDERS_STEP, nofilter: true })}${!shown.length ? '<p class="muted">Nothing matches.</p>' : ""}${above}${deleted}${notes}`;
 }
 
-// Draws the list and redraws it when the search or the Role pick changes (the read happens once).
-function renderRoleHolders(box, data) {
-  const pick = { role: "", text: "" };
-  const draw = () => { box.innerHTML = roleHoldersHtml(data, pick.role, pick.text); };
+// Draws the list and redraws it when the search or a Kind, Widest access or Role pick changes (the read happens once).
+function renderRoleHolders(box, data, titled = true) {
+  const pick = { role: "", text: "", kind: "", level: "" };
+  const draw = () => { box.innerHTML = roleHoldersHtml(data, pick, titled); };
   draw();
   box.addEventListener("change", (event) => {
-    if (event.target.matches("[data-holders-role]")) { pick.role = event.target.value; draw(); }
+    if (event.target.matches("[data-holders-pick]")) { pick[event.target.dataset.holdersPick] = event.target.value; draw(); }
   });
   box.addEventListener("input", (event) => {
     if (!event.target.matches("[data-holders-text]")) return;
@@ -536,40 +624,60 @@ function renderRoleHolders(box, data) {
 
 // A resource group's or subscription's page: the same list, read when the page opens (one Azure read).
 function holdersSlot(id) {
-  return `<div class="card gs-holders" data-holders="${esc(id)}">${loading("Reading which apps and managed identities can act on it…")}</div>`;
+  return `<div class="card gs-holders" data-holders="${esc(id)}">${loading("Reading who can act on it…")}</div>`;
 }
 
 async function fillHolders(root) {
   for (const box of root.querySelectorAll("[data-holders]:not([data-filled])")) {
     box.dataset.filled = "1";
     try { renderRoleHolders(box, await exploreGet("role-holders", { id: box.dataset.holders })); }
-    catch (error) { box.innerHTML = `<h4>Who can act on it: apps and managed identities</h4>${noticeHtml(error)}`; }
+    catch (error) { box.innerHTML = `<h4>${HOLDERS_TITLE}</h4>${noticeHtml(error)}`; }
   }
+}
+
+// Each section folds by its heading; one folded by hand stays folded on this type's next page (sections.js). The two
+// read later keep their heading here, so their redraws (the holders' search) never rebuild the section.
+const DETAILS_FOLD = 'data-fold="open" data-fold-key="details"';
+function detailsSectionHtml(section, node) {
+  return `<h4 data-fold="open" data-fold-key="details:${esc(node.type)}">${esc(section.title)}</h4>`
+    + (section.note ? `<p class="muted">${esc(section.note)}</p>` : "") + factsHtml(section);
 }
 
 async function tabDetails(node, body) {
   const roles = exploreGet("identity-roles", node).catch((error) => ({ identities: [], roles: [], notes: [error.message] }));
   const holders = exploreGet("role-holders", node).catch((error) => ({ identities: [], notes: [error.message] }));
   const data = await exploreGet("details", node);
+  badgeFindings(node, "details", data);
   const expiry = data.sections.filter(isVaultExpiry);  // listed once, on Overview
-  body.innerHTML = data.sections.filter((s) => !isVaultExpiry(s)).map((s) => `<h4>${esc(s.title)}</h4>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}${factsHtml(s)}`).join("")
+  body.innerHTML = data.sections.filter((s) => !isVaultExpiry(s)).map((s) => detailsSectionHtml(s, node)).join("")
     + (expiry.length ? `<p class="muted">${esc(expiry.map((s) => s.title.split(":")[0]).join(", "))}: expiry dates are on
       <button type="button" class="link" data-goto-tab="overview">Overview</button>.</p>` : "")
-    + noticesHtml(data.errors) + `<div id="details-roles">${loading("Reading its identities and their roles…")}</div>`
-    + `<div id="details-holders">${loading("Reading which apps and managed identities can act on it…")}</div>`;
+    + noticesHtml(data.errors) + `<h4 ${DETAILS_FOLD}>${ROLES_TITLE}</h4><div id="details-roles">${loading("Reading its identities and their roles…")}</div>`
+    + `<h4 ${DETAILS_FOLD}>${HOLDERS_TITLE}</h4><div id="details-holders">${loading("Reading who can act on it…")}</div>`;
   const current = () => state.exploreNode && state.exploreNode.id === node.id;
-  roles.then((read) => { if ($("details-roles") && current()) $("details-roles").innerHTML = identityRolesHtml(read); });
+  roles.then((read) => { if ($("details-roles") && current()) $("details-roles").innerHTML = identityRolesHtml(read, false); });
   const held = await holders;
-  if ($("details-holders") && current()) renderRoleHolders($("details-holders"), held);
+  if ($("details-holders") && current()) renderRoleHolders($("details-holders"), held, false);
 }
 
 async function tabScaling(node, body) {
   const data = await exploreGet("scaling", node);
   body.innerHTML = (data.note ? `<p class="muted">${esc(data.note)}</p>` : "")
     + table(["Kind", "Name", "Current", "Min", "Max", "Status", "Detail"], data.items.map((i) => [
-      i.kind, i.name, markup(fmt(i.current)), markup(fmt(i.min)), markup(fmt(i.max)), markup(pill(i.status)), i.detail]))
-    + (data.items.length ? "" : '<p class="muted">No autoscale settings or node pools for this resource.</p>')
-    + noticesHtml(data.errors);
+      i.kind, i.name, markup(fmt(i.current)), markup(fmt(i.min)), markup(fmt(i.max)), markup(i.status ? pill(i.status) : ""), i.detail]))
+    + (data.items.length ? "" : '<p class="muted">Nothing scales this resource: no autoscale setting, and nothing in its own settings.</p>')
+    + data.items.map(scaleRulesHtml).join("") + noticesHtml(data.errors);
+}
+
+// Under the table, how each item scales: an autoscale setting's profiles and rules, or settings of its own.
+function scaleRulesHtml(item) {
+  const head = `<h4>${esc(item.kind)}: ${esc(item.name)}</h4>`;
+  if (item.settings && item.settings.length) return head + table(item.kind === "replicas" ? ["Rule", "Scales by"] : ["Setting", "Value"], item.settings, `scale-${item.kind}`);
+  if (!item.profiles || !item.profiles.length) return "";
+  return head + item.profiles.map((p) => `<h5>${esc(p.name)} <span class="muted">· ${esc(p.when)} · ${fmt(p.min)} to ${fmt(p.max)} instances, ${fmt(p.default)} when the metrics can't be read</span></h5>
+    ${p.rules.length ? table(["Metric", "Read from", "When", "Then", "Then waits"], p.rules.map((r) => [r.metric,
+      r.of ? markup(`${esc(r.of)} ${portalArrow(r.of_id)}`) : "this resource", r.condition, r.then, r.cooldown]), "scale-rules")
+      : '<p class="muted">No rules: it stays at the default count while this profile applies.</p>'}`).join("");
 }
 
 // Azure's detector text is Markdown with some HTML (tables). It's rebuilt from plain text only:
@@ -767,7 +875,7 @@ async function tabDiagnostics(node, body, all = false) {
   body.innerHTML = loading("Listing Azure's detectors…");
   const plan = await exploreGet("diagnostics", node, { plan: "1", ...(all ? { all: "1" } : {}) });
   if (plan.error) { body.innerHTML = noticeHtml(plan.error); return; }
-  const portal = `https://portal.azure.com/#@${state.snapshot.tenant_id}/resource${node.id}/troubleshoot`;
+  const portal = `${PORTAL}/#@${state.snapshot.tenant_id}/resource${node.id}/troubleshoot`;
   const portalLink = `<a href="${safeHref(portal)}" target="_blank" rel="noopener">Diagnose and solve problems in the portal</a>`;
   if (!plan.supported) {
     body.innerHTML = (plan.unavailable

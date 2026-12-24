@@ -53,6 +53,10 @@ def message(what, role, azure_message=""):
     return "\n".join(lines)
 
 
+GONE = ("This resource no longer exists: Azure answers \"not found\" for it (Resource Graph keeps listing a deleted resource "
+        "for a while).")
+
+
 def short(what, role):
     """One line, for a signal or a table cell."""
     return f"No access to {what}: needs {role}."

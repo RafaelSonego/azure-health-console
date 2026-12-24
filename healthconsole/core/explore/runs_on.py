@@ -1,12 +1,11 @@
 """What a resource runs on, found from data: every resource in a resource group Azure manages for it (an AKS node
 resource group, a Databricks managed group; `managedBy` names the resource) and the compute or hosting its own record
 names (an App Service plan, a VM's disks), each with Resource Health now. Then Azure's own events about the VMs and
-scale sets among them, read separately, after the page shows."""
+scale sets among them, read separately, after the page shows. The reverse, what runs on it (a plan's apps), is `hosted`."""
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import ids, taxonomy
 from ..arm import ArmError, kql_list, kql_string
-from ..discovery import _referenced_ids
 from . import vmss
 
 LIMIT = 300  # resources listed; an AKS node group holds a few dozen
@@ -24,7 +23,7 @@ def _found(client, resource_id):
                        " | project id, type, properties, identity, managedBy", subscriptions=[sub])
     groups = client.query("resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups'"
                           f" | where tolower(managedBy) == {kql_string(lowered)} | project name, subscriptionId")
-    named = sorted(_referenced_ids(own[0])) if own else []
+    named = sorted(ids.referenced_ids(own[0])) if own else []
     where = [f"tolower(id) in ({kql_list(named)})"] if named else []
     by_sub = {}
     for group in groups:
@@ -58,21 +57,14 @@ def _health_now(client, rows):
     return {r["target"]: r for r in found}
 
 
-def runs_on(client, resource_id):
-    """What it runs on, each with its type, where it was found (a managed group or its own record) and Resource
-    Health now; worst first, then compute before the rest. Nothing found is an empty list, not an error."""
-    out = {"resources": [], "groups": [], "truncated": False, "errors": []}
-    try:
-        rows, out["groups"], out["truncated"] = _found(client, resource_id)
-    except ArmError as error:
-        out["errors"].append(f"What it runs on: {str(error).splitlines()[0]}")
-        return out
+def _listed(client, rows, groups, out):
+    """Fill out["resources"] from the rows, each with Resource Health now; worst first, then compute before the rest."""
     try:
         health = _health_now(client, rows)
     except ArmError as error:
         health = {}
         out["errors"].append(f"Resource Health now: {str(error).splitlines()[0]}")
-    groups = {g.lower(): g for g in out["groups"]}  # Resource Graph lower-cases a row's resourceGroup
+    groups = {g.lower(): g for g in groups}  # Resource Graph lower-cases a row's resourceGroup
     for row in rows:
         now = health.get(ids.normalise(row["id"]), {})
         kind = (row.get("type") or "").lower()
@@ -86,6 +78,45 @@ def runs_on(client, resource_id):
     rank = {"Unavailable": 0, "Degraded": 1, "Unknown": 2}
     out["resources"].sort(key=lambda r: (rank.get(r["health"], 3), not r["compute"], r["display_type"], r["name"]))
     return out
+
+
+def runs_on(client, resource_id):
+    """What it runs on, each with its type, where it was found (a managed group or its own record) and Resource
+    Health now. Nothing found is an empty list, not an error."""
+    out = {"resources": [], "groups": [], "truncated": False, "errors": []}
+    try:
+        rows, out["groups"], out["truncated"] = _found(client, resource_id)
+    except ArmError as error:
+        out["errors"].append(f"What it runs on: {str(error).splitlines()[0]}")
+        return out
+    return _listed(client, rows, out["groups"], out)
+
+
+# A host's type -> the property each type it hosts names it in (the reverse of runs_on's "named in its settings").
+HOSTS = {
+    "microsoft.web/serverfarms": ["properties.serverFarmId"],
+    "microsoft.web/hostingenvironments": ["properties.hostingEnvironmentProfile.id"],
+    "microsoft.app/managedenvironments": ["properties.managedEnvironmentId", "properties.environmentId"],
+}
+
+
+def hosted(client, resource_id):
+    """What runs on it: every resource whose own record names it as its host (a plan's apps, an environment's
+    container apps), with Resource Health now. A type that hosts nothing answers without asking Azure."""
+    out = {"resources": [], "groups": [], "truncated": False, "errors": []}
+    fields = HOSTS.get(ids.resource_type_of(resource_id))
+    if not fields:
+        return out
+    lowered = ids.normalise(resource_id)
+    where = " or ".join(f"tolower(tostring({f})) == {kql_string(lowered)}" for f in fields)
+    try:
+        rows = client.query(f"Resources | where {where} | project {_COLUMNS} | take {LIMIT + 1}",
+                            subscriptions=[ids.subscription_of(lowered)])
+    except ArmError as error:
+        out["errors"].append(f"What runs on it: {str(error).splitlines()[0]}")
+        return out
+    out["truncated"] = len(rows) > LIMIT
+    return _listed(client, rows[:LIMIT], [], out)
 
 
 def events(client, resource_id, days=30, now=None):

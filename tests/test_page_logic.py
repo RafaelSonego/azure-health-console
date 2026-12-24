@@ -217,6 +217,14 @@ def test_an_audit_item_is_keyed_by_role_scope_and_how_it_is_held(page):
     assert page.js('auditItemKey({ scope: "/subscriptions/s" })') == "|/subscriptions/s|"
 
 
+def test_security_filter_redraws_once_when_typing_pauses(page):
+    page.run("""globalThis.drawn = 0; renderSecurity = () => { drawn += 1; }; __timers.length = 0;
+      for (const fn of $("sec-filter").listeners.input) { fn(); fn(); fn(); }""")
+    assert page.js("drawn") == 0
+    page.run("__runTimers();")
+    assert page.js("drawn") == 1
+
+
 # ------------------------------------------------------------------ a tenant with no subscription
 
 def test_a_tenant_with_no_subscription_offers_the_ones_that_have_some_saved_scopes_first(page):
@@ -485,6 +493,79 @@ def test_the_overview_card_fills_after_it_draws_and_problems_join_needs_attentio
       globalThis.__done = renderRunsOn(state.exploreNode);""")
     page.wait("__done")
     assert page.js('$("ov-runs-on").classList.contains("hidden")')  # nothing underneath: no card
+
+
+def test_what_runs_on_a_plan_lists_its_apps_and_a_problem_joins_needs_attention(page):
+    app = {"id": "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Web/sites/shop-jobs", "name": "shop-jobs",
+           "type": "microsoft.web/sites", "display_type": "Function App", "group": "rg", "via": "named", "compute": False,
+           "health": "Unavailable", "health_summary": "Stopped"}
+    data = {"groups": [], "truncated": False, "errors": [], "resources": [app]}
+    html = page.call("runsOnHtml", data, False, "hosted")
+    assert "What runs on it" in html and "Resource group" in html and "Found in" not in html and "named in its settings" not in html
+    assert "where it runs" in html and "Found from" not in html and 'data-list="hosted"' in html
+    assert page.call("runsOnAttentionRows", data, "hosted")[0][2] == "Function App running on it · Resource Health: Stopped"
+    page.run(f"""
+      const node = {{ id: "/s/plan", type: "microsoft.web/serverfarms" }}; state.exploreNode = node; globalThis.__asked = [];
+      exploreGet = (view) => {{ __asked.push(view); return Promise.resolve({json.dumps(data)}); }};
+      globalThis.__attn = []; $("ov-under").insertAdjacentHTML = (where, html) => __attn.push(html);
+      $("ov-hosted").classList.add("hidden"); globalThis.__done = renderHosted(node);""")
+    page.wait("__done")
+    assert page.js("__asked") == ["hosted"] and not page.js('$("ov-hosted").classList.contains("hidden")')
+    assert "shop-jobs is unavailable now" in page.js("__attn[0]") and "What runs on it" in page.js('$("ov-hosted").innerHTML')
+    page.run("""state.exploreNode = { id: "/s/web" }; $("ov-hosted").classList.add("hidden");
+      exploreGet = () => Promise.resolve({ resources: [], groups: [], errors: [] }); globalThis.__done = renderHosted(state.exploreNode);""")
+    page.wait("__done")
+    assert page.js('$("ov-hosted").classList.contains("hidden")')  # hosts nothing: no card
+
+
+def test_overview_asks_what_runs_on_a_readable_resource(page):
+    page.run("""globalThis.__hosted = []; renderHosted = (node) => __hosted.push(node.id);
+      exploreGet = () => new Promise(() => {}); api = () => new Promise(() => {});
+      const node = { id: "/s/plan", name: "plan", type: "microsoft.web/serverfarms", readable: true, signals: [] };
+      state.exploreNode = node; tabOverview(node, $("tab-body"));""")
+    assert page.js("__hosted") == ["/s/plan"] and 'id="ov-hosted"' in page.js('$("tab-body").innerHTML')
+
+
+def test_overview_of_a_deleted_resource_says_so_and_offers_no_pim(page):
+    page.run("""exploreGet = () => new Promise(() => {}); api = () => new Promise(() => {});
+      const gone = { id: "/s/vm", name: "vm", type: "microsoft.compute/virtualmachines", readable: false,
+        signals: [{ source: "access", name: "deleted", status: "unknown", detail: "This resource no longer exists: gone." }] };
+      state.exploreNode = gone; tabOverview(gone, $("tab-body"));""")
+    html = page.js('$("tab-body").innerHTML')
+    assert "This resource no longer exists: gone." in html and "may no longer exist" not in html and "pim-hints" not in html
+    page.run("""const hidden = { id: "/s/vm", name: "vm", type: "microsoft.compute/virtualmachines", readable: false,
+        signals: [{ source: "access", name: "readable", status: "unknown", detail: "No access to x: needs Reader." }] };
+      state.exploreNode = hidden; tabOverview(hidden, $("tab-body"));""")
+    html = page.js('$("tab-body").innerHTML')
+    assert "may no longer exist" in html and "pim-hints" in html
+
+
+def test_the_scaling_tab_draws_each_item_s_rules_under_the_table(page):
+    item = {"kind": "autoscale", "name": "shop-autoscale", "current": 2, "min": "1", "max": "4", "status": "healthy", "detail": "",
+            "profiles": [{"name": "Nights", "when": "Always, when no scheduled profile applies", "min": "1", "default": "1", "max": "1",
+                          "rules": []}]}
+    page.run(f"""exploreGet = () => Promise.resolve({json.dumps({"items": [item], "note": "", "errors": []})});
+      globalThis.__done = tabScaling({{ id: "/s/plan" }}, $("tab-body"));""")
+    page.wait("__done")
+    html = page.js('$("tab-body").innerHTML')
+    assert "autoscale: shop-autoscale" in html and "Nights" in html and "No rules: it stays at the default count" in html
+
+
+def test_the_scaling_tab_spells_out_each_profile_s_rules_and_a_resource_s_own_settings(page):
+    rule = {"metric": "CpuPercentage", "of": "", "of_id": "", "condition": "average over 10 min > 70", "then": "add 2 instances",
+            "cooldown": "5 min"}
+    queue = {**rule, "metric": "ActiveMessages", "of": "orders", "of_id": "/subscriptions/s1/x/orders"}
+    item = {"kind": "autoscale", "name": "shop-autoscale", "profiles": [
+        {"name": "Business hours", "when": "Every Mon from 08:00 (UTC)", "min": "2", "default": "3", "max": "10", "rules": [rule, queue]},
+        {"name": "Nights", "when": "Always, when no scheduled profile applies", "min": "1", "default": "1", "max": "1", "rules": []}]}
+    html = page.call("scaleRulesHtml", item)
+    assert "autoscale: shop-autoscale" in html and "Every Mon from 08:00 (UTC) · 2 to 10 instances, 3 when the metrics" in html
+    assert "this resource" in html and "orders" in html and "average over 10 min &gt; 70" in html and "add 2 instances" in html
+    assert "No rules: it stays at the default count" in html
+    own = page.call("scaleRulesHtml", {"kind": "cluster autoscaler", "name": "shop", "settings": [["Which pool it grows first", "random"]]})
+    assert "<th>Setting</th>" in own and "Which pool it grows first" in own
+    assert "<th>Rule</th>" in page.call("scaleRulesHtml", {"kind": "replicas", "name": "api", "settings": [["web", "http"]]})
+    assert page.call("scaleRulesHtml", {"kind": "node pool", "name": "user"}) == ""
 
 
 def test_a_resource_underneath_opens_in_its_own_check_on_the_right_tab(page):
@@ -1046,7 +1127,7 @@ def test_triage_s_aks_count_and_chip_count_the_clusters_the_pod_check_flags(page
 def _triage_with_aks(page, pod_check):
     page.run(f"""state.triagePodCheck = {json.dumps(pod_check)}; globalThis.__sweeps = 0;
       currentScope = () => ({{ subscriptions: ["s1"], label: "one" }}); scopeNotices = () => "";
-      loadServiceNowCards = loadMonitorCards = loadAppInsightsCard = () => {{}};
+      loadServiceNowCards = loadMonitorCards = loadAppInsightsCard = loadAiModelsCard = () => {{}};
       runAksSweep = () => {{ __sweeps++; }};
       api = async () => ({{ subscriptions: 1, cards: [{{ key: "aks", title: "AKS clusters", description: "", items: [], status: null, clusters: 2 }}] }});""")
 
@@ -1336,14 +1417,44 @@ def test_the_panes_height_ends_below_the_service_health_banner(page):
 
 def test_a_section_marked_data_fold_opens_folded_and_its_header_toggles_it(page):
     page.run("""globalThis.__box = document.createElement("section"); const head = document.createElement("h3");
-      head.setAttribute("data-fold", ""); buildSection(__box, head, []);
-      globalThis.__header = { parentElement: __box, attributes: {}, setAttribute(k, v) { this.attributes[k] = v; } };
+      head.setAttribute("data-fold", ""); buildSection(__box, head, []); globalThis.__head = head;
+      globalThis.__header = { parentElement: __box, querySelector: (q) => (q.includes("[data-fold]") ? head : null) };
       globalThis.__press = (control) => toggleSectionFold({ target: { closest: (q) =>
         (q.startsWith(".section.foldable") ? __header : control && q.includes("button") ? {} : null) } });""")
     assert page.js('__box.classList.contains("folded") && __box.classList.contains("foldable")')
     assert page.js("__press(true)") is False and page.js('__box.classList.contains("folded")')  # a button inside the header
     assert page.js("__press(false)") is True and not page.js('__box.classList.contains("folded")')
-    assert page.js('__header.attributes["aria-expanded"]') == "true"
+    assert page.js('__head.getAttribute("aria-expanded")') == "true"  # the heading is the control, not the whole header
+    assert page.js('__head.getAttribute("role")') == "button" and page.js("__head.tabIndex") == 0
+
+
+def test_a_details_section_starts_open_stays_folded_by_hand_but_reopens_on_red_or_yellow(page):
+    page.run("""globalThis.__make = () => { const box = document.createElement("section"); const head = document.createElement("h4");
+        head.setAttribute("data-fold", "open"); head.setAttribute("data-fold-key", "details:storage");
+        head.childNodes = [{ nodeType: 3, textContent: "Requests" }];
+        buildSection(box, head, []); return box; };
+      globalThis.__fold = (box) => toggleSectionFold({ target: { closest: (q) => (q.startsWith(".section.foldable")
+        ? { parentElement: box, querySelector: () => null } : null) } });
+      stored.set("ahc.folds", null);""")
+    assert page.js('(() => { const b = __make(); return b.classList.contains("foldable") && !b.classList.contains("folded"); })()')
+    assert page.js('__fold(__make())') is True and page.js('stored.json("ahc.folds", [])') == ["details:storage|Requests"]
+    assert page.js('__make().classList.contains("folded")')  # the next storage account opens it folded
+    page.run('globalThis.__tone = sectionTone; sectionTone = (box) => box.classList.add("tone-warning");')
+    assert not page.js('__make().classList.contains("folded")')  # yellow now: shown however it was left
+    page.run('sectionTone = __tone;')
+    assert page.js('__fold(__make())') is True and page.js('stored.json("ahc.folds", [])') == []  # opened again: forgotten
+
+
+def test_a_details_section_folds_by_its_heading_remembered_per_resource_type(page):
+    html = page.js('detailsSectionHtml({ title: "Requests", note: "From Azure Monitor.", facts: [] }, '
+                   '{ type: "microsoft.storage/storageaccounts" })')
+    assert html.startswith('<h4 data-fold="open" data-fold-key="details:microsoft.storage/storageaccounts">Requests</h4>')
+
+
+def test_a_jump_to_a_folded_section_opens_it(page):
+    page.run("""globalThis.__box = document.createElement("section"); __box.classList.add("section", "folded");
+      __box.matches = (q) => q === ".section.folded" && __box.classList.contains("folded"); openForJump(__box);""")
+    assert not page.js('__box.classList.contains("folded")')
 
 
 def test_a_section_without_data_fold_does_not_fold(page):
@@ -1432,7 +1543,7 @@ def test_facts_of_several_kinds_name_each_ones_kind_first(page):
     facts = [{"label": "orders", "value": "40 waiting", "status": "warning", "kind": "Queue"},
              {"label": "events / billing", "value": "3 dead-lettered", "status": "warning", "kind": "Subscription"}]
     html = page.call("factsHtml", {"facts": facts})
-    assert html.count("<th>") == 0 and '<span class="muted">Subscription</span></td><td>events / billing</td>' in html
+    assert html.count("<th>") == 0 and '<span class="muted">Subscription</span></td><td><span class="fact-label">events / billing</span></td>' in html
     plain = page.call("factsHtml", {"facts": [{"label": "SKU", "value": "Standard", "status": None}]})
     assert "muted" not in plain and plain.count("<td") == 3  # facts without a kind keep their three columns
 
@@ -1447,3 +1558,152 @@ def test_show_all_opens_a_card_on_any_page_not_only_triage(page):
         for (const fn of document.listeners.click || []) fn(new Event("click", { target }));  // a Security card: no #triage-cards
         globalThis.__opened = card.classList.contains("show-all") && button.gone === true;''')
     assert page.js("__opened") is True
+
+
+# ------------------------------------------------------------------ network tab
+
+def test_the_network_tab_shows_only_when_the_server_says_it_has_a_network_path(page):
+    assert page.js("TABS.find(([k]) => k === 'network')[2]({ network: true })") is True
+    assert page.js("TABS.find(([k]) => k === 'network')[2]({ network: false })") is False
+
+
+def test_a_dns_answer_that_differs_from_the_endpoint_is_drawn_red_and_escaped(page):
+    endpoint = {"id": "/subscriptions/s/x/privateEndpoints/pe", "name": "pe<b>", "state": "Approved", "state_status": "healthy",
+                "group": "blob", "zones": [], "names": [
+                    {"fqdn": "st.blob.core.windows.net", "ip": "10.1.2.5", "dns_ips": ["10.1.2.9"], "zone": "privatelink.blob",
+                     "status": "critical", "note": "The zone answers 10.1.2.9"},
+                    {"fqdn": "st.file.core.windows.net", "ip": "10.1.2.6", "dns_ips": ["10.1.2.6"], "zone": "privatelink.file",
+                     "status": "healthy", "note": ""}]}
+    html = page.call("networkEndpointsHtml", [endpoint], True)
+    rows = re.findall(r"<tr>(.*?)</tr>", html.split("<tbody>")[1])
+    assert "critical" in rows[0] and "10.1.2.9" in rows[0] and "critical" not in rows[1]
+    assert "pe&lt;b&gt;" in html and "pe<b>" not in html
+
+
+def test_private_endpoints_none_shows_only_where_there_is_a_firewall(page):
+    assert "public endpoint only" in page.call("networkEndpointsHtml", [], True)
+    assert page.call("networkEndpointsHtml", [], False) == ""
+
+
+def test_each_address_gets_its_commands_to_copy_for_both_systems(page):
+    names = ["app.azurewebsites.net", "app.scm.azurewebsites.net"]
+    html = page.call("networkCommandsHtml", [
+        {"names": names, "address": "", "expect": "10.1.2.5", "port": 443,
+         "unix": [f"nslookup {n}" for n in names] + [f"nc -vz {names[0]} 443"],
+         "windows": [f"Resolve-DnsName {n}" for n in names] + [f"Test-NetConnection {names[0]} -Port 443"]},
+        {"names": [], "address": "10.2.8.100", "expect": "10.2.8.100", "port": 80, "unix": ["nc -vz 10.2.8.100 80"],
+         "windows": ["Test-NetConnection 10.2.8.100 -Port 80"]}])
+    assert html.count("data-copy=") == 8 and html.count("<h5>") == 2
+    assert "app.azurewebsites.net, app.scm.azurewebsites.net <span class=\"muted\">should answer 10.1.2.5 · port 443" in html
+    assert "10.2.8.100 <span class=\"muted\">port 80</span>" in html  # an address alone: nothing to resolve
+    assert html.index("nslookup") < html.index("Windows (PowerShell)") < html.index("Resolve-DnsName")
+
+
+def test_a_network_section_puts_a_status_and_its_meaning_beside_each_row_and_escapes(page):
+    rows = [{"cells": ["deny<b>", "10.0.0.4"], "status": "warning", "id": "/subscriptions/s/x", "note": "Nothing holds it"},
+            {"cells": ["ok", "10.0.0.5"], "status": None, "id": None, "note": ""}]
+    html = page.call("networkSectionHtml", {"kind": "routes", "title": "Routes", "note": "", "columns": ["Route", "Next hop"],
+                                            "rows": rows})
+    assert "<th>What it means</th>" in html and "Nothing holds it" in html and "deny&lt;b&gt;" in html
+    plain = page.call("networkSectionHtml", {"kind": "x", "title": "T", "note": "", "columns": ["A"],
+                                             "rows": [{"cells": ["a"], "status": None, "id": None, "note": ""}]})
+    assert "What it means" not in plain
+    assert page.call("networkSectionHtml", {"kind": "x", "title": "T", "note": "", "columns": ["A"], "rows": []}) == ""
+    assert "applies nowhere" in page.call("networkSectionHtml", {"kind": "x", "title": "T", "note": "applies nowhere",
+                                                                 "columns": ["A"], "rows": []})
+
+
+def test_facts_show_what_a_red_value_means_beside_it(page):
+    html = page.call("factsHtml", {"facts": [{"label": "Default route", "value": "none", "status": "critical",
+                                              "note": "nodes can't reach the internet"}]})
+    assert "nodes can&#39;t reach the internet" in html or "nodes can't reach the internet" in html
+    assert html.count("<td") == 4  # label, value, status, what it means
+    assert page.call("factsHtml", {"facts": [{"label": "A", "value": "b", "status": None}]}).count("<td") == 3
+
+
+def test_network_changes_name_where_each_one_happened(page):
+    html = page.call("networkChangesHtml", [{"at": "2026-12-15T10:00:00Z", "on": "endpoints-nsg", "type": "Update",
+                                             "by": "someone", "changes": {"properties.securityRules": {}}}], "24")
+    assert "endpoints-nsg: Update by someone" in html and 'id="net-window"' in html
+    assert "No changes on the path in the last 24 h" in page.call("networkChangesHtml", [], "24")
+
+
+def test_port_names_are_edited_one_per_line_and_compared_by_content(page):
+    assert page.call("portNames", " 9449 = Payments API\n\n19100-19899=Vendor = agents\nbad line") == {
+        "9449": "Payments API", "19100-19899": "Vendor = agents", "bad line": ""}  # the server refuses "bad line"
+    box = page.call("fieldInput", {"name": "network.port_names", "type": "names", "value": {"9449": "Pay <api>"}})
+    assert box.startswith("<textarea") and "9449 = Pay &lt;api&gt;</textarea>" in box
+    assert page.js('sameSetting({"9449": "a"}, {"9449": "a"}) && sameSetting([22], [22]) && sameSetting(3, 3)')
+    assert not page.js('sameSetting({"9449": "a"}, {"9449": "b"}) || sameSetting({}, null) || sameSetting([22], [23])')
+    assert "Default: none." in page.call("settingRows", [{"name": "network.port_names", "type": "names", "value": {},
+                                                          "default": {}, "help": "h"}])
+
+
+def test_a_network_row_that_opens_another_resource_opens_its_tab_in_the_console(page):
+    app = "/subscriptions/s/resourceGroups/app/providers/Microsoft.Web/sites/web<1>"
+    html = page.call("networkSectionHtml", {"kind": "plan-apps", "title": "Apps", "note": "", "columns": ["App"], "rows": [
+        {"cells": ["web<1>"], "status": None, "id": None, "note": "", "open": {"id": app, "tab": "network"}}]})
+    assert 'data-net-open="{&quot;id&quot;:&quot;/subscriptions/s/resourceGroups/app/providers/Microsoft.Web/sites/web&lt;1&gt;' in html
+    assert ">web&lt;1&gt;</button>" in html and "Open its network tab" in html
+
+
+def test_who_can_act_on_a_resource_points_to_the_audit_for_roles_above_it(page):
+    none = page.call("roleHoldersHtml", {"identities": [], "above": 2, "target": "resource"})
+    assert "holds a role on this resource itself" in none and "2 more hold a role above it" in none
+    assert 'data-goto-audit="people"' in none and "no person, group, app or managed identity" in none
+    here = {"scope_kind": "this resource"}
+    one = page.call("roleHoldersHtml", {"identities": [
+        {"id": "o1", "name": "vm-1", "kind": "managed_identity_system", "kind_label": "Managed identity", "deleted": False,
+         "roles": [{"role": "Reader", "level": "reads", **here}]},
+        {"id": "u1", "name": "Ana", "kind": "person", "kind_label": "Person", "upn": "ana@contoso.example", "deleted": False,
+         "enabled": False, "roles": [{"role": "Owner", "level": "manage_access", **here},
+                                     {"role": "Reader", "level": "reads", "scope_kind": "inside", "scope_label": "secret db"}]}],
+        "above": 3, "target": "resource"})
+    assert "this resource itself or on something inside it" in one and "3 more hold a role above it" in one
+    assert "Every person, group, app and managed identity" in one and "PIM aren't listed" in one
+    person = one[one.index("<strong>Ana</strong>"):]
+    assert "ana@contoso.example" in person and "disabled" in person and "Owner</div>" in person
+    assert "Reader <span class=\"muted\">on secret db</span>" in person and "data-app-roles" not in person.split("</tr>")[0]
+    assert one.count("data-app-roles") == 1  # the managed identity's All its roles; a person has none
+    group = page.call("roleHoldersHtml", {"identities": [], "above": 0, "target": "resource group"})
+    assert "more hold a role above it" not in group and "holds a role here" in group
+
+
+def test_details_tables_get_a_filter_box_past_the_scroll_box_size():
+    tabs = (STATIC / "js" / "resource-tabs.js").read_text()
+    lists = (STATIC / "js" / "lists.js").read_text()
+    assert 'r.map((cell) => markup(fmt(cell)))), undefined,\n    { filter: true })' in tabs  # every Details section's table
+    assert '"filter" in table.dataset && count > TABLE_BOX_ROWS' in lists
+
+
+def test_a_card_row_lists_its_own_lines_each_with_its_colour(page):
+    card = {"key": "ai_models", "title": "AI model retirements", "description": "", "status": "critical", "items": [
+        {"id": "/a", "name": "a", "status": "critical", "detail": "1 deployment failing now",
+         "lines": [{"status": "critical", "text": "old: <retired>"}, {"status": "warning", "text": "ptu: retires soon"}]}]}
+    html = page.call("renderCard", card)
+    assert '<ul class="item-lines"><li><span class="pill critical"' in html and "old: &lt;retired&gt;" in html
+    assert html.index("1 deployment failing now") < html.index("item-lines") and 'class="pill warning"' in html
+    assert "model_retirement_warning_days" in html  # its rule, one click to Settings
+    assert "item-lines" not in page.call("renderCard", {**card, "items": [{**card["items"][0], "lines": None}]})
+
+
+def test_portal_links_follow_the_cloud_the_server_names():
+    gov = Page(before='document.documentElement.dataset = { portal: "https://portal.azure.us" };')
+    gov.run('state.tenant = "t1";')
+    assert gov.call("tenantPortal", "https://portal.azure.com/#view/pim") == "https://portal.azure.us/#@t1/view/pim"
+    assert gov.call("tenantPortal", "https://portal.azure.us/#@t2/view/pim") == "https://portal.azure.us/#@t2/view/pim"
+    assert gov.call("tenantPortal", "https://learn.microsoft.com/x") == "https://learn.microsoft.com/x"
+    public = Page()
+    public.run('state.tenant = "t1";')
+    assert public.call("tenantPortal", "https://portal.azure.com/#view/pim") == "https://portal.azure.com/#@t1/view/pim"
+
+
+def test_browse_rows_are_keyboard_buttons_not_a_tree_without_arrow_keys(page):
+    rows = [{"id": f"/subscriptions/s/resourceGroups/g/providers/x/y/r{i}", "name": f"r{i}", "display_type": t}
+            for i, t in enumerate(["Disk", "Disk", "VM", "Web App", "NSG"])]
+    html = page.call("treeResources", rows, "res:s/g", False, [])
+    assert "treeitem" not in html and 'role="tree' not in html
+    assert html.count('<button type="button" class="res-name">') == 5  # every resource opens from the keyboard
+    assert 'role="button" tabindex="0" aria-expanded="true" data-type-toggle="Disk"' in html
+    template = (STATIC.parent / "templates" / "index.html").read_text()
+    assert '<nav id="rgs" class="list tree" aria-label="Resource groups and resources">' in template

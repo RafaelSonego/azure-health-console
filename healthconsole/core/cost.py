@@ -26,6 +26,7 @@ WATCH_SECONDS = 1.5          # how often the Cost view's job publishes what the 
 MAX_PAGES = 20
 TOP = 15
 SPIKE_FACTOR = 2.0           # a day at least twice the usual (median of the 7 days before)
+BUDGET_PARALLEL = 16         # budgets are plain reads, not Cost Management queries: 16 met no 429s at ~140 subs
 SPIKE_MIN_SHARE = 0.01       # and at least 1% of the subscription's usual day, so pennies don't spike
 ROLE = "Cost Management Reader or Reader on the subscription"
 COST_TYPES = {"actual": "ActualCost", "amortized": "AmortizedCost"}
@@ -327,7 +328,7 @@ def budgets_for(client, subscriptions):
         return sub, _budgets(client, f"/subscriptions/{sub}")
 
     found, notes = [], []
-    with ThreadPoolExecutor(max_workers=cost_store.PARALLEL) as pool:
+    with ThreadPoolExecutor(max_workers=BUDGET_PARALLEL) as pool:
         for sub, (items, note) in pool.map(one, sorted({s.lower() for s in subscriptions})):
             found += [{"subscription_id": sub, **b} for b in items]
             if note:
@@ -429,6 +430,21 @@ def from_store(store, subscriptions, today=None, since=None, spike_factor=SPIKE_
             "refreshed": sum(1 for s in subs if since and store.read_since(s, since)),
             "to_refresh": len([s for s in subs if not store.refused(s)]),
             "updating": sum(1 for s in subs if store.updating(s))}
+
+
+SUBSCRIPTIONS_PER_MINUTE = 24  # measured live: Cost Management throttles the per-subscription read to about this
+
+
+def ask_first(store, subscriptions, most):
+    """Past `most` subscriptions the per-subscription read waits for Read costs, unless the store already shows every
+    one (or knows it's refused); None means read now. Saved but outdated ones need only their last days."""
+    subs = {s.lower() for s in subscriptions}
+    waiting = [s for s in subs if not (store.has_recent(s) or store.refused(s))]
+    if len(subs) <= most or not waiting:
+        return None
+    outdated = sum(1 for s in waiting if "recent_read" in (store.entry(s) or {}))
+    return {"too_many": len(subs), "unread": len(waiting) - outdated, "outdated": outdated, "limit": most,
+            "minutes": -(-len(waiting) // SUBSCRIPTIONS_PER_MINUTE)}  # an upper bound: a reread reads fewer days
 
 
 def overview(client, subscriptions, store, everything=(), progress=None, publish=None, today=None, refresh=False,

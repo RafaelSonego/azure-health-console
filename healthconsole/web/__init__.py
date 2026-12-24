@@ -34,7 +34,7 @@ AUDIT_CHANGES = {"settings_save", "settings_reload", "integrations_servicenow", 
                  "watchlist_remove", "alerts_save", "alerts_acknowledge", "alerts_snooze", "alerts_dismiss",
                  "saved_scopes_save", "open_with_save", "saved_scopes_move_legacy", "cache_clear", "path_link_save",
                  "signin_start", "signin_cancel", "signout"}
-AUDIT_SENSITIVE = {"access_user", "access_app", "secrets_scan", "secrets_tenant_apps", "access_audit_start"}
+AUDIT_SENSITIVE = {"access_user", "access_app", "access_app_permissions", "secrets_scan", "secrets_tenant_apps", "access_audit_start"}
 AUDIT_SKIP = {"client_errors"}
 
 

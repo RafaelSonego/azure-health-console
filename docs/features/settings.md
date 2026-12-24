@@ -41,11 +41,13 @@ Each pane, top to bottom, as the page shows it: the name you see, its default, w
 | Refresh Triage by itself | Off | Refresh Triage by itself while it's open and visible, marking what's new since the previous refresh. 0 is off; each refresh costs about as much as pressing Refresh. | `triage.auto_refresh_minutes` |
 | Changes shown on problems, looking back (hours) | 1 | How far back Triage looks for changes on the resources it lists as problems, in hours. | `triage.changes_hours` |
 | Include changes made by Azure itself | off | Include changes made by Azure itself (noisy). | `triage.include_system_changes` |
-| Read the public Azure status feed | on | Read the public Azure status feed (azure.status.microsoft) for Azure-wide outages on the service status card. No token; nothing about you is sent. | `triage.azure_status_feed` |
+| Read the public Azure status feed | on | Read the public Azure status feed (azure.status.microsoft) for Azure-wide outages on the service status card (the public cloud only: not read on Azure Government or China). No token; nothing about you is sent. | `triage.azure_status_feed` |
 | Check AKS pods whenever Triage loads | off | Check AKS clusters' pods each time Triage reads its cards (opening, Refresh, auto-refresh), as the AKS card's button does; slower with many clusters. Off: the card is grey until you press the button. | `triage.aks_pod_check` |
 | Autoscale near its maximum at (% of the maximum) | 80 | Triage lists a resource whose autoscale instance count is at this share of its maximum or more (at the maximum is red). | `triage.capacity_near_max_percent` |
 | Show resolved Service Health issues for (hours) | 24 | Triage keeps showing Service Health issues this many hours after they're resolved. | `triage.resolved_hours` |
 | Scan Key Vaults automatically up to (vaults) | 200 | The Secrets tab scans Key Vaults automatically up to this many vaults; above it, a Scan now button. Readiness reads at most this many and names the rest. | `triage.secret_scan_max_vaults` |
+| Say a scope is big past (subscriptions) | 30 | A scope with more subscriptions than this gets a notice under the scope bar saying what that means for Triage, costs and secrets, and how to narrow it; costs not saved on this machine in the last day wait for Read costs (Azure throttles them). | `triage.big_scope_subscriptions` |
+| Say a scope is big past (resources) | 5000 | The same notice for a scope with more resources than this, whatever its number of subscriptions. | `triage.big_scope_resources` |
 
 **Summary**
 
@@ -117,6 +119,16 @@ Each pane, top to bottom, as the page shows it: the name you see, its default, w
 |---|---|---|---|
 | Subnet turns yellow at (% of IPs used) | 80 | A subnet with this share of its usable IPs in use turns yellow. | `network.subnet_warning_percent` |
 | Subnet turns red at (% of IPs used) | 90 | ...and red at this share. | `network.subnet_critical_percent` |
+| Port names | none | Network tab: your own names for ports, shown before the well-known ones (one per line, a port or range = what it is, e.g. 9449 = Payments API). | `network.port_names` |
+
+Port names are for ports only your organization knows (an in-house API, a vendor's agent). In the file:
+
+```yaml
+network:
+  port_names:
+    9449: Payments API
+    19100-19899: Vendor monitoring agents
+```
 
 **Service Bus**
 
@@ -125,6 +137,22 @@ Each pane, top to bottom, as the page shows it: the name you see, its default, w
 | Queue or topic turns yellow at (% full) | 80 | A Service Bus queue or topic this full (% of its maximum size) turns yellow. | `servicebus.full_warning_percent` |
 | Queue or topic turns red at (% full) | 95 | ...and red at this share; once full, senders are refused. | `servicebus.full_critical_percent` |
 | Messages waiting unread for (minutes) | 60 | A queue or subscription with messages waiting, and nothing sent to it or read from it for this many minutes, is flagged: its reader may be down. 0 turns it off. | `servicebus.idle_minutes` |
+
+**Server errors (5xx)**
+
+The 5xx in the last hour of an Application Gateway, an API Management service, a Front Door profile, a container app or
+an Azure OpenAI account
+(on its Details tab; API Management's from its backends and its own, each judged on its own) turn red when either "red at" setting is reached, else yellow
+when either "yellow at" is. The share counts only from the minimum, so a quiet hour's 3 errors in 10 requests stay
+uncoloured; the count counts at any volume, so 2,000 errors in a billion requests still turn yellow.
+
+| Setting | Default | What it does | Key |
+|---|---|---|---|
+| 5xx count by share from (responses, last hour) | 20 | Application Gateway, API Management, Front Door, Container Apps and Azure OpenAI: 5xx responses in the last hour count by their share only from this many (3 of 10 is noise, not 30% failing). | `app_gateway.errors_min` |
+| 5xx yellow at (% of requests) | 1 | Its 5xx turn yellow at this share of its requests or more (with the minimum above)... | `app_gateway.errors_warning_percent` |
+| 5xx red at (% of requests) | 5 | ...and red at this share or more. | `app_gateway.errors_critical_percent` |
+| 5xx yellow at (responses, last hour) | 1000 | They also turn yellow at this many in the hour, whatever the share: at high volume 1% is many people. | `app_gateway.errors_warning_count` |
+| 5xx red at (responses, last hour) | 10000 | ...and red at this many. | `app_gateway.errors_critical_count` |
 
 **Cost**
 
@@ -143,6 +171,7 @@ Each pane, top to bottom, as the page shows it: the name you see, its default, w
 | Setting | Default | What it does | Key |
 |---|---|---|---|
 | Runtime end of support turns yellow (days before) | 90 | Security: an App Service runtime turns yellow this many days before its end of support. | `vulnerabilities.eol_warning_days` |
+| AI model retirement turns yellow (days before) | 60 | Azure OpenAI Details and Triage's AI model retirements card: a deployment's model version turns yellow this many days before Azure retires it (red within 7), when the deployment won't move to a newer version by itself. | `vulnerabilities.model_retirement_warning_days` |
 
 **App Insights: failing now:** six settings, explained with examples in
 [Thresholds: App Insights, failing now](#thresholds-app-insights-failing-now) below.
@@ -196,6 +225,7 @@ How far a resource's or a group's graph reaches ([Browse](browse.md) has the gra
 | Look back's default for warning events | 1 hour | ...warning events are listed over this many hours. | `aks.events_look_back_hours` |
 | OOM kill: probably its own limit at (% of the limit) | 90 | An OOM kill is probably the container's own limit when memory was at this share of the limit just before (no kernel message). | `aks.oom_near_limit_percent` |
 | OOM kill: probably the node at (% of node memory) | 95 | ...and probably the node running out when the node was at this share of its memory. | `aks.oom_node_full_percent` |
+| Capacity planning's spare room (%) | 15 | Capacity planning's suggestions leave this much room above what a workload uses now, or above the limit its pods were killed at. | `aks.plan_headroom_percent` |
 
 ### Files
 
@@ -286,7 +316,7 @@ Each tenant's entry holds `open_with`, `saved_scopes`, `integrations` and `alert
   view it opens on), `views` (`summary` `triage` `investigate` `readiness` `security` `cost` `browse` `secrets`
   `network` `tools` `watchlist` `access`), `cards` (Triage's, in order: `alerts` `appinsights` `service_health`
   `failed` `aks` `autoscale` `private_endpoints` `public_access` `subnets`), `tabs` (a resource's, in order:
-  `overview` `timeline` `metrics` `workloads` `nodes` `kubectl` `appinsights` `details` `scaling` `diagnostics`
+  `overview` `timeline` `metrics` `workloads` `nodes` `kubectl` `capacity` `appinsights` `details` `scaling` `diagnostics`
   `vulnerabilities` `recommendations` `cost` `security`), `detail` (`full` or `summary`) and `summary` (Summary's
   cards in order, empty for all: `problems` `changes` `cost` `security` `readiness` `access`). The console checks the
   names and says what's wrong.
@@ -359,7 +389,7 @@ holds tokens, keys or secret values (they're hidden before anything is written).
   with subscription and object IDs hidden.
 - **What was done:** who did what and when: settings saved (which ones), connections and keychain secrets changed,
   Watchlist and alert rules, sign-in and sign-out, every read started, and the sensitive reads (Check someone's access
-  names who was looked up). A request without the console's key is listed as *refused*.
+  and an app's permissions outside Azure name who was looked up). A request without the console's key is listed as *refused*.
 - **Requests sent:** first the answer, "✓ Only reads left this machine today" (or what didn't), then every request the
   console sent, one block per service with its address and total, by method and path (names and IDs as `{…}`) and how
   each was answered. Each POST says which read it is: services take a few reads only as POST (Resource Graph, Log

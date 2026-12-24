@@ -1,0 +1,16 @@
+name: Idea
+description: Something the console could show or do.
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would it help you see or decide?
+      description: The situation, not the solution ("during an incident I can't tell which app's certificate expired").
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where would you look for it?
+      description: The page or tab you'd expect it on.

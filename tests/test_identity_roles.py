@@ -71,3 +71,30 @@ def test_no_identity_no_read_and_a_refused_read_is_a_note():
     out = identity_roles.identity_roles(Client(cluster(principalId="sys-1"), [], fail=True), AKS)
     assert out["roles"] == [] and "couldn't be read" in out["notes"][0] and out["identities"][0]["roles"] == 0
     assert identity_roles.identity_roles(Client(None, []), AKS)["notes"] == ["The resource couldn't be read."]
+
+
+def test_permissions_outside_azure_yellow_only_for_tenant_wide_application_ones(monkeypatch):
+    from healthconsole.core import graph
+    asked = []
+
+    def permissions(provider, principals):
+        asked.append(principals)
+        return {"sys-1": [{"api": "Microsoft Graph", "permission": p, "kind": k, "everyone": False}
+                          for p, k in [("Mail.Send", "application"), ("User.Read.All", "application"),
+                                       ("Directory.ReadWrite.All", "application"), ("Files.ReadWrite", "delegated"),
+                                       ("RoleManagement.ReadWrite.Directory", "application")]]}
+    monkeypatch.setattr(graph, "api_permissions", permissions)
+    monkeypatch.setattr(dependencies, "role_names", lambda client, guids: {})
+    client = Client(cluster(principalId="SYS-1"), [])
+    client.token_provider = object()
+    out = identity_roles.identity_roles(client, AKS)
+    wide = {p["permission"]: (p["status"], p["setting"], p["identity"]) for p in out["permissions"]}
+    assert wide == {"Mail.Send": ("warning", True, "shop"), "User.Read.All": (None, False, "shop"),
+                    "Directory.ReadWrite.All": ("warning", True, "shop"), "Files.ReadWrite": (None, False, "shop"),
+                    "RoleManagement.ReadWrite.Directory": ("warning", True, "shop")}
+
+    def refused(provider, principals):
+        raise ArmError("Graph returned 403")
+    monkeypatch.setattr(graph, "api_permissions", refused)
+    out = identity_roles.identity_roles(client, AKS)
+    assert out["permissions"] == [] and any("outside Azure couldn't be read" in n for n in out["notes"])

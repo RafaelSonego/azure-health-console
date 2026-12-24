@@ -141,7 +141,7 @@ $("rgs").addEventListener("click", (event) => {
   if (page) { showSubscriptionSummary(page.dataset.subSummary); return; }
   const sub = event.target.closest("[data-sub-toggle]");
   if (sub) {
-    const id = sub.dataset.subToggle, opening = sub.getAttribute("aria-expanded") !== "true";
+    const id = sub.dataset.subToggle, opening = sub.dataset.open !== "true";
     if ($("rg-filter").value.trim()) state.findSubClosed[opening ? "delete" : "add"](id);  // folded for this filter only
     else state.subOpen[id] = opening;
     renderGroups();
@@ -252,7 +252,7 @@ function hideGroupSummary() {
 
 function renderGroupSummary() {
   const key = state.groupSummary;
-  const group = appliedGroups().find((g) => groupKey(g) === key);
+  const group = groupAtKey(key);
   if (!group) { hideGroupSummary(); return; }
   const loaded = state.browseGroup === key && !state.resourcesLoading;
   // The group's workloads first, by role (compute, hosting, data…: the diagram's bands), then by count; plumbing
@@ -281,7 +281,7 @@ function renderGroupSummary() {
   $("group-summary").classList.remove("hidden");
   $("group-summary").innerHTML = `<div class="crumbs"><button type="button" class="link" data-sub-summary="${esc(group.subscription_id)}">${esc(subName(group.subscription_id))}</button> › <strong>${esc(group.name)}</strong></div>
     <div class="gs-head"><h2>${esc(group.name)}</h2>
-      <span class="muted">Resource group · ${esc(subName(group.subscription_id))}${loaded ? ` · ${state.resources.length} resources` : ""}${last ? ` · last checked ${escTimes(last.taken_at)}` : " · not checked yet"}</span>
+      <span class="muted">Resource group · ${esc(subName(group.subscription_id))}${group.outside ? " · outside the current scope" : ""}${loaded ? ` · ${state.resources.length} resources` : ""}${last ? ` · last checked ${escTimes(last.taken_at)}` : " · not checked yet"}</span>
       <span class="spacer"></span>
       ${kept ? `<button type="button" class="primary" data-show-check="${esc(key)}" title="Back to the check taken ${esc(localTimes(kept.snapshot.taken_at))}, without checking again">Show last check</button>` : ""}
       <button type="button" ${kept ? "" : 'class="primary"'} data-check-group="${esc(group.subscription_id)}/${esc(group.name)}">${kept ? "Check again" : "Check this group"}</button>

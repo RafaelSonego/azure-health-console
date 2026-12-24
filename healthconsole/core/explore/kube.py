@@ -26,6 +26,8 @@ CLIENT_TTL_SECONDS = 600
 _ALLOWED = [re.compile(p) for p in (
     r"^/version$",
     r"^/api/v1/(nodes|pods|events)$",
+    r"^/api/v1/services$",  # what runs on an NSG's ports, on the Network tab (explore/network_ports.py)
+    r"^/api/v1/resourcequotas$",  # each namespace's quota, for Capacity planning (explore/capacity_plan.py)
     r"^/api/v1/namespaces/[^/]+/pods$",
     r"^/api/v1/namespaces/[^/]+/pods/[^/]+/log$",
     r"^/api/v1/namespaces/[^/]+/pods/[^/]+$",

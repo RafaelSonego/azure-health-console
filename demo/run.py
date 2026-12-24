@@ -48,10 +48,10 @@ def install():
     """Point the console at the fake Azure. Kubernetes stays real: the kind cluster through demo/.state/kubeconfig."""
     from demo import fake_azure
     from healthconsole import web
-    from healthconsole.core import acr, arm, graph, pypi_stats, status_feed
+    from healthconsole.core import acr, arm, graph, prices, pypi_stats, status_feed
 
     arm._pooled_session = fake_azure.FakeAzureSession
-    for module in (graph, acr, status_feed, pypi_stats):
+    for module in (graph, acr, status_feed, pypi_stats, prices):
         module.requests = _fake_requests(fake_azure.FakeAzureSession)
     web.AzureCliTokenProvider = fake_azure.FakeTokenProvider
     web.add_signin = lambda app, login: None  # no az login in the demo; the page hides its sign-in buttons

@@ -8,6 +8,7 @@ from flask import abort, g, jsonify, request, send_file
 from ...core import graph, pim, user_access
 from ...core import app_identities, requirements
 from ...core.arm import ArmError
+from ...core.explore import identity_roles
 
 
 def register(blueprint, shared):
@@ -108,12 +109,9 @@ def register(blueprint, shared):
         reused_jobs.put(("user access",) + key, job_id)
         return jsonify(job_id=job_id)
 
-    @blueprint.post("/api/access/app")
-    def access_app():
-        """An app's or managed identity's groups and every Azure role it holds in the tenant (the kept app roles)."""
-        body = request.get_json(silent=True) or {}
-        app = body.get("app") if isinstance(body.get("app"), dict) else {}
-        object_id, app_id = str(app.get("id") or ""), str(app.get("app_id") or "")  # Secrets' rows know only the app ID
+    def picked_app(app):
+        """(client, token provider, service principal) for {id} or {app_id}: Secrets' rows know only the app ID."""
+        object_id, app_id = str(app.get("id") or ""), str(app.get("app_id") or "")
         if not graph.GUID.match(object_id) and not graph.GUID.match(app_id):
             abort(400, "Pick an app from the search first.")
         arm_client = client()
@@ -126,6 +124,22 @@ def register(blueprint, shared):
             sp = next((x for x in graph.search_service_principals(provider, app_id) if x["app_id"] == app_id.lower()), None)
         if not sp:
             abort(404, "Microsoft Graph doesn't have that app (deleted, or hidden from your sign-in).")
+        return arm_client, provider, sp
+
+    @blueprint.post("/api/access/app/permissions")
+    def access_app_permissions():
+        """What an app or managed identity may do through Microsoft Graph and other APIs, outside Azure roles."""
+        body = request.get_json(silent=True) or {}
+        _, provider, sp = picked_app(body.get("app") if isinstance(body.get("app"), dict) else {})
+        g.audit_detail = {"looked_up": sp["name"], "looked_up_id": sp["id"]}
+        permissions, notes = identity_roles.api_permissions(provider, [{"name": sp["name"], "principal": sp["id"]}])
+        return jsonify(name=sp["name"], permissions=permissions, notes=notes)
+
+    @blueprint.post("/api/access/app")
+    def access_app():
+        """An app's or managed identity's groups and every Azure role it holds in the tenant (the kept app roles)."""
+        body = request.get_json(silent=True) or {}
+        arm_client, provider, sp = picked_app(body.get("app") if isinstance(body.get("app"), dict) else {})
         g.audit_detail = {"looked_up": sp["name"], "looked_up_id": sp["id"]}
         key = (owner(arm_client), sp["id"])
         reused = None if body.get("again") else reusable_job(("app access",) + key, arm_client)

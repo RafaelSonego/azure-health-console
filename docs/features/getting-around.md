@@ -31,6 +31,13 @@ maintenance for the subscriptions in scope: one folded line ("2 service issues, 
 with its services and regions when opened. It is Azure's, not about the resource you're on. It is read when the scope
 is applied and every 15 minutes while the page is open; **✕** closes it until Azure posts an event it hasn't shown.
 
+**Big scope** sits there too when the scope in use has more than 30 subscriptions or 5,000 resources ("Big scope:
+143 subscriptions · 42,239 resources"): Triage lists the first 100 on each card, costs not saved yet wait for you to
+press **Read costs** (on Summary's Cost card and Cost → Spend), secrets take longer the first time, and picking fewer
+subscriptions shows only what's yours. Nothing is cut. The resources
+are counted once each time a scope is applied; **✕** closes it until the scope changes. Both sizes are in Settings →
+General → Triage.
+
 **Another account or tenant:** the page follows your Azure CLI. Run `az login` (or `az login --tenant …`) in any
 terminal; the open page notices within a couple of minutes and offers **Switch to it**. The Tenant menu lists every
 tenant the CLI is signed in to, whichever account, with the account's name beside another account's tenants. A tenant picked in the
@@ -41,7 +48,9 @@ Tenant menu, or opened from a link with `?tenant=`, stays put instead.
 **Summary · Triage · Browse · Investigate · Readiness · Security · Cost · Sweeps ▾** (Secrets & certificates, Network) **· Tools ▾** (ServiceNow and each
 monitoring tool, when connected) **· Watchlist · Access**, and **Settings** on the right; your account menu (your name, top right) holds **Refresh access**, **Switch account or tenant**, **Sign out**, the ☀ ◐ ☾ theme switch (light, system, the default, or dark) and the **Layout** switch (**Classic**: the whole page scrolls; **Panes**: the bars stay put and each part of the window scrolls once, nothing scrolling inside it, like the Azure portal; windows 700 px wide or less stay classic). **About**, its own button next to your name (just the ⓘ on a narrow window), says what the console is, its version, its PyPI numbers (latest release and downloads from pypistats.org without mirrors, read when it opens and kept 6 hours), where your files are, and that it is an independent project, not affiliated with or endorsed by Microsoft. A menu shows which of its
 pages is open ("Tools: New Relic"); Sweeps carries the Secrets badge, and Access shows how many PIM roles are
-active. Which views lead the band depends on your persona (below); the rest are under **More ▾**.
+active. Which views lead the band depends on your persona (below); the rest are under **More ▾**. On a resource,
+a tab that found something wrong now carries a red or yellow count (Details, Network, Timeline, Diagnostics, open
+items), and its Overview lists them under *Needs attention* ([resource.md](resource.md#overview)).
 
 ## Personas: View as
 
@@ -90,3 +99,12 @@ clicked, when several rows open the same resource, as Readiness's findings for o
 rule's *change* link says **← Back to …** too, and Back outlines the link you followed.
 
 ---
+
+## Other Azure clouds
+
+The console uses the cloud the Azure CLI is set to: `az cloud set --name AzureUSGovernment` (or `AzureChinaCloud`),
+`az login`, then start the console. Azure Resource Manager, Microsoft Graph and every portal link follow it
+(`portal.azure.us`, say). Triage's card *Azure service status* leaves out the public Azure status page there, since it
+covers the public cloud only; your subscriptions' Service Health still shows. Other clouds are built from Microsoft's
+published endpoints and haven't been tried on a real tenant: [open an issue](https://github.com/RafaelSonego/azure-health-console/issues)
+if something doesn't work. Azure Stack Hub and other private clouds aren't supported.

@@ -3,7 +3,7 @@ from operator import attrgetter
 
 from flask import abort, jsonify, request
 
-from ...core import config, inventory, search, settings_file
+from ...core import config, inventory, search, settings_file, triage
 from ...core.arm import ArmError
 from ...core.health import service_health_events
 
@@ -45,6 +45,17 @@ def register(blueprint, shared):
             return jsonify(events=service_health_events(client(), subscriptions))
         except ArmError as error:
             return jsonify(events=[], error=str(error).splitlines()[0])
+
+    @blueprint.get("/api/scope-size")
+    def scope_size():
+        subscriptions, groups = scope_args(request.args)
+        limits = settings["triage"]
+        try:
+            size = inventory.scope_size(client(), subscriptions, groups, limits["big_scope_subscriptions"],
+                                        limits["big_scope_resources"])
+            return jsonify({**size, "per_card": triage.MAX_ITEMS})
+        except ArmError as error:  # only a notice: a failed count shows nothing
+            return jsonify(big=False, error=str(error).splitlines()[0])
 
     @blueprint.get("/api/resources/find")
     def resources_find():

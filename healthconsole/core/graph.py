@@ -1,6 +1,9 @@
 """Microsoft Graph, read-only and narrow, for the Access tab and the access audit: your own groups, finding a user by
-name, that user's groups, a group's users, service principals and their app registrations' credential dates. GET
-only, on an allow-list of paths; anything else is refused before it is sent."""
+name, that user's groups, a group's users and owners, service principals and their app registrations' credential dates,
+owners and federated credentials, their API permissions and enterprise apps' single sign-on certificates. GET only, on
+an allow-list of paths; anything else is refused before it is sent."""
+import base64
+import hashlib
 import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
@@ -8,11 +11,12 @@ from urllib.parse import urlsplit
 import requests
 
 from .arm import ArmError, WriteBlocked
+from .clouds import ACTIVE
 from .guarded import GuardedClient
 from .cache import TtlCache
 
-GRAPH_SCOPE = "https://graph.microsoft.com/.default"
-GRAPH_HOST = "graph.microsoft.com"
+GRAPH_HOST = ACTIVE["graph"]
+GRAPH_SCOPE = f"https://{GRAPH_HOST}/.default"
 GROUPS_PATH = "/v1.0/me/transitiveMemberOf/microsoft.graph.group"
 _GUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 GUID = re.compile(f"^{_GUID}$")
@@ -26,7 +30,11 @@ _ALLOWED = [re.compile(r"^/v1\.0/me/transitiveMemberOf/microsoft\.graph\.group$"
             re.compile(r"^/v1\.0/servicePrincipals$"),
             re.compile(f"^/v1\\.0/servicePrincipals/{_GUID}/transitiveMemberOf/microsoft\\.graph\\.group$"),
             re.compile(r"^/v1\.0/applications$"),
-            re.compile(r"^/v1\.0/me/ownedObjects/microsoft\.graph\.application$")]
+            re.compile(r"^/v1\.0/me/ownedObjects/microsoft\.graph\.application$"),
+            re.compile(r"^/v1\.0/me/ownedObjects/microsoft\.graph\.servicePrincipal$"),
+            re.compile(f"^/v1\\.0/applications/{_GUID}/(owners|federatedIdentityCredentials)$"),
+            re.compile(f"^/v1\\.0/groups/{_GUID}/owners$"),
+            re.compile(f"^/v1\\.0/servicePrincipals/{_GUID}(/appRoleAssignments|/oauth2PermissionGrants)?$")]
 USER_FIELDS = "id,displayName,userPrincipalName,mail,accountEnabled,userType"
 TIMEOUT = 20
 MAX_PAGES = 20
@@ -39,13 +47,16 @@ APP_FIELDS = "id,appId,displayName,passwordCredentials,keyCredentials"
 ALL_APPS_SECONDS = 600
 ALL_APPS_PAGES = 200  # 999 a page: about 200,000 app registrations
 SP_FIELDS = "id,appId,displayName,servicePrincipalType,appOwnerOrganizationId,alternativeNames,accountEnabled"
+OWNER_FIELDS = "id,displayName,userPrincipalName,accountEnabled"
+SSO_FIELDS = "id,appId,displayName,accountEnabled,preferredSingleSignOnMode,preferredTokenSigningKeyThumbprint,keyCredentials"
+SSO_PAGES = 50  # 999 a page
 _cache = TtlCache("graph", CACHE_SECONDS)
 
 
 def check_graph_read(method, url):
     parts = urlsplit(url)
     if method != "GET" or parts.scheme != "https" or parts.netloc != GRAPH_HOST or not any(p.match(parts.path) for p in _ALLOWED):
-        raise WriteBlocked(f"Only reading groups, users and service principals in Microsoft Graph is allowed, not {method} "
+        raise WriteBlocked(f"Only reading groups, users, apps and service principals in Microsoft Graph is allowed, not {method} "
                            f"{parts.netloc}{parts.path}.")
 
 
@@ -214,7 +225,7 @@ def _batched(token_provider, path, field, values, select, key, shape, session=No
     cached, so only what `shape` keeps stays in memory; values Graph doesn't have are cached as missing and left out."""
     viewer, out, wanted = _viewer(token_provider), {}, []
     for value in sorted({v.lower() for v in values if GUID.match(v or "")}):
-        hit = _cache.get(f"{viewer}|{path}|{value}")
+        hit = _cache.get(f"{viewer}|{path}|{field}|{value}")
         if hit is None:
             wanted.append(value)
         elif hit:
@@ -239,7 +250,7 @@ def _batched(token_provider, path, field, values, select, key, shape, session=No
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         for chunk, found in pool.map(one, [wanted[i:i + IN_LIMIT] for i in range(0, len(wanted), IN_LIMIT)]):
             for value in chunk:
-                _cache.put(f"{viewer}|{path}|{value}", found.get(value, {}))
+                _cache.put(f"{viewer}|{path}|{field}|{value}", found.get(value, {}))
                 if value in found:
                     out[value] = found[value]
     return out
@@ -257,6 +268,31 @@ def service_principals(token_provider, object_ids, session=None):
     """{object id: {id, app_id, name, type, owner_tenant, resource_id, user_assigned, enabled}}; ones Graph doesn't
     have (deleted) are left out. A managed identity's `resource_id` is the resource it belongs to."""
     return _batched(token_provider, "/v1.0/servicePrincipals", "id", object_ids, SP_FIELDS, "id", _service_principal, session)
+
+
+def users_by_id(token_provider, object_ids, session=None):
+    """{object id: graph user (`_user`)} for users holding roles; deleted ones are left out."""
+    return _batched(token_provider, "/v1.0/users", "id", object_ids, USER_FIELDS, "id", _user, session)
+
+
+def groups_by_id(token_provider, object_ids, session=None):
+    """{object id: {id, name}} for groups holding roles, one cached `group` read each (the tenant's group list is
+    never read); deleted ones (404) are left out."""
+    def one(object_id):
+        try:
+            return object_id, group(token_provider, object_id, session)
+        except ArmError as error:
+            if error.status == 404:
+                return object_id, None
+            raise
+    wanted = sorted({v.lower() for v in object_ids if GUID.match(v or "")})
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        return {object_id: found for object_id, found in pool.map(one, wanted) if found}
+
+
+def service_principals_by_app(token_provider, app_ids, session=None):
+    """{client (app) id: the same as `service_principals`}, for logs that name the caller by its client ID."""
+    return _batched(token_provider, "/v1.0/servicePrincipals", "appId", app_ids, SP_FIELDS, "appId", _service_principal, session)
 
 
 def _credential(item):
@@ -312,6 +348,115 @@ def search_service_principals(token_provider, text, session=None, with_total=Fal
                        _service_principal, session)
     rows, total = _cache.get_or_load(f"{_viewer(token_provider)}|sp-search|{text.lower()}", load, ttl=SEARCH_CACHE_SECONDS)
     return (rows, total) if with_total else rows
+
+
+def _each(token_provider, path, object_ids, params, shape, session=None):
+    """{object id: shape(every row of `path` (with {id}) for it)}, one cached read per object, PARALLEL at once; an
+    object Graph doesn't have (deleted) is left out."""
+    viewer = _viewer(token_provider)
+
+    def one(object_id):
+        def load():
+            try:
+                return shape(_get(token_provider, path.format(id=object_id), params, session))
+            except ArmError as error:
+                if error.status == 404:
+                    return None
+                raise
+        return object_id, _cache.get_or_load(f"{viewer}|{path}|{object_id}", load)
+    wanted = sorted({v.lower() for v in object_ids if GUID.match(v or "")})
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        return {object_id: found for object_id, found in pool.map(one, wanted) if found is not None}
+
+
+def _owner(row):
+    kind = (row.get("@odata.type") or "").rsplit(".", 1)[-1]
+    return {"id": (row.get("id") or "").lower(), "name": row.get("displayName") or "", "upn": row.get("userPrincipalName") or "",
+            "kind": "app" if kind == "servicePrincipal" else kind or "user", "enabled": row.get("accountEnabled") is not False}
+
+
+def app_owners(token_provider, object_ids, session=None):
+    """{app registration object id: [{id, name, upn, kind, enabled}]}: who can change it and rotate its secrets."""
+    return _each(token_provider, "/v1.0/applications/{id}/owners", object_ids, {"$select": OWNER_FIELDS},
+                 lambda rows: [_owner(r) for r in rows], session)
+
+
+def group_owners(token_provider, object_ids, session=None):
+    """{group object id: [{id, name, upn, kind, enabled}]}: who can change who is in it."""
+    return _each(token_provider, "/v1.0/groups/{id}/owners", object_ids, {"$select": OWNER_FIELDS},
+                 lambda rows: [_owner(r) for r in rows], session)
+
+
+def app_federated(token_provider, object_ids, session=None):
+    """{app registration object id: [{name, issuer, subject}]}: who outside Entra ID signs in as it without a secret."""
+    return _each(token_provider, "/v1.0/applications/{id}/federatedIdentityCredentials", object_ids, {},
+                 lambda rows: [{"name": r.get("name") or "", "issuer": r.get("issuer") or "", "subject": r.get("subject") or ""}
+                               for r in rows], session)
+
+
+def _api(row):
+    return {"id": (row.get("id") or "").lower(), "name": row.get("displayName") or "",
+            "roles": {(r.get("id") or "").lower(): r.get("value") or r.get("displayName") or "" for r in row.get("appRoles") or []}}
+
+
+def api_permissions(token_provider, principal_ids, session=None):
+    """{principal id: [{api, permission, kind: "application"|"delegated", everyone}]}: what each app or managed identity
+    may do through Microsoft Graph and other APIs, outside Azure roles. `everyone`: a delegated grant for every user."""
+    granted = _each(token_provider, "/v1.0/servicePrincipals/{id}/appRoleAssignments", principal_ids, {},
+                    lambda rows: [{"api": (r.get("resourceId") or "").lower(), "api_name": r.get("resourceDisplayName") or "",
+                                   "role": (r.get("appRoleId") or "").lower()} for r in rows], session)
+    delegated = _each(token_provider, "/v1.0/servicePrincipals/{id}/oauth2PermissionGrants", principal_ids, {},
+                      lambda rows: [{"api": (r.get("resourceId") or "").lower(), "scope": r.get("scope") or "",
+                                     "everyone": r.get("consentType") == "AllPrincipals"} for r in rows], session)
+    apis = _each(token_provider, "/v1.0/servicePrincipals/{id}",
+                 {a["api"] for rows in (*granted.values(), *delegated.values()) for a in rows},
+                 {"$select": "id,displayName,appRoles"}, _api, session)
+    out = {}
+    for principal in sorted(set(granted) | set(delegated)):
+        rows = [{"api": (apis.get(a["api"]) or {}).get("name") or a["api_name"] or a["api"], "kind": "application", "everyone": False,
+                 "permission": ((apis.get(a["api"]) or {}).get("roles") or {}).get(a["role"]) or
+                 ("default access" if a["role"] == "00000000-0000-0000-0000-000000000000" else a["role"])}
+                for a in granted.get(principal) or []]
+        rows += [{"api": (apis.get(d["api"]) or {}).get("name") or d["api"], "kind": "delegated", "everyone": d["everyone"],
+                  "permission": scope} for d in delegated.get(principal) or [] for scope in d["scope"].split()]
+        if rows:
+            out[principal] = sorted(rows, key=lambda r: (r["api"].lower(), r["kind"], r["permission"].lower()))
+    return out
+
+
+def _active_signing(row):
+    """The single sign-on certificate in use: the key whose SHA-1 is the app's signing thumbprint. Its bytes are
+    hashed here and dropped; only its name and dates are kept."""
+    thumbprint = (row.get("preferredTokenSigningKeyThumbprint") or "").lower()
+    for key in row.get("keyCredentials") or []:
+        try:
+            raw = base64.b64decode(key.get("key") or "")
+        except ValueError:
+            continue
+        if raw and thumbprint and hashlib.sha1(raw).hexdigest() == thumbprint:  # how Azure names a certificate
+            return _credential(key)
+    return None
+
+
+def _sso_app(row):
+    return {"id": (row.get("id") or "").lower(), "app_id": (row.get("appId") or "").lower(), "name": row.get("displayName") or "",
+            "enabled": row.get("accountEnabled") is not False, "signing": _active_signing(row)}
+
+
+def sso_apps(token_provider, owned_only=False, session=None, refresh=False):
+    """{object id: {id, app_id, name, enabled, signing: {name, start, end} or None}} for enterprise apps signing users in
+    with SAML: every one in the tenant, or only those you own (kept 10 minutes)."""
+    def load():
+        if owned_only:
+            rows = _get(token_provider, "/v1.0/me/ownedObjects/microsoft.graph.servicePrincipal",
+                        {"$select": SSO_FIELDS, "$top": "999"}, session)
+            rows = [r for r in rows if (r.get("preferredSingleSignOnMode") or "").lower() == "saml"]
+        else:
+            rows = _get(token_provider, "/v1.0/servicePrincipals", {"$filter": "preferredSingleSignOnMode eq 'saml'",
+                                                                    "$select": SSO_FIELDS, "$top": "999"}, session, pages=SSO_PAGES)
+        return {a["id"]: a for a in map(_sso_app, rows)}
+    key = f"{_viewer(token_provider)}|sso|{'owned' if owned_only else 'all'}"
+    return _cache.get_or_load(key, load, refresh, ttl=ALL_APPS_SECONDS)
 
 
 def forget():

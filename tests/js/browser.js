@@ -4,6 +4,7 @@
 
 globalThis.window = globalThis;
 globalThis.self = globalThis;
+globalThis.structuredClone = (value) => JSON.parse(JSON.stringify(value));  // plain data is all the page clones
 globalThis.__log = [];
 globalThis.console = { log: (...a) => __log.push(a.join(" ")), warn: (...a) => __log.push(a.join(" ")),
   error: (...a) => __log.push(a.join(" ")), info() {}, debug() {} };

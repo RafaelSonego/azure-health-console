@@ -87,6 +87,11 @@ def _allows(permissions, action):
                and not any(_pattern(n).match(action) for n in block.get("notActions") or []) for block in permissions)
 
 
+def data_blocks(permissions):
+    """A role's data actions as permission blocks, so `_allows` can test them."""
+    return [{"actions": b.get("dataActions") or [], "notActions": b.get("notDataActions") or []} for b in permissions]
+
+
 def _some(permissions, test):
     return any(test(a.lower()) for block in permissions for a in block.get("actions") or [])
 

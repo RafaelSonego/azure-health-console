@@ -1,11 +1,10 @@
 """What each feature needs, as the actions a role must allow (so custom roles count, not only role names), and a check
 of the viewer's own access against it: per subscription in scope, or per resource of the type the feature reads.
-The same list feeds the Access tab's "What the console needs" and the README's Permissions table. Read-only."""
-from concurrent.futures import ThreadPoolExecutor
+The same list feeds the Access tab's "What the console needs" and the Permissions doc's table. Read-only."""
 
 from . import graph, pim, scopes
 from .arm import ArmError, kql_list
-from .user_access import _allows, role_permissions
+from .user_access import _allows, data_blocks, role_permissions
 
 ANY_READ = "x.example/things/read"
 USER_CREDENTIAL = "microsoft.containerservice/managedclusters/listclusterusercredential/action"
@@ -25,7 +24,7 @@ REQUIREMENTS = [
     {"key": "audit", "feature": "Access audit, Check someone's access", "needs": "Reader on the subscriptions (role assignments and PIM records)",
      "roles": ["Reader"], "per": "subscription", "actions": ["microsoft.authorization/roleassignmentscheduleinstances/read"],
      "without": "Those subscriptions are read resource group by resource group from Resource Graph; groups still refused can't be told from PIM activations"},
-    {"key": "aks", "feature": "AKS Workloads, Nodes, pod logs, Running image",
+    {"key": "aks", "feature": "AKS Workloads, Nodes, Capacity planning, pod logs, Running image",
      "needs": "AKS Cluster User Role and a Kubernetes read role (AKS RBAC Reader, or a view binding), plus a network path to the API server",
      "roles": ["Azure Kubernetes Service Cluster User Role", "Azure Kubernetes Service RBAC Reader"], "per": AKS_TYPE,
      "actions": [USER_CREDENTIAL], "data_actions": [AKS_READ],
@@ -70,7 +69,7 @@ def _registry_pull(permissions, data):
 
 def _allowed(permissions, req):
     """Whether one role's permissions give `req`: every action, and one of its data actions when it has some."""
-    data = [{"actions": b.get("dataActions") or [], "notActions": b.get("notDataActions") or []} for b in permissions]
+    data = data_blocks(permissions)
     if req.get("registry_pull"):
         return _registry_pull(permissions, data)
     return (all(_allows(permissions, a) for a in req.get("actions") or [])

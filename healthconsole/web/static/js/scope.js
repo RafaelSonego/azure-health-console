@@ -192,9 +192,36 @@ const reloadAfterScope = debounce(() => {
   state.monLoaded = false;
   if ((state.view || "").startsWith("tool-")) loadMonitors();
   loadServiceHealth();
+  loadScopeSize();
   state.secretsLoaded = "";  // one read per vault: only where it's opened, never behind every Apply
   if (state.view === "secrets") loadSecrets();
 }, 500);
+
+// Past the Settings' sizes, a notice: only that, nothing is cut. Closing hides it until the scope changes.
+function scopeSizeHtml(size) {
+  if (!size || !size.big) return "";
+  const count = (n, one) => `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
+  return `<span><b>Big scope:</b> ${count(size.subscriptions, "subscription")} · ${count(size.resources, "resource")}.
+    Triage lists the first ${esc(size.per_card)} on each card, costs not saved yet wait for you to press Read costs, and
+    secrets take longer the first time.
+    To see only what's yours, pick fewer subscriptions in the scope bar.</span>
+    <button type="button" class="strip-close" data-scope-size-close aria-label="Close this notice" title="Close">×</button>`;
+}
+
+async function loadScopeSize() {
+  const scope = currentScope(), box = $("scope-size");
+  const seq = (state.scopeSizeSeq = (state.scopeSizeSeq || 0) + 1);
+  let size = null;
+  if (scope.subscriptions.length) {
+    try { size = await api("api/scope-size", { params: scopeParams(scope) }); } catch { size = null; }
+  }
+  if (seq !== state.scopeSizeSeq) return;
+  box.innerHTML = scopeSizeHtml(size);
+  box.classList.toggle("hidden", !box.innerHTML);
+}
+$("scope-size").addEventListener("click", (event) => {
+  if (event.target.closest("[data-scope-size-close]")) $("scope-size").classList.add("hidden");
+});
 
 // Browse's left side follows what's open on the right. A target outside the scope is named, never added to it:
 // the scope also drives ServiceNow, the monitoring tabs and Triage.
@@ -214,6 +241,15 @@ function scopeGroupAt(place) {
   return appliedGroups().find((g) => groupKey(g).toLowerCase() === placeKey(place));
 }
 
+// A group's page: the scope's group, else one outside it (its name as Browse showed it, when that's the one open).
+function groupAtKey(key) {
+  const k = (key || "").toLowerCase(), found = appliedGroups().find((g) => groupKey(g).toLowerCase() === k);
+  if (found) return found;
+  const [sub, ...rest] = k.split("/"), out = state.outside;
+  const name = out && placeKey(out) === k ? out.rg : rest.join("/");
+  return sub && name ? { subscription_id: sub, name, outside: true } : null;
+}
+
 async function openGroupInList(key) {
   if (state.browseGroup !== key) {
     state.browseGroup = key;
@@ -224,6 +260,32 @@ async function openGroupInList(key) {
     const el = $(id).querySelector(".item.open, .item.active");
     if (el) el.scrollIntoView({ block: "nearest" });
   }
+}
+
+// Why a resource outside the scope is outside: {what, add} (add: the button's words, none when only a tag filter leaves it out).
+function outsideReason(place) {
+  const a = state.applied;
+  if (!a || !place || scopeGroupAt(place)) return null;
+  if (![...a.subs].some((id) => id.toLowerCase() === place.sub)) {
+    return { what: `its subscription (${subName(place.sub)}) isn't in it`, add: `Add ${subName(place.sub)} to the scope` };
+  }
+  return a.groupSel.size ? { what: `its resource group (${place.rg}) isn't in it`, add: `Add ${place.rg} to the scope` }
+    : { what: "the scope's tag filter leaves it out", add: "" };
+}
+
+// Adds a resource's subscription (and its group, when the scope picks groups) to the applied scope; a draft is dropped.
+async function addToScope(place) {
+  const sub = state.subscriptions.find((s) => s.id.toLowerCase() === place.sub);
+  if (!sub) { showMessage("That subscription isn't visible with your sign-in.", true); return; }
+  discardScope();
+  state.scope.subs.add(sub.id);
+  renderSubscriptions();
+  await loadGroups();
+  if (state.scope.groups.size) {
+    const group = state.groups.find((g) => groupKey(g).toLowerCase() === placeKey(place));
+    if (group) state.scope.groups.add(groupKey(group));
+  }
+  applyScope();
 }
 
 async function followTarget(target) {
@@ -249,8 +311,9 @@ function renderPlace(target = state.target) {
       title="This resource group's page, with its resources listed on the left">${esc(place.rg)}</button>${
       state.outside ? ' <span class="muted">(outside the current scope)</span>' : ""}` : "";
   const out = state.outside;
-  $("browse-outside").classList.toggle("hidden", !out);
-  $("browse-outside").innerHTML = out ? `ⓘ <strong>${esc(out.name)}</strong> is outside the current scope
+  $("browse-outside").classList.toggle("hidden", !out || !!out.closed);
+  $("browse-outside").innerHTML = out ? `<button type="button" class="notice-close" data-outside="close"
+      title="Close this note (it comes back for the next resource outside the scope)" aria-label="Close">×</button>ⓘ <strong>${esc(out.name)}</strong> is outside the current scope
       (${sub} · ${esc(out.rg)}).${out.shown ? ` The resources below are from ${esc(out.rg)}.` : ""}
       <div class="outside-actions">${out.shown ? "" : '<button type="button" data-outside="show">Show its resource group</button>'}
       <button type="button" class="link" data-outside="back">Back to scope</button></div>` : "";
@@ -277,7 +340,9 @@ async function backToScope() {
 }
 
 $("browse-outside").addEventListener("click", (event) => {
-  const action = event.target.dataset && event.target.dataset.outside;
+  const button = event.target.closest && event.target.closest("[data-outside]");
+  const action = button && button.dataset.outside;
+  if (action === "close") { state.outside.closed = true; renderPlace(); return; }
   const run = action === "show" ? showOutsideGroup : action === "back" ? backToScope : null;
   if (run) run().catch((e) => showMessage(e.message, true));
 });

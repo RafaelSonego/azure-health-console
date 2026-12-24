@@ -1,6 +1,7 @@
 """Pre-peak readiness: "if traffic doubles before the peak ends, what stops us?" for the whole scope.
 Resource Graph and quota reads are always run; Kubernetes and Key Vault (one request each) are the deep part."""
 import threading
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 
@@ -17,11 +18,12 @@ SKUS_API_VERSION = "2021-07-01"
 SKU_CACHE_SECONDS = 24 * 3600
 MAX_ITEMS = 500
 MAX_PARALLEL = 8
-LONG_EXPIRED_DAYS = 90
 _ORDER = {CRITICAL: 0, WARNING: 1, INFO: 2, HEALTHY: 3, UNKNOWN: 4}
 _SEVERITY = {"HIGH": CRITICAL, "MEDIUM": WARNING, "LOW": INFO, "INFO": INFO}
 # Plans Azure scales on its own (consumption, elastic premium, Logic Apps Standard) or that can't scale out.
 _ELASTIC_TIERS = ("dynamic", "elasticpremium", "flexconsumption", "workflowstandard", "free", "shared")
+VmSize = namedtuple("VmSize", "family vcpus memory_gb")
+NO_SIZE = VmSize("", 0, 0.0)
 _sku_cache = TtlCache("VM sizes per region", SKU_CACHE_SECONDS, access_bound=False)
 _sku_locks = {}
 _sku_locks_guard = threading.Lock()
@@ -43,7 +45,7 @@ def _sorted(items):
 
 # ------------------------------------------------------------------ Resource Graph inputs
 
-def _pools(client, scope, clause):
+def aks_pools(client, scope, clause):
     """One row per AKS node pool, with the cluster's network settings (what decides IPs per node)."""
     return client.query(
         "Resources | where type =~ 'microsoft.containerservice/managedclusters'"
@@ -123,8 +125,8 @@ def scaling_section(pools, autoscaled, plans):
 
 # ------------------------------------------------------------------ 2. vCPU quota
 
-def _vm_sizes(client, subscription, location):
-    """{vm size (lower): (family, vCPUs)} for one region, from the SKU list; cached for a day."""
+def vm_sizes(client, subscription, location):
+    """{vm size (lower): VmSize(family, vCPUs, memory GiB)} for one region, from the SKU list; cached for a day."""
     with _sku_locks_guard:
         lock = _sku_locks.setdefault(location, threading.Lock())
     with lock:  # parallel subscriptions in one region share one fetch
@@ -139,12 +141,23 @@ def _fetch_vm_sizes(client, subscription, location):
         if sku.get("resourceType") != "virtualMachines" or not sku.get("name"):
             continue
         caps = {c.get("name"): c.get("value") for c in sku.get("capabilities") or []}
-        try:
-            vcpus = int(caps.get("vCPUs") or 0)
-        except ValueError:
-            vcpus = 0
-        sizes[sku["name"].lower()] = (sku.get("family") or "", vcpus)
+        sizes[sku["name"].lower()] = VmSize(sku.get("family") or "", int(_number(caps.get("vCPUs"))), _number(caps.get("MemoryGB")))
     return sizes
+
+
+def _number(value):
+    try:
+        return float(value or 0)
+    except ValueError:
+        return 0.0
+
+
+def region_quota(client, subscription, location):
+    """({usage name (lower): usage}, VM sizes) for one subscription and region: the vCPU quota and what each size
+    takes. Raises ArmError."""
+    usages = client.get_paged(f"/subscriptions/{subscription}/providers/Microsoft.Compute/locations/{location}/usages",
+                              COMPUTE_API_VERSION)
+    return {(u.get("name") or {}).get("value", "").lower(): u for u in usages}, vm_sizes(client, subscription, location)
 
 
 def _demands(pools, autoscaled):
@@ -188,17 +201,14 @@ def quota_section(client, pools, autoscaled):
     def one(key):
         sub, location = key
         try:
-            usages = client.get_paged(f"/subscriptions/{sub}/providers/Microsoft.Compute/locations/{location}/usages",
-                                      COMPUTE_API_VERSION)
-            sizes = _vm_sizes(client, sub, location)
+            by_name, sizes = region_quota(client, sub, location)
         except ArmError as error:
             return [], [f"{sub} in {location}: {str(error).splitlines()[0]} (needs Reader on the subscription)"]
-        by_name = {(u.get("name") or {}).get("value", "").lower(): u for u in usages}
         families, total, spot, rows, notes = {}, [0, set()], [0, set()], [], []
         for d_sub, d_loc, size, extra, is_spot, who in demands:
             if (d_sub, d_loc) != key:
                 continue
-            family, vcpus = sizes.get((size or "").lower(), ("", 0))
+            family, vcpus, _memory = sizes.get((size or "").lower(), NO_SIZE)
             if not vcpus:
                 notes.append(f"{who}: VM size {size} isn't in {location}'s SKU list, so its quota wasn't counted")
                 continue
@@ -244,6 +254,21 @@ def ips_per_node(row):
     return 1, 0
 
 
+def read_subnets(client, subnet_ids, warn, crit):
+    """{subnet ID (lower): its usage (network.subnet_usage) with its Resource Graph `row`}, for those readable."""
+    vnets = sorted({s.split("/subnets/")[0] for s in subnet_ids})
+    if not vnets:
+        return {}
+    rows = client.query(network._SUBNETS.format(clause=f" | where tolower(id) in ({kql_list(vnets)})"))
+    found = {(r.get("subnetId") or "").lower(): r for r in rows}
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+        usages = {}
+        for result in pool.map(lambda v: network._usages(client, v), vnets):
+            usages.update(result)
+    return {s: {**network.subnet_usage(found[s], warn, crit, usages.get(s)), "row": found[s]}
+            for s in subnet_ids if s in found}
+
+
 def subnet_section(client, scope, clause, pools, options):
     warn, crit = options["subnet_warning_percent"], options["subnet_critical_percent"]
     items = triage._subnets(client, scope, clause, options)
@@ -265,19 +290,13 @@ def subnet_section(client, scope, clause, pools, options):
                 entry[2] = entry[2] or per_node > 1
     if not needs:
         return items, notes
-    vnets = sorted({s.split("/subnets/")[0] for s in needs})
-    rows = client.query(network._SUBNETS.format(clause=f" | where tolower(id) in ({kql_list(vnets)})"))
-    found = {(r.get("subnetId") or "").lower(): r for r in rows}
-    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
-        usages = {}
-        for result in pool.map(lambda v: network._usages(client, v), vnets):
-            usages.update(result)
+    found = read_subnets(client, needs, warn, crit)
     for subnet_id, (need, who, per_pod) in sorted(needs.items()):
-        row = found.get(subnet_id)
-        if not row:
+        subnet = found.get(subnet_id)
+        if not subnet:
             notes.append(f"Subnet {subnet_id.rsplit('/', 1)[-1]} used by {', '.join(who)} isn't readable with this session")
             continue
-        subnet = network._subnet(row, warn, crit, usages.get(subnet_id))
+        row = subnet["row"]
         if subnet["used"] is None or not subnet["usable"]:
             notes.append(f"{row['vnet']} / {subnet['name']}: IP usage not reported, so AKS headroom wasn't checked")
             continue
@@ -401,7 +420,7 @@ def certificate_section(client, subscriptions, group_keys, peak_end, warn_days, 
         if days is None:
             counts["no_expiry"] += 1
             continue
-        if days < -LONG_EXPIRED_DAYS:
+        if days < -keyvault.LONG_EXPIRED_DAYS:
             counts["long_expired"] += 1
             continue
         if days < 0:
@@ -425,7 +444,7 @@ def certificate_section(client, subscriptions, group_keys, peak_end, warn_days, 
                      f"{', '.join(skipped[:3])}{'…' if len(skipped) > 3 else ''}")
     summary = (f"{scan['vaults']} vault(s) and App Service certificates read; {counts['healthy']} fine past the peak, "
                f"{counts['no_expiry']} without an expiry date, {counts['long_expired']} expired over "
-               f"{LONG_EXPIRED_DAYS} days ago (left out as unused).")
+               f"{keyvault.LONG_EXPIRED_DAYS} days ago (left out as unused).")
     return items, notes, summary
 
 
@@ -471,7 +490,7 @@ def run(client, subscriptions, options, peak_end, group_keys=None, deep=True, in
             return None
 
     report("Reading AKS pools, autoscale settings and App Service plans")
-    pools = guarded("scaling", lambda: _pools(client, scope, clause)) or []
+    pools = guarded("scaling", lambda: aks_pools(client, scope, clause)) or []
     autoscaled = guarded("scaling", lambda: _autoscaled(client, scope, clause)) or []
     plans = guarded("scaling", lambda: _plans(client, scope, clause)) or []
     sections["scaling"]["items"] = scaling_section(pools, autoscaled, plans)
@@ -503,16 +522,20 @@ def run(client, subscriptions, options, peak_end, group_keys=None, deep=True, in
         for key in ("hpas", "certificates"):
             sections[key]["skipped"] = True
 
-    out = []
+    out, every = [], []
     for key, _title, _desc in SECTIONS:
         section = sections[key]
-        section["items"] = _sorted(section["items"])
-        statuses = {i["status"] for i in section["items"]}
+        found = section["items"]
+        every += found
+        section["items"] = _sorted(found)
+        if len(found) > MAX_ITEMS:  # counted and judged on all of them; only the list is cut
+            section["summary"] = " ".join(filter(None, [section["summary"], f"Only the first {MAX_ITEMS} of {len(found)} "
+                                                        "are listed, worst first. Narrow the scope to see the rest."]))
+        statuses = {i["status"] for i in found}
         section["status"] = red_or_yellow(statuses, UNKNOWN if section["error"] or section["unchecked"]
-                                          else HEALTHY if section["items"] else None)
+                                          else HEALTHY if found else None)
         out.append(section)
-    counts = {s: sum(1 for sec in out for i in sec["items"] if i["status"] == s)
-              for s in (CRITICAL, WARNING, HEALTHY, INFO)}
+    counts = {s: sum(1 for i in every if i["status"] == s) for s in (CRITICAL, WARNING, HEALTHY, INFO)}
     return {"peak_end": peak_end.isoformat(), "days_to_peak_end": (peak_end - today).days, "deep": deep,
             "include_secrets": include_secrets, "subscriptions": len(subscriptions), "clusters": len(_cluster_ids(pools)),
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),

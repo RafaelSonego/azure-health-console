@@ -74,6 +74,8 @@ function rowMatches(table, row, { kind: byKind = true } = {}) {
 
 const listBox = (table) => (table.parentElement && table.parentElement.classList.contains("table-box") ? table.parentElement : table);
 
+const listStep = (table) => Number(table.dataset.step) || LIST_PAGE;  // rows each "show more" adds
+
 function pageList(table) {
   const groups = listGroups(table);
   const filtered = !!(table.dataset.filterText || table.dataset.filterNs);
@@ -86,7 +88,7 @@ function pageList(table) {
   if (!rest && !filtered) { if (more) more.remove(); return; }
   if (!more) { more = document.createElement("div"); more.className = "list-more muted"; box.after(more); }
   more.innerHTML = rest ? `Showing ${shown.size.toLocaleString()} of ${matching.length.toLocaleString()}${filtered ? " matching" : ""} ·
-    <button type="button" class="link" data-list-more>show ${Math.min(rest, LIST_PAGE).toLocaleString()} more</button> ·
+    <button type="button" class="link" data-list-more>show ${Math.min(rest, listStep(table)).toLocaleString()} more</button> ·
     <button type="button" class="link" data-list-all>show all</button>`
     : `${matching.length.toLocaleString()} of ${groups.length.toLocaleString()} match`;
 }
@@ -123,7 +125,7 @@ function initList(table) {
     const names = [...head.cells].map((th) => th.textContent.trim());
     for (const row of table.tBodies[0].rows) [...row.cells].forEach((td, i) => { if (names[i] && !td.title) td.title = names[i]; });
   }
-  if (count > LIST_PAGE && !("nofilter" in table.dataset)) {
+  if ((count > LIST_PAGE || ("filter" in table.dataset && count > TABLE_BOX_ROWS)) && !("nofilter" in table.dataset)) {
     const tools = document.createElement("div");
     tools.className = "list-tools";
     tools.innerHTML = `<input type="search" data-list-filter placeholder="Filter these ${count.toLocaleString()} rows" aria-label="Filter this list">`;
@@ -159,7 +161,7 @@ document.addEventListener("click", (event) => {
   const more = event.target.closest("[data-list-more], [data-list-all]");
   if (more) {
     const table = listOf(more);
-    table.dataset.shown = "listAll" in more.dataset ? Infinity : Number(table.dataset.shown || LIST_PAGE) + LIST_PAGE;
+    table.dataset.shown = "listAll" in more.dataset ? Infinity : Number(table.dataset.shown || LIST_PAGE) + listStep(table);
     pageList(table);
   }
 });

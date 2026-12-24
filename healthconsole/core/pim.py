@@ -7,13 +7,14 @@ from datetime import datetime, timedelta, timezone
 from . import scopes
 from .arm import ArmError
 from .cache import TtlCache
+from .clouds import ACTIVE
 
 API_VERSION = "2020-10-01"
 ELIGIBLE_PATH = "/providers/Microsoft.Authorization/roleEligibilityScheduleInstances"
 # Not roleAssignmentScheduleInstances: it lists every standing assignment too and took ~60 s on a large tenant.
 REQUESTS_PATH = "/providers/Microsoft.Authorization/roleAssignmentScheduleRequests"
 _ACTIVATE = ("SelfActivate", "SelfExtend", "SelfRenew")
-ACTIVATE_URL = "https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/azurerbac"
+ACTIVATE_URL = f"https://{ACTIVE['portal']}/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/azurerbac"
 CACHE_SECONDS = 300
 MAX_HINTS = 6
 MAX_LIST = 300

@@ -43,8 +43,12 @@ These are the interfaces a change goes through; keep them the only way in.
   read-only by construction, not by convention.
 - **Every Azure token: `get_token(scope)`** (`core/credentials.py`). Core calls only that and reads `identity`.
   Today `AzureCliTokenProvider` answers from `az login`; a hosted version passes its own provider.
+- **Every Azure host: `core/clouds.py`.** The cloud the Azure CLI is set to, read once at start: Resource Manager,
+  Graph and portal hosts (guards and scopes included) and the page's `data-portal`, which every portal link uses.
 - **Every reused read: `TtlCache`** (`core/cache.py`). One cache class with expiry and locking, so Refresh and
   "read it fresh" behave the same everywhere. Keys holding a person's results start with their tenant and object ID.
+  `ArmClient` also remembers a refused read and a timed-out one for 5 minutes, so the next page answers at once;
+  `fresh()` (a Refresh) asks again.
 - **Long work: `JobRunner`** (`core/jobs.py`). A check of a resource or a group runs as a job (start, poll, result,
   cancel); the job's Azure client is bound to it, so cancelling stops its calls. Jobs are keyed by
   `tenant/object ID`.
@@ -87,8 +91,39 @@ cached per resource and view until **Refresh**.
 
 - `core.js`, `views.js`, `router.js`, `boot.js`: the shell (state, the API helper, views, addresses, start-up).
 - `browse.js`, `wiring.js`, `scope.js`: Browse, checks, the Scope bar.
-- `explore.js`, `resource-tabs.js` and one file per tab family (`aks-nodes.js`, `aks-workloads.js`, `vmss.js`,
-  `runs-on.js`, `metrics.js`…): a resource's page.
+- `explore.js`, `resource-tabs.js` and one file per tab family (`aks-nodes.js`, `aks-workloads.js`, `aks-capacity.js`, `vmss.js`,
+  `runs-on.js`, `metrics.js`, `network-path.js`…): a resource's page. Shared by several tabs: `cmdHtml` (`core.js`,
+  a command to copy) and `timelineListHtml` (`timeline-appinsights.js`, events under a heading per day); on the
+  server, `activity.changes` (changes on any list of resources), `exposure` (a firewall, read once for Browse,
+  Security and the Network tab) and `ids.referenced_ids` (every resource ID a row names: discovery's links, *What it
+  runs on* and the Network tab's walk). *What runs on it* is `runs_on.hosted`, the reverse read (`HOSTS`: a host
+  type and the property what it hosts names it in), drawn by the same card. The Details tab is `details` (generic facts, then one
+  handler per type); a type with a deep dive has its own module (`keyvault`, `storage`, `redis_cache`, `webapp`, `app_gateway`,
+  `monitoring_details` for alert rules, action groups, autoscale settings, components and workspaces, `service_details`
+  for load balancers, scale sets, Data Factory and Event Grid topics; these take the tab's tolerant reader through
+  `TOLERANT_HANDLERS`), and the handlers share
+  `details_parts` (a fact, an expiry date, reads in parallel (`Reads.all`), a split series' latest values, totals and
+  totals by dimension, Azure timestamps as "40 min ago", and a logs section: `workspace_rows` checks the diagnostic
+  settings (of the resource, or of sub-resources such as storage's services) before the query, `log_section` says
+  why there's nothing or builds the table). Whether something was deleted is `arm.gone` (a GET answering
+  404), never Resource Graph's absence: it also leaves out what you can't read; `arm.unreadable` words it. A split
+  metric's series carry `dims`, dimension names in lower case. A fact, line or
+  section marked `setting` is a colour about how it's set up: `web/static/js/tab-findings.js` lists every other red
+  or yellow of the Details and Network reads in Overview's Needs attention and as the tabs' badges; one naming a
+  metric in `signal` is left out while that metric's own signal is already red or yellow (listed once). The Scaling tab is `scaling` (the items
+  and their status), `scale_rules` (an autoscale setting's profiles and rules in words) and `scale_own` (`BY_TYPE`:
+  scaling a resource does itself, from its own record). The Network tab is `network_path` (the walk out from a resource and what's
+  around it), `network_views` (each type's own settings), `network_resources` (a network resource's own view), `network_edge` (Front Door
+  and WAF policies), `network_services` (what isn't in a subnet: Azure Monitor and its private link scopes, Logic
+  Apps, application security groups, network security perimeters), `network_egress` (where an App Service app's
+  internet calls really leave: its subnet's route, a Virtual WAN hub's default route, NAT, the plan's addresses),
+  `network_reads` (the readers and table shapes they share, one generic table on the page) and `network_ports`
+  (what the ports in NSG rules are, added after every NSG once the rest is built). A type with no network settings of
+  its own names what carries its traffic in `network_path.VIA` (a SQL VM its VM, a data collection rule its endpoint
+  or workspace); a child is reached through its parent. A type whose traffic goes where
+  other resources send it (an App Service plan: its apps) names them in `network_views.SEEDS`, and the walk starts
+  from their subnets; a child with no network of its own gets its top-level resource's tab (`_through_parent`). What a port is lives in
+  `core/ports.py` (the team's names, then a cluster's, then `port_table.py`); Security names risky ports from it too.
 - One file per view: `triage.js`, `summary.js`, `cost.js`, `secrets.js`, `audit.js`, `settings.js`…
 
 ### Pages, addresses and Back

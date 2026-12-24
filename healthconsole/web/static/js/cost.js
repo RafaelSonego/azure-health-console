@@ -189,7 +189,30 @@ function costExports(on) {
   for (const fmt of ["md", "csv"]) $(`cost-export-${fmt}`).disabled = !on;
 }
 
-async function loadCost() {
+// The server's answer past the big-scope size: the costs not kept yet wait for this button (Summary's card too).
+function costAskHtml(ask) {
+  const subs = (n) => (n === ask.too_many ? `all ${n} subscriptions` : `${n} of ${ask.too_many} subscriptions`);
+  const parts = [ask.unread ? `Costs for ${subs(ask.unread)} aren't saved on this machine yet` : "",
+    ask.outdated ? `${ask.unread ? "and" : "Costs for"} ${ask.unread ? ask.outdated : subs(ask.outdated)} were saved more than a day ago and need their last days read again` : ""];
+  return `<p>${esc(parts.filter(Boolean).join(", "))}. Azure throttles cost reads, so this takes up to about
+    ${esc(ask.minutes)} minute${ask.minutes === 1 ? "" : "s"}; other tabs keep working, and what's read is saved, so
+    next time is quick. The scope has more than
+    ${esc(ask.limit)} subscriptions (<code>triage.big_scope_subscriptions</code> in Settings): narrow it above, or read them now.</p>
+    <button type="button" class="primary" data-cost-read>Read costs</button>`;
+}
+
+function showCostAsk(ask) {
+  $("cost-body").innerHTML = costAskHtml(ask);
+  if (state.view === "summary") setSummary("cost", costAskHtml(ask), "", { tone: null, items: null });
+}
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-cost-read]")) return;
+  if (state.view === "summary") setSummary("cost", summaryCostLoading(currentScope()), "");
+  loadCost({ force: true });
+});
+
+async function loadCost({ force = false } = {}) {
   const scope = currentScope();
   state.costLoaded = costKey(scope);
   for (const b of $("cost-type").querySelectorAll("[data-cost-type]")) b.classList.toggle("active", b.dataset.costType === state.costType);
@@ -206,7 +229,11 @@ async function loadCost() {
   const started = Date.now();
   let baseline = null;
   try {
-    const { job_id } = await api("api/cost", { method: "POST", body: costParams({ subscriptions: scope.subscriptions }) });
+    const started = await api("api/cost", { method: "POST",
+      body: costParams({ subscriptions: scope.subscriptions, ...(force ? { force: true } : {}) }) });
+    if (token !== state.costToken) return;
+    if (started.too_many) { showCostAsk(started); return; }
+    const job_id = started.job_id;
     state.costJob = job_id;
     const job = await pollJob(job_id, { isCurrent: () => token === state.costToken, failed: "Reading costs failed.", every: 1500,
       onRunning: (j) => {

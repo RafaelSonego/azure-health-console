@@ -125,7 +125,7 @@ def test_failure_and_cancel(monkeypatch):
     assert login.cancel()["status"] == "cancelled" and waiting.terminated
 
 
-SKIPPED_LINE = ("WARNING: Authentication failed against tenant 485f5c0c-7ef2-40a3-8039-708bd1035907 'Home': AADSTS50076: "
+SKIPPED_LINE = ("WARNING: Authentication failed against tenant 0d0d0d0d-0000-4000-8000-00000000000d 'Home': AADSTS50076: "
                 "Due to a configuration change made by your administrator, you must use multi-factor authentication.")
 
 
@@ -139,7 +139,7 @@ def test_a_tenant_az_login_skips_is_named_and_an_empty_sign_in_is_a_failure(monk
     process.release.set()
     assert until(lambda: login.state()["status"] == "failed")
     state = login.state()
-    assert state["skipped"] == [{"id": "485f5c0c-7ef2-40a3-8039-708bd1035907", "name": "Home",
+    assert state["skipped"] == [{"id": "0d0d0d0d-0000-4000-8000-00000000000d", "name": "Home",
                                  "reason": SKIPPED_LINE.split("'Home': ")[1], "mfa": True}]
     assert "no account was saved: Home" in state["message"] and refreshed == []
 

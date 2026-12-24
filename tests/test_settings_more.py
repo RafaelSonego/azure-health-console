@@ -61,7 +61,8 @@ def test_risky_ports_are_a_setting():
     rule = {"rule": "allow-es", "port": "9200"}
     assert security._ports(rule) == ("port(s) 9200", False)
     assert security._ports(rule, [22, 9200]) == ("Elasticsearch (9200)", True)
-    assert security._ports({"port": "8443"}, [8443]) == ("port (8443)", True)  # a port without a well-known name
+    assert security._ports({"port": "9449"}, [9449]) == ("port (9449)", True)  # a port without a well-known name
+    assert security._ports({"ports": ["8000-8500"]}, [22, 8443]) == ("HTTPS alternate (8443)", True)
     assert config.load("/nonexistent")["security"]["risky_ports"] == list(security.RISKY_PORTS)
 
 
