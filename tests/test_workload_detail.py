@@ -3,10 +3,11 @@ import json
 from flask import Flask
 
 from healthconsole.core import config
-from healthconsole.core.explore import aks, kube, workload_detail as wd
+from healthconsole.core.explore import aks, aks_checks, kube, workload_detail as wd
 from healthconsole.core.integrations import nr_data
 from healthconsole.web import create_blueprint
 from tests.conftest import SUB, FakeClient
+from tests.page import Page
 
 CLUSTER = f"/subscriptions/{SUB}/resourceGroups/aks/providers/Microsoft.ContainerService/managedClusters/shop-aks"
 GIB = 2**30
@@ -208,3 +209,48 @@ def test_routes_check_the_workload_and_the_targets(monkeypatch, tmp_path):
     assert http.get("/api/workload/detail", query_string=workload).get_json()["hpa"]["decides"] == "memory"
     assert http.get("/api/workload/history", query_string={**workload, "target_cpu": "70%"}).status_code == 400
     assert http.get("/api/workload/history", query_string={**workload, "target_cpu": "70"}).get_json()["usage"]["found"] is False
+
+
+# ------------------------------------------------------------------ each pod's own use: an HPA averages them, so one can hide
+
+def busy_pod(name, limits=({"cpu": "1", "memory": "1Gi"}, {"cpu": "500m", "memory": "512Mi"})):
+    made = pod(name, "api-7d9f8")
+    made["spec"]["containers"] = [{"name": n, "resources": {"requests": {"cpu": "250m", "memory": "256Mi"}, "limits": lim}}
+                                  for n, lim in zip(("api", "proxy"), limits)]
+    return made
+
+
+def reading(name, cpu, memory):
+    return {"metadata": {"name": name, "namespace": "shop"}, "containers": [
+        {"name": "api", "usage": {"cpu": cpu, "memory": memory}}, {"name": "proxy", "usage": {"cpu": "50m", "memory": "64Mi"}}]}
+
+
+def test_each_pod_shows_its_own_use_with_its_containers_added_up():
+    pods = [busy_pod("hot"), busy_pod("calm", limits=({"memory": "1Gi"}, {"cpu": "500m", "memory": "512Mi"})), busy_pod("unread")]
+    metrics = [reading("hot", "850m", "1Gi"), reading("calm", "50m", "192Mi"), reading("gone", "1", "1Gi")]
+    use = aks_checks.pod_use(pods, metrics)
+    assert use[("shop", "hot")] == {"cpu": {"used": 900, "request": 500, "limit": 1500}, "memory": {"used": 1088, "request": 512, "limit": 1536}}
+    assert use[("shop", "calm")]["cpu"] == {"used": 100, "request": 500, "limit": None}  # one container has no CPU limit
+    assert set(use) == {("shop", "hot"), ("shop", "calm")}
+    listed = {r["pod"]: r["use"] for r in aks_checks.pod_rows(pods, {}, lambda ns: True, metrics)}
+    own = {r["pod"]: r["use"] for r in wd.pod_rows(pods, [], metrics)[0]}
+    assert listed == own == {"hot": use[("shop", "hot")], "calm": use[("shop", "calm")], "unread": None}
+
+
+def test_the_reads_hand_the_pods_their_use(monkeypatch):
+    monkeypatch.setattr(aks, "_connect", lambda *a: (Kube(deployment()), ""))
+    assert wd.read(None, CLUSTER, "shop", "Deployment", "api")["pods"][0]["use"]["cpu"]["used"] == 320
+    checks = aks_checks.analyze({}, [busy_pod("hot")], [], [], [], [], [], [reading("hot", "850m", "1Gi")], [], include_system=True)
+    assert checks["pod_rows"][0]["use"]["cpu"]["used"] == 900
+
+
+def test_the_pods_lists_draw_each_pods_use():
+    page = Page()
+    use = {"cpu": {"used": 900, "request": 500, "limit": 1500}, "memory": {"used": 1088, "request": None, "limit": None}}
+    row = {"namespace": "shop", "pod": "hot", "phase": "Running", "ready": 1, "containers": 1, "restarts": 0, "since": None, "node": "n",
+           "workload": "Deployment/api", "use": use}
+    for html in (page.call("podsTable", {"pod_rows": [row, {**row, "pod": "unread", "use": None}]}, 24),
+                 page.call("workloadPodsHtml", {"overview": {"namespace": "shop"}, "pods": [row, {**row, "pod": "unread", "use": None}]})):
+        assert "CPU now" in html and "Memory now" in html
+        assert 'data-v="900"' in html and "900m" in html and "180% of request · 60% of limit" in html
+        assert "1.1 GiB" in html and "no request or limit" in html and "No reading for it now" in html

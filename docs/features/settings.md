@@ -212,7 +212,7 @@ How far a resource's or a group's graph reaches ([Browse](browse.md) has the gra
 | CPU unused below (% of the request) | 30 | A container using less than this share of its CPU request has CPU reserved and unused (a setup note). | `aks.cpu_idle_percent` |
 | HPA target counts as high above (%) | 85 | An HPA utilization target above this is high: pods are nearly full before it adds more. | `aks.hpa_target_high_percent` |
 | HPA near its maximum at (% of maxReplicas) | 80 | An HPA at this share of its maxReplicas or more has little room left (at the maximum is red). | `aks.hpa_near_max_percent` |
-| HPA metric far over its target at (% of the target) | 150 | An HPA metric at this share of its target or more means the request is too low (150 = 1.5×). | `aks.hpa_overshoot_percent` |
+| HPA metric far over its target at (% of the target) | 150 | An HPA metric at this share of its target or more means the request is too low (150 = 1.5×); a pod over it while the average is under the target is named too (yellow). | `aks.hpa_overshoot_percent` |
 | Node pool nearly full at (% of allocatable requested) | 80 | A node pool whose pods request this share of its allocatable CPU or memory has little room left: it and its nodes turn yellow, and it's a finding when the pool can't grow. | `aks.pool_requests_percent` |
 | Restarts turn yellow from | 5 | Container restarts from this many on are a warning; fewer are only shown. | `aks.restarts_warning` |
 | Failed pods are left over after (hours) | 24 | A Failed pod older than this many hours is left over (usually already replaced): listed apart on Workloads, and info rather than a warning on Check and the AKS card. | `aks.leftover_hours` |

@@ -96,7 +96,7 @@ def test_nodes_through_the_api_and_the_fallback(monkeypatch):
 
         def items(self, path, params=None):
             return {"/api/v1/nodes": [node("a")], "/api/v1/pods": [named(pod("a"), "web-1")],
-                    "/apis/metrics.k8s.io/v1beta1/nodes": [],
+                    "/apis/metrics.k8s.io/v1beta1/nodes": [], "/apis/autoscaling/v2/horizontalpodautoscalers": [],
                     "/apis/metrics.k8s.io/v1beta1/pods": [{"metadata": {"name": "web-1", "namespace": "shop"},
                                                            "containers": [{"usage": {"cpu": "50m", "memory": "1536Mi"}}]}],
                     "/api/v1/events": [warning("BackOff", "Pod", "web-1", "shop"), warning("NodeNotReady", "Node", "a")]}[path]

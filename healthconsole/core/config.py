@@ -252,7 +252,8 @@ SCHEMA = [
     ("aks", "cpu_idle_percent", "int", "A container using less than this share of its CPU request has CPU reserved and unused (a setup note)."),
     ("aks", "hpa_target_high_percent", "int", "An HPA utilization target above this is high: pods are nearly full before it adds more."),
     ("aks", "hpa_near_max_percent", "int", "An HPA at this share of its maxReplicas or more has little room left (at the maximum is red)."),
-    ("aks", "hpa_overshoot_percent", "int", "An HPA metric at this share of its target or more means the request is too low (150 = 1.5×)."),
+    ("aks", "hpa_overshoot_percent", "int", "An HPA metric at this share of its target or more means the request is too low (150 = 1.5×); a "
+     "pod over it while the average is under the target is named too (yellow)."),
     ("aks", "pool_requests_percent", "int", "A node pool whose pods request this share of its allocatable CPU or memory has little room "
      "left: it and its nodes turn yellow, and it's a finding when the pool can't grow."),
     ("aks", "plan_headroom_percent", "int", "Capacity planning's suggestions leave this much room above what a workload uses now, or "

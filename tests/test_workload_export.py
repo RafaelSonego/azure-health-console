@@ -22,7 +22,9 @@ DETAIL = {"available": True, "source": "Kubernetes API", "last_rollout": "2026-1
           "containers": [{"name": "app", "cpu": {"request": 8000, "limit": 9500, "used": 400, "of_request": 5},
                           "memory": {"request": 4096, "limit": 10240, "used": 4915, "of_request": 120, "of_limit": 48}}],
           "usage_live": True, "pods": [{"pod": "api-1", "node": "n1", "pool": "user", "zone": "1", "phase": "Running", "ready": 1,
-                                        "containers": 1, "restarts": 0, "started": "2026-11-09T06:51:00Z"}]}
+                                        "containers": 1, "restarts": 0, "started": "2026-11-09T06:51:00Z",
+                                        "use": {"cpu": {"used": 900, "request": 500, "limit": None},
+                                                "memory": {"used": 1024, "request": None, "limit": None}}}]}
 HISTORY = {"usage": {"found": True, "source": "New Relic", "reason": "",
                      "containers": [{"container": "app", "cpu": {"p95": 0.408, "p99": 0.785, "max_7d": 1.89, "max_30d": 6.68},
                                      "memory": {"p95": 4.96 * GIB, "p99": 5.06 * GIB, "max_7d": 6.847 * GIB, "max_30d": 6.847 * GIB}}],
@@ -44,6 +46,7 @@ def test_the_export_carries_every_tabs_numbers_as_the_page_shows_them():
     assert "Memory 812Mi is above the request 768Mi (container app)" in md
     assert "| memory | 70% of request | 120% | 26 |" in md
     assert "| app | 8.00 cores | 9.50 cores | 400m (5% of request) | 4.00 GiB | 10.00 GiB | 4.80 GiB (120% of request, 48% of limit) |" in md
+    assert "| api-1 | 900m (180% of request) | 1.00 GiB (no request or limit) |" in md
     assert "0.785 cores" in md and "6.85 GiB" in md and "6.68 cores" in md  # raw maxima, as New Relic reads them
     assert "| memory | 6.85 GiB (30-day max) | 70% | 9.78 GiB |" in md
     assert "| Heap max | 8.00 GiB |" in md and "961 MiB to 999 MiB" in md

@@ -176,7 +176,7 @@ the release's signature; [Check what you install](#check-what-you-install) shows
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=2.1.0   # the version to install: the newest is at the top of the Releases page
+V=2.2.0   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -190,7 +190,7 @@ pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "2.1.0"   # the version to install: the newest is at the top of the Releases page
+$V = "2.2.0"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }

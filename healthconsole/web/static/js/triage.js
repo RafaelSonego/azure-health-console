@@ -367,8 +367,8 @@ function aksSweepHtml() {
   const controls = `<button type="button" id="aks-sweep-run" class="${done && !aksSweepStale(done) ? "" : "primary"}">${done ? "Check again" : "Check pods and detectors"}</button>
     <label class="inline"><input type="checkbox" id="aks-sweep-detectors" ${sweep && sweep.detectors ? "checked" : ""}> include Azure's detectors (slower)</label>
     <p class="muted">The card above is one quick query about each cluster's settings. This asks every cluster in scope for
-      its pods that aren't ready (crash-looping, failing their checks, not started) and Azure's own events about its node
-      machines, and optionally Azure's "Diagnose and solve problems" findings.</p>`;
+      its pods that aren't ready (crash-looping, failing their checks, not started), pods at their CPU or memory limit or far
+      busier than the others where autoscaling won't help, and Azure's own events about its node machines, and optionally Azure's "Diagnose and solve problems" findings.</p>`;
   if (!sweep) return controls;
   if (sweep.running) return loading(`${sweep.running}…`, "aks-sweep-phase");
   if (sweep.error) return controls + noticeHtml(sweep.error);

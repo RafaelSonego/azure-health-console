@@ -33,6 +33,7 @@ async function capLook(ctx, key) {
   ctx.form.dx = { key, loading: true };
   if ($("cap-fix-pick")) $("cap-fix-pick").value = key;
   capDrawDx(ctx);
+  if ($("cap-dx")) $("cap-dx").scrollIntoView({ behavior: "smooth", block: "start" });  // it's drawn under every card, often off screen
   try {
     ctx.form.dx = { key, answer: await api("api/capacity/diagnose", { params: capWorkloadParams(ctx, key) }) };
   } catch (error) {
@@ -44,7 +45,7 @@ async function capLook(ctx, key) {
 function capDrawDx(ctx) {
   const box = $("cap-dx"), dx = ctx.form.dx;
   if (!box || !dx) return;
-  if (dx.loading) { box.innerHTML = loading("Reading its numbers and its last 30 days (Container Insights or your monitoring tool)…"); return; }
+  if (dx.loading) { box.innerHTML = loading(`Reading ${dx.key.split("|")[2]}'s numbers and its last 30 days (Container Insights or your monitoring tool)…`); return; }
   if (dx.error) { box.innerHTML = `<p class="error-text" role="alert">${esc(dx.error)}</p>`; return; }
   const a = dx.answer;
   box.innerHTML = `<div class="cap-dx"><h3 class="cap-headline">${esc(a.headline)}</h3>

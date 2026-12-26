@@ -91,7 +91,7 @@ cached per resource and view until **Refresh**.
 
 - `core.js`, `views.js`, `router.js`, `boot.js`: the shell (state, the API helper, views, addresses, start-up).
 - `browse.js`, `wiring.js`, `scope.js`: Browse, checks, the Scope bar.
-- `explore.js`, `resource-tabs.js` and one file per tab family (`aks-nodes.js`, `aks-workloads.js`, `aks-capacity.js`, `vmss.js`,
+- `explore.js`, `resource-tabs.js` and one file per tab family (`aks-nodes.js`, `aks-workloads.js`, `aks-incident.js`, `aks-capacity.js`, `vmss.js`,
   `runs-on.js`, `metrics.js`, `network-path.js`…): a resource's page. Shared by several tabs: `cmdHtml` (`core.js`,
   a command to copy) and `timelineListHtml` (`timeline-appinsights.js`, events under a heading per day); on the
   server, `activity.changes` (changes on any list of resources), `exposure` (a firewall, read once for Browse,

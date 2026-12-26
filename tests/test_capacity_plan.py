@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from flask import Flask
 
@@ -383,3 +385,17 @@ def test_the_page_shows_the_suggested_fix_and_a_capped_hpa():
     assert "Apply all 2" in page.call("capPracticesHtml", {"practices": [
         {"title": "a", "why": "", "changes": [{"field": "count", "to": 2}]}, {"title": "b", "why": "", "changes": [{"field": "count", "to": 3}]},
         {"title": "c", "why": "", "changes": None}]})
+
+
+@pytest.mark.parametrize("answer", [{"ok": True}, {"ok": False}])
+def test_a_click_on_why_brings_the_answer_into_view(answer):
+    page = Page()
+    page.run(f"""globalThis.scrolled = [];
+        $("cap-dx").scrollIntoView = () => scrolled.push($("cap-dx").innerHTML);
+        globalThis.api = async () => {{ if (!{json.dumps(answer["ok"])}) throw new Error("no access"); return {json.dumps(diagnosis())}; }};
+        globalThis.look = {{ node: {{ id: "c" }}, form: {{ path: "fix" }}, data: {{ attention: [{{ namespace: "shop", kind: "Deployment", name: "web" }}] }} }};
+        globalThis.click = {{ target: {{ closest: (s) => (s === "[data-cap-look]" ? {{ dataset: {{ capLook: "0" }} }} : null) }} }};""")
+    page.wait("capClick(click, look).then(() => 1)")
+    [seen] = page.js("scrolled")  # once, as soon as it starts reading: the answer replaces the message in place
+    assert "Reading web" in seen
+    assert ("web runs 3 pods, its maximum" if answer["ok"] else "no access") in page.element("cap-dx")["innerHTML"]

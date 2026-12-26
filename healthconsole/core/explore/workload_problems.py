@@ -230,14 +230,14 @@ def _k8s_findings(groups, k):
     """The API's findings about now, except what a workload's rows already say."""
     signals_of = {key: {s["type"] for s in g["signals"]} for key, g in groups.groups.items()}
     for f in k.get("findings") or []:
-        if f.get("kind") != "now" or f.get("severity") not in ORDER or f.get("pods"):
-            continue  # a finding naming pods (Pending) repeats what their workloads' rows already say
+        if f.get("kind") != "now" or f.get("severity") not in ORDER or (f.get("pods") and not f.get("workload")):
+            continue  # a cluster-wide one naming pods (Pending) repeats what their workloads' rows already say
         key = (f.get("namespace") or "", f.get("workload") or "")
         already = signals_of.get(key, set())
         if (f.get("signal") == "restarts" and "restarts" in already) or (f.get("signal") == "oom" and "oom" in already):
             continue  # Container Insights already counts these over a window, not since the pod began
         text = f"{f.get('container')}: {f['problem']}" if f.get("container") else f["problem"]
-        groups.add(*key, "k8s", text, K8S, severity=f["severity"], detail=f.get("why", ""), action=f.get("action", ""),
+        groups.add(*key, "k8s", text, K8S, [p["pod"] for p in f.get("pods") or []], severity=f["severity"], detail=f.get("why", ""), action=f.get("action", ""),
                    rule=f.get("rule"))
 
 

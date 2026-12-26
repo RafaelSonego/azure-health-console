@@ -82,7 +82,7 @@ def _read(client, cluster_id, kube_settings, network_settings):
     notes = aks.unreadable_notes(failed) + ([f"The node pools' Azure record couldn't be read: {pools_error}"] if pools_error else [])
     if quotas_error:
         notes.append(f"Namespace quotas couldn't be read: {quotas_error}")
-    return {"available": True, "data": data, "pools": pool_rows, "quotas": quota_items, "notes": notes,
+    return {"available": True, "data": data, "hpas_read": "hpas" not in failed, "pools": pool_rows, "quotas": quota_items, "notes": notes,
             **_azure(client, cluster_id, pool_rows, network_settings, notes), "kube_settings": kube_settings}
 
 

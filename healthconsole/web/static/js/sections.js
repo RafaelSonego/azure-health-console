@@ -214,11 +214,11 @@ function podStatusHtml(p, hours) {
 function podsTable(k, hours) {
   const rows = k.pod_rows || [];
   if (!rows.length) return '<p class="muted">No pods in the namespaces shown.</p>';
-  return table(["Namespace", "Pod", "Status", "Ready", "Restarts", "Since", "Node", "Workload"], rows.map((p) => [
+  return table(["Namespace", "Pod", "Status", "Ready", "CPU now", "Memory now", "Restarts", "Since", "Node", "Workload"], rows.map((p) => [
     p.namespace, markup(podButton(p.namespace, p.pod)), markup(podStatusHtml(p, hours)),
-    markup(`<span data-v="${p.containers ? p.ready / p.containers : 1}">${fmt(p.ready)}/${fmt(p.containers)}</span>`), markup(fmt(p.restarts)), markup(seen(p.since)),
-    markup(nodeLinkHtml(p.node) || '<span class="muted">not placed</span>'),
-    markup(p.workload ? workloadButton(p.namespace, p.workload) : esc(p.owner) || '<span class="muted">none</span>')]), "k-pods");
+    markup(`<span data-v="${p.containers ? p.ready / p.containers : 1}">${fmt(p.ready)}/${fmt(p.containers)}</span>`), podUseCell(p, "cpu"), podUseCell(p, "memory"),
+    markup(fmt(p.restarts)), markup(seen(p.since)), markup(nodeLinkHtml(p.node) || '<span class="muted">not placed</span>'),
+    markup(p.workload ? workloadButton(p.namespace, p.workload) : esc(p.owner) || '<span class="muted">none</span>')]), "k-pods-use");
 }
 
 const JOB_STATE = { Failed: "warning", Running: "info", Pending: "unknown", Complete: "healthy" };
@@ -421,7 +421,7 @@ function recountAksSubs(body, problemsTone) {
   const list = body.querySelector('table[data-list="k-workloads"]'), kindCol = list ? headedColumn(list, "Kind") : -1;
   for (const b of body.querySelectorAll("[data-k-kind]")) {
     const kind = b.dataset.kKind, [, , view] = K_KINDS.find(([v]) => v === kind) || K_KINDS[0];
-    const n = view === "pods" ? matching("k-pods") : view === "jobs" ? matching("k-jobs")
+    const n = view === "pods" ? matching("k-pods-use") : view === "jobs" ? matching("k-jobs")
       : matching("k-workloads", (t, row) => !kind || (kindCol >= 0 && row.cells[kindCol].textContent.trim() === kind));
     b.querySelector(".muted").textContent = fmt(n);
   }

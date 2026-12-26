@@ -84,9 +84,16 @@ def _containers(d):
 
 
 def _pods(d):
-    rows = [[p["pod"], p.get("node") or "", p.get("pool") or "", p.get("zone") or "", p.get("phase") or "",
+    def used(p, what, text):
+        use = (p.get("use") or {}).get(what)
+        if not use:
+            return "–"
+        shares = [f"{use['used'] / use[of]:.0%} of {of}" for of in ("request", "limit") if use[of]]
+        return f"{text(use['used'])} ({', '.join(shares) or 'no request or limit'})"
+
+    rows = [[p["pod"], used(p, "cpu", _cores), used(p, "memory", _mib), p.get("node") or "", p.get("pool") or "", p.get("zone") or "", p.get("phase") or "",
              f"{p.get('ready', 0)}/{p.get('containers', 0)}", str(p.get("restarts", 0)), p.get("started") or ""] for p in d.get("pods") or []]
-    return _section(f"Pods ({len(rows)})", ["Pod", "Node", "Pool", "Zone", "Phase", "Ready", "Restarts", "Started"], rows)
+    return _section(f"Pods ({len(rows)})", ["Pod", "CPU now", "Memory now", "Node", "Pool", "Zone", "Phase", "Ready", "Restarts", "Started"], rows)
 
 
 def _history(h):
@@ -137,20 +144,32 @@ def _memory(m):
                                                        "OOM kills"], rows, note=note)
 
 
-def _queries(h, m):
+def _incident(i):
+    if not (i or {}).get("found"):
+        return _section("What happened, pod by pod", ["Pod"], [], note=(i or {}).get("reason") or "Not read.")
+    peak = lambda p, what, text: f"{text(p[what]['value'])} at {p[what]['at']}" if p[what]["at"] else "–"  # noqa: E731
+    rows = [[p["pod"], peak(p, "cpu_peak", _cores), peak(p, "memory_peak", _mib), str(sum(n for _, n in p["restarts"])), str(len(p["oom"]))]
+            for p in i["pods"]]
+    running = [n for _, n in i["running"]]
+    note = f"From {i['source']}, {i['start']} to {i['end']}, {i['step']} min a step. Pods running: {min(running)} to {max(running)}."
+    return _section("What happened, pod by pod", ["Pod", "Highest CPU", "Highest memory", "Restarts", "OOM kills"], rows, note=note)
+
+
+def _queries(h, m, i):
     sent = [*(((h or {}).get("usage") or {}).get("queries") or []), *(((h or {}).get("runtime") or {}).get("queries") or []),
-            *((m or {}).get("queries") or [])]
+            *((m or {}).get("queries") or []), *((i or {}).get("queries") or [])]
     rows = [[q.get("label") or "", q.get("language") or "", (q.get("query") or "").replace("\n", " "), q.get("timespan") or ""] for q in sent]
     return _section("Queries sent", ["Sent to", "Language", "Query", "Over"], rows)
 
 
-def to_doc(workload, detail, history, memory, now=None):
+def to_doc(workload, detail, history, memory, incident=None, now=None):
     when = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
     if detail.get("available"):
         kube = [_overview(detail), _checks(detail), *_hpa(detail), _containers(detail), _pods(detail)]
     else:  # the monitoring parts still stand on their own
         kube = [_section("Kubernetes API", ["Fact", "Value"], [], note=f"Not read: {detail.get('reason') or 'no reason given'}. The overview, "
                          "checks, HPA, containers and pods need it; what follows comes from Container Insights or the monitoring tool.")]
-    sections = [*kube, _history(history), _needed(history), _runtime(history), _memory(memory), _queries(history, memory)]
+    sections = [*kube, _history(history), _needed(history), _runtime(history), _memory(memory),
+                *([_incident(incident)] if incident else []), _queries(history, memory, incident)]
     return {"title": f"{workload['kind']} {workload['namespace']}/{workload['name']}",
             "subtitle": f"Cluster {workload['cluster_id'].rstrip('/').split('/')[-1]} · read {when}", "sections": sections}

@@ -115,7 +115,9 @@ def containers(spec, usage):
     return out
 
 
-def pod_rows(pods, nodes):
+def pod_rows(pods, nodes, pod_metrics=(), node_metrics=()):
+    busy = {n["name"]: {r: n[r]["used_pct"] for r in ("cpu", "memory")} for n in aks_checks.node_rows(nodes, [], node_metrics)}
+    use = aks_checks.pod_use(pods, pod_metrics)
     zone = {n["metadata"]["name"]: (n["metadata"].get("labels") or {}).get("topology.kubernetes.io/zone", "") for n in nodes}
     pool = {n["metadata"]["name"]: aks_checks._pool_of(n) for n in nodes}
     rows = []
@@ -124,7 +126,8 @@ def pod_rows(pods, nodes):
         statuses = st.get("containerStatuses") or []
         last = next(((s.get("lastState") or {}).get("terminated") for s in statuses if (s.get("lastState") or {}).get("terminated")), None)
         waiting = next(((s.get("state") or {}).get("waiting") for s in statuses if (s.get("state") or {}).get("waiting")), None)
-        rows.append({"pod": p["metadata"]["name"], "node": node, "zone": zone.get(node, ""), "pool": pool.get(node, ""),
+        rows.append({"pod": p["metadata"]["name"], "use": use.get((p["metadata"]["namespace"], p["metadata"]["name"])),
+                     "node": node, "node_use": busy.get(node), "zone": zone.get(node, ""), "pool": pool.get(node, ""),
                      "phase": st.get("phase"), "ready": sum(1 for s in statuses if s.get("ready")), "containers": len(statuses),
                      "restarts": sum(s.get("restartCount") or 0 for s in statuses), "started": st.get("startTime"),
                      "waiting": (waiting or {}).get("reason"),
@@ -218,7 +221,7 @@ def read(client, cluster_id, namespace, kind, name, kube_settings=None):
              "pdbs": (f"/apis/policy/v1/namespaces/{namespace}/poddisruptionbudgets", None),
              "events": (f"/api/v1/namespaces/{namespace}/events", None),
              "pod_metrics": (f"/apis/metrics.k8s.io/v1beta1/namespaces/{namespace}/pods", {"labelSelector": selector} if selector else None),
-             "nodes": ("/api/v1/nodes", None)}
+             "nodes": ("/api/v1/nodes", None), "node_metrics": ("/apis/metrics.k8s.io/v1beta1/nodes", None)}
     if kind != "Deployment":
         lists.pop("replicasets")
     data, failed = read_lists(k, lists)
@@ -226,8 +229,9 @@ def read(client, cluster_id, namespace, kind, name, kube_settings=None):
     pods = _owned(data["pods"], kind, name, data["replicasets"])
     hpa = aks_checks.index_hpas(data["hpas"]).get((namespace, kind, name))
     checks = aks_checks.analyze({kind: [obj]}, pods, data["replicasets"], [], [hpa] if hpa else [], data["pdbs"], [],
-                                data["pod_metrics"], [], cfg=aks_checks.Thresholds.from_settings(kube_settings), include_system=True)
-    rows, spread = pod_rows(pods, data["nodes"])
+                                data["pod_metrics"], [], cfg=aks_checks.Thresholds.from_settings(kube_settings), include_system=True,
+                                hpas_read="hpas" not in failed)
+    rows, spread = pod_rows(pods, data["nodes"], data["pod_metrics"], data["node_metrics"])
     return {"available": True, "source": k.source, "overview": _overview(kind, obj), "last_rollout": last_rollout(kind, name, data["replicasets"]),
             "hpa": hpa_decision(hpa) if hpa else None,
             "containers": containers(obj["spec"]["template"]["spec"], _usage(data["pod_metrics"], pods)),

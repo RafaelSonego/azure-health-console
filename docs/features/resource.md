@@ -77,7 +77,8 @@ ready, under pressure, cordoned, with warning events) with *Node VMs* under it (
 node virtual machines over `aks.host_events_days`: a node Azure will move off a failing server and by when, nodes
 with other Azure events, nodes replaced after them; read from Azure after the strip shows, so it's there without
 the Kubernetes API too), *2 Pods* (not ready and on how many nodes, Pending,
-crash-looping or unable to start), *3 Capacity* (pools over the reserve threshold or at the autoscaler's maximum,
+crash-looping or unable to start, workloads with pods at their CPU or memory limit (red), workloads with a pod far
+busier than the rest that their HPA won't act on (yellow); *Needs attention* names the pods), *3 Capacity* (pools over the reserve threshold or at the autoscaler's maximum,
 workloads using more memory than they reserve, and where HPAs are). Counts only, each opening the tab that explains it with a way back; it shares the Nodes tab's read
 from the Kubernetes API. Then, on every resource,
 **Needs attention** lists only what's critical or warning, each saying what it is: for a fired
@@ -86,7 +87,8 @@ alert, its severity, how often it fired and when, what fired in words ("Average 
 **Is this alert right?** (see [below](alerts.md#is-this-alert-right)). What ServiceNow or a monitoring tool has open on the
 resource is listed here too, whatever its priority (P1–P2 critical, the rest warning), so the page never says
 "nothing needs attention" while another tool has something open; on a cluster, so are The cluster now's critical
-counts (nodes or pods not ready, Pending, crash-looping, a node Azure will move off a failing server), each "N of total" (it then says *Azure's own signals: none
+counts (nodes or pods not ready, Pending, crash-looping, a node Azure will move off a failing server), each "N of total", and in yellow the
+pods an HPA won't help, by name (it then says *Azure's own signals: none
 past its threshold*). Azure's diagnostics (detectors) aren't in it: they look back 24 hours and mix problems with best
 practices, so they're one folded line under it, *Azure's diagnostics found N things*, which says how many happened
 (with the latest time) and how many have no time (settings, best practices). Under it,
@@ -365,11 +367,19 @@ node fills); then cluster-wide problems now (a Pending count names its pods, eac
 consumers**: the workloads using the most CPU or memory now, against what they reserve, and the share of the
 cluster they reserve and use; one using less of its CPU reservation than *CPU unused below* is amber. A read that reaches a tool's own limit says so. The views
 (*Workloads ›* What's wrong now, All workloads, Memory & scaling, Capacity, Setup risks, Pods & events) and the kind
-buttons count what the namespace and the filter leave; a view's count is red when something behind it is critical,
+buttons count what the namespace and the filter leave. **Pods** (a kind in All workloads) and a workload's own pods
+show the CPU and memory each pod uses now, with its share of what it reserves and of its limit; sort by either to find
+the one that stands out, since an HPA scales on the average over the pods and one hot pod can hide in it. "–" means no
+reading for that pod. When that happens it's named in yellow on What's wrong now, the workload's page and Overview:
+"1 of 10 pods uses 380% of its CPU request while the average is 56%" (a pod over `aks.hpa_overshoot_percent` of the
+HPA's target, started at least 5 minutes ago, while the average is under the target). A pod **at its CPU or memory
+limit** (over `aks.cpu_near_limit_percent` or `aks.memory_near_limit_percent` of it) is red in the same places: "3 of 10
+pods over 85% of it", their names, and why no pod is added for it: the workload has no HPA, its HPA scales on CPU only, it's
+at its maximum, or the average is under its target. An HPA never looks at limits. When the HPAs can't be read, no reason is given. A view's count is red when something behind it is critical,
 amber for warnings. On *Pods & events*, **OOM kills** are one line per workload (how many, the last, on how many
 nodes, its page one click away) with each kill folded under it.
 **A workload's details** open in tabs (the one last picked opens next time): *Overview* (state, checks, HPA,
-containers), *Pods & events*, *Memory & history* (read when opened), *YAML & changes* and *Dependencies*. *YAML &
+containers), *Pods & events*, *What happened* and *Memory & history* (read when opened), *YAML & changes* and *Dependencies*. *YAML &
 changes* is read when opened and shows one thing at a time, picked from chips: the workload, **changes between
 versions** (its pod template against any older revision Kubernetes keeps, only the changed lines; an env value
 that changed reads `‹hidden: changed›`, never the value), its HPA and PodDisruptionBudget, a running pod, the
@@ -379,10 +389,20 @@ gets when it sets no request or limit) and ResourceQuotas. Each has Find, Copy, 
 values for env and ConfigMap values and for secret-looking arguments and annotations (`--password x`,
 `-Dspring.datasource.password=…`, an annotation key with *token*), which are hidden until asked; JVM flags such as
 `-Xmx` stay visible. A pod's details have *Overview* and *YAML* tabs.
+**What happened** looks at 1, 3, 6 or 24 hours, up to now or ending at a time you pick, pod by pod: a chart of each
+pod's CPU and one of its memory (its highest reading in each step, 1 to 15 minutes, its containers added up), with the
+average over the pods, a pod's limit, the average at which the HPA adds pods, restarts (▲) and OOM kills (✕). Above each
+chart, in words: the highest pod and when, the average at that moment, and for how long a pod was near its limit while
+the HPA had no reason to add one. Then the pods running over the time, and **the pods side by side**: peaks, restarts,
+OOM kills, requests, failed requests and average time, the node with how busy it is now, and how long the pod has
+run (a pod that's gone says so). The readings come from Container Insights, else the monitoring tool; the limit, request
+and HPA target are today's. Requests per pod come from Application Insights: up to 8 components in the cluster's
+subscription are asked, those named like the workload first, and only requests that carry the pods' own names count;
+else the monitoring tool's (New Relic's APM agents). Without either, it says so.
 **Export Markdown / PDF** next to the tabs reads the workload again and saves every tab's numbers (overview,
 checks, HPA, containers, pods, CPU and memory over 7 and 30 days, the requests its HPA targets need, runtime memory,
-the pods' memory week) with the queries sent, times in UTC, to compare with the monitoring tool. Without the
-Kubernetes API (off VPN), a workload opened from **Go to workload** still has *Memory & history* and the export,
+the pods' memory week, *What happened* over the hours picked there, else the last one) with the queries sent, times in UTC, to compare with the monitoring tool. Without the
+Kubernetes API (off VPN), a workload opened from **Go to workload** still has *What happened*, *Memory & history* and the export,
 from Container Insights or the monitoring tool; the other tabs say what they'd need.
 **Dependencies of a workload** (namespace and Deployment, StatefulSet or DaemonSet, picked from the cluster's own, or for one namespace from Container Insights or the monitoring tool; also Investigate → pod): the
 Azure resources it uses, from the host names in its env and ConfigMaps (scanned on your machine, values never
@@ -403,7 +423,7 @@ value is never kept), with its share of the limit and the room left outside it. 
 and args are read (the Kubernetes API, no exec): a cap set inside the image (its `ENV` or entrypoint) or through
 `envFrom` isn't seen, and a container with none says only that. The ⓘ on that table gives the commands to check it
 yourself, the workload's names filled in: the spec's env names (a read), and what the running process got, image
-included (`kubectl exec`, which needs `pods/exec`: the console never runs it, and Reader doesn't allow it); its pods with node, zone, restarts and last exit; its events. Below that, its CPU and memory
+included (`kubectl exec`, which needs `pods/exec`: the console never runs it, and Reader doesn't allow it); its pods with CPU and memory now, node, zone, restarts and last exit; its events. Below that, its CPU and memory
 over 7 and 30 days (Container Insights, else the monitoring tool) with the pod request each HPA target needs to be
 reachable (memory from its 30-day max, CPU from its 7-day p99), and, when the monitoring tool reports it, the app's
 heap and process memory against the pod's, which shows memory held outside the runtime. Then **Memory over 7 days,
@@ -441,7 +461,7 @@ do?** with three paths, and the room on each node pool below them.
 **Fix an API that's struggling** (opens first when Workloads flags something). *Needs attention now* lists what
 Workloads flags for scaling, CPU or memory and APIs with pods waiting for room; *Why, and how to fix it* on one, or any
 API from the list under it, reads its numbers and its last 30 days (Container Insights, else the monitoring tool picked
-in the Scope bar; without either it says the numbers are this minute's):
+in the Scope bar; without either it says the numbers are this minute's). The page goes to the answer, under the list:
 
 - **A headline** that names the cause, e.g. "cart-service runs 12 pods, its maximum: its pods use more CPU than they
   reserve."
