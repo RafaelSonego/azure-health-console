@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from .arm import ArmError
-from .explore import aks, detectors, keyvault
+from .explore import aks, aks_checks, detectors, keyvault
 from .model import CRITICAL, HEALTHY, INFO, UNKNOWN, WARNING
 from .triage import rg_clause
 
@@ -175,7 +175,7 @@ def _pods_from_kubernetes(client, cluster_id, row, leftover_hours, kube_settings
         row["problems"].append((UNKNOWN, f"{NO_READINESS}: the Kubernetes API couldn't be reached from this computer "
                                          f"(a private cluster needs its network, such as a VPN): {str(why).splitlines()[0]}"))
         return False
-    data, failed = aks.read_lists(k, ["pods"])
+    data, failed = aks.read_lists(k, ["pods", "pod_metrics", "hpas"])
     if "pods" in failed:
         row["problems"].append((UNKNOWN, f"{NO_READINESS}: {str(failed['pods']).splitlines()[0]}"))
         return False
@@ -184,7 +184,22 @@ def _pods_from_kubernetes(client, cluster_id, row, leftover_hours, kube_settings
         where = ", ".join(f"{r['namespace']} ({r['pods']})" for r in found[:3]) + (f" +{len(found) - 3} namespaces" if len(found) > 3 else "")
         count = sum(r["pods"] for r in found)
         row["problems"].append((CRITICAL, f"{count} pod{'' if count == 1 else 's'} not ready: {where}"))
+    for name, what in (("pod_metrics", "pods' CPU and memory"), ("hpas", "what its HPAs scale on")):
+        if name in failed:
+            row["problems"].append((INFO, f"{what} not checked: {str(failed[name]).splitlines()[0]}"))
+    _pods_in_trouble(aks.pod_trouble(data.get("hpas") or [], data["pods"], data.get("pod_metrics") or [],
+                                     aks_checks.Thresholds.from_settings(kube_settings), failed=failed), row)
     return True
+
+
+def _pods_in_trouble(findings, row):
+    """Workloads with pods at a limit, or with one the HPA's average hides, named as the cluster's page names them."""
+    for severity, status, what in (("HIGH", CRITICAL, "with pods at their CPU or memory limit"),
+                                   ("MEDIUM", WARNING, "with a pod far busier than the rest, which the HPA won't act on")):
+        names = list(dict.fromkeys(f"{f['namespace']}/{f['workload'].split('/', 1)[1]}" for f in findings if f["severity"] == severity))
+        if names:
+            more = f" +{len(names) - 3} more" if len(names) > 3 else ""
+            row["problems"].append((status, f"{len(names)} workload{'' if len(names) == 1 else 's'} {what}: {', '.join(names[:3])}{more}"))
 
 
 def _pods_from_metric(client, cluster_id, row, leftover_hours):

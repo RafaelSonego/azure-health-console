@@ -402,7 +402,7 @@ def _kubernetes(client, cluster_id, include_system=False, kube_settings=None, ev
     result = aks_checks.analyze(objs, data["pods"], data["replicasets"], data["jobs"], data["hpas"],
                                 data["pdbs"], data["nodes"], data["pod_metrics"], data["node_metrics"],
                                 cfg=aks_checks.Thresholds.from_settings(aks_settings), include_system=include_system,
-                                profiles=profiles.result())
+                                profiles=profiles.result(), hpas_read="hpas" not in failed)
     pod_owner = aks_checks.map_pods(data["pods"], data["replicasets"], data["jobs"])[0]
     system = {s["namespace"] for s in result.get("system_namespaces", [])}
     in_scope = (lambda ns: True) if include_system else (lambda ns: ns not in system)
@@ -516,11 +516,12 @@ def nodes(client, cluster_id, kube_settings=None):
         with ThreadPoolExecutor(max_workers=2) as side:
             profiles = side.submit(pool_profiles, client, cluster_id)
             warnings = side.submit(_read_warning_events, k)
-            data, failed = read_lists(k, ["nodes", "pods", "node_metrics", "pod_metrics"])
+            data, failed = read_lists(k, ["nodes", "pods", "node_metrics", "pod_metrics", "hpas"])
         if "nodes" not in failed:
             aks_settings = kube_settings or {}
+            cfg = aks_checks.Thresholds.from_settings(aks_settings)
             pools, _findings = aks_checks.capacity(data["nodes"], data["pods"], data["node_metrics"],
-                                                   aks_checks.Thresholds.from_settings(aks_settings), profiles.result())
+                                                   cfg, profiles.result())
             rows = aks_checks.node_rows(data["nodes"], data["pods"], data["node_metrics"],
                                         warn_days=aks_settings.get("node_image_warning_days"))
             hours = look_back_defaults(aks_settings)["events"]
@@ -530,7 +531,8 @@ def nodes(client, cluster_id, kube_settings=None):
             return {"available": True, "source": "kubernetes", "via": k.source, "nodes": rows,
                     "unplaced": unplaced_pods(data["pods"], leftover),
                     "pool_workloads": pool_workloads(data["nodes"], data["pods"], data.get("pod_metrics") or []),
-                    "pools": pools, "pool_requests_warn": aks_checks.Thresholds.from_settings(aks_settings).pool_requests,
+                    "pod_trouble": pod_trouble(data["hpas"], data["pods"], data["pod_metrics"] or [], cfg, failed=failed),
+                    "pools": pools, "pool_requests_warn": cfg.pool_requests,
                     "unreadable": unreadable_notes(failed), "events_hours": hours, "events_error": events_error,
                     "leftover_hours": leftover}
         why = failed["nodes"]
@@ -594,6 +596,22 @@ POOL_WORKLOAD_LIMIT = 5   # workloads listed per pool on the Nodes tab
 def _workload(meta):
     owner = next(iter(meta.get("ownerReferences") or []), {})
     return workload_problems.workload_of(owner.get("kind"), owner.get("name")) or f"Pod/{meta['name']}"
+
+
+def pod_trouble(hpas, pods, pod_metrics, cfg, now=None, failed=()):
+    """Every workload's pods at their CPU or memory limit (red) or far busier than the average their HPA scales on
+    (yellow), worst first: what Workloads flags, for Overview and Triage. Kubernetes' own namespaces are left out;
+    `failed` holds the lists that couldn't be read, so a missing HPA isn't read as having none."""
+    use, owned, index = aks_checks.pod_use(pods, pod_metrics), defaultdict(list), aks_checks.index_hpas(hpas)
+    for p in pods:
+        if p["metadata"]["namespace"] not in aks_checks.KUBERNETES_NAMESPACES:
+            owned[(p["metadata"]["namespace"], _workload(p["metadata"]))].append(p)
+    owner = {(ns, p["metadata"]["name"]): (ns, *label.split("/", 1)) for (ns, label), own in owned.items() for p in own}
+    usage, out = aks_checks.usage_by_container(pod_metrics, owner), []
+    for (ns, label), own in owned.items():
+        kind, name = label.split("/", 1)
+        out += aks_checks.pod_trouble(index.get((ns, kind, name)), kind, own, use, usage, cfg, {"ns": ns, "workload": label}, now, "hpas" not in failed)
+    return sorted(out, key=lambda f: (aks_checks.SEVERITIES.index(f["severity"]), f["namespace"], f["workload"]))
 
 
 def pool_workloads(nodes, pods, pod_metrics, limit=POOL_WORKLOAD_LIMIT):

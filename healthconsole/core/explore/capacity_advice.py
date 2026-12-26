@@ -32,7 +32,8 @@ def checks(model):
                        "vm_size": r.get("vmSize"), "mode": r.get("mode") or ""} for name, r in model["pool_rows"].items()}
     return aks_checks.analyze(_objs(data), data["pods"], data["replicasets"], data["jobs"], data["hpas"], data["pdbs"],
                               data["nodes"], data["pod_metrics"], data["node_metrics"],
-                              cfg=aks_checks.Thresholds.from_settings(settings), profiles=profiles)
+                              cfg=aks_checks.Thresholds.from_settings(settings), profiles=profiles,
+                              hpas_read=model.get("hpas_read", True))
 
 
 def workload(model, namespace, kind, name):

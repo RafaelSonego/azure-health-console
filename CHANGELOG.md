@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-26
+
+### Added
+
+- **Each pod's CPU and memory (AKS Workloads)**: the Pods list and a workload's own pods show what each pod uses now,
+  with its share of its request and of its limit. An HPA scales on the average, so one pod in trouble can hide among
+  healthy ones: sort by either column to find it. A workload's export has them too.
+- **A pod its HPA won't help is named (AKS)**: when a pod is far over the HPA's target while the average is under it,
+  no pod is added. What's wrong now, the workload's page and the cluster's Overview say so in yellow, with the pod's
+  name. The Workloads tab now carries a count of what Overview found wrong there.
+- **Pods at their limit, and why the HPA doesn't react (AKS)**: the red *near its limit* finding now names the pods and
+  says why none is added: no HPA, an HPA that scales on another metric, one at its maximum, or an average under its
+  target. Overview shows it too, first in Needs attention.
+- **What happened, a new tab on a workload (AKS)**: 1 to 24 hours, up to now or ending when you pick. Each pod's CPU and
+  memory against the average, the limit and the HPA's target, with restarts, OOM kills and pods running; then the pods
+  side by side with the requests each served, how many failed and how slow they were, and how busy its node is. From
+  Container Insights and Application Insights, else the monitoring tool. The workload's export has it too.
+- **The same check across clusters (Triage)**: *Check pods and detectors* also lists the workloads with pods at their
+  limit, or with a busy pod their HPA won't help.
+
+### Fixed
+
+- **Capacity planning (AKS):** *Why, and how to fix it* looked like it did nothing when several APIs were listed: its
+  answer opened below the last card, out of view. The page now goes to it, and names the API while it reads. *Try it*
+  no longer lands under the pinned tabs.
+
 ## [2.1.0] - 2026-12-24
 
 ### Added

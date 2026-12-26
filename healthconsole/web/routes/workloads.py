@@ -9,7 +9,8 @@ from ...core.guarded import ServiceError
 from ...core.integrations.provider import OOM_KILLS, REQUESTS, WARNING_EVENTS, WORKLOADS
 from ...core.integrations import monitors
 from ...core.explore import (aks, capacity_advice, capacity_fit, capacity_fix, capacity_pool, capacity_practices, dependencies, kube_yaml,
-                             pod_detail, workload_detail, workload_memory, workload_names, workload_problems, workload_export, workload_yaml, workloads_export)
+                             pod_detail, workload_detail, workload_incident, workload_memory, workload_names, workload_problems,
+                             workload_export, workload_yaml, workloads_export)
 
 
 def register(blueprint, shared):
@@ -148,6 +149,29 @@ def register(blueprint, shared):
         source, can = monitor_tool()
         return jsonify(workload_memory.read(client(), workload, rollout, source, can))
 
+    def incident_args():
+        """(the time asked for, the share of a limit called near it) for a look at what happened."""
+        try:
+            span = workload_incident.window(int(request.args.get("hours") or 1), request.args.get("end") or "")
+        except ValueError as error:
+            abort(400, str(error))
+        return span, {"cpu": settings["aks"]["cpu_near_limit_percent"] / 100, "memory": settings["aks"]["memory_near_limit_percent"] / 100}
+
+    @blueprint.get("/api/workload/incident")
+    def workload_incident_read():
+        """What happened: its pods' CPU and memory over `hours` ending at `end` (now when empty), restarts, OOM kills."""
+        workload, (span, near), (source, can) = workload_args(request.args), incident_args(), monitor_tool()
+        return jsonify(workload_incident.read(client(), workload, span, source, can, near))
+
+    @blueprint.get("/api/workload/traffic")
+    def workload_traffic_read():
+        """What each of `pods` (comma-separated names) served over the same time, to compare them."""
+        workload, (span, _), (source, can) = workload_args(request.args), incident_args(), monitor_tool()
+        pods = [p for p in (request.args.get("pods") or "").split(",") if p]
+        if not pods or not all(workload_names.K8S_NAME.match(p) for p in pods):
+            abort(400, "pods must be pod names, separated by commas")
+        return jsonify(workload_incident.traffic(client(), workload, pods, span, source, can))
+
     @blueprint.get("/api/workload/export")
     def workload_export_read():
         """A workload's details as one file (`format` md, pdf or csv): read again now, the same reads its tabs make.
@@ -161,7 +185,9 @@ def register(blueprint, shared):
         names = (lambda: source.app_names()["names"]) if source is not None and REQUESTS in can else None
         history = workload_detail.history(client(), workload, targets, source, can, names)
         memory = workload_memory.read(client(), workload, detail.get("last_rollout"), source, can)
-        return export_table(workload_export.to_doc(workload, detail, history, memory))
+        span, near = incident_args()
+        incident = workload_incident.read(client(), workload, span, source, can, near)
+        return export_table(workload_export.to_doc(workload, detail, history, memory, incident))
 
     @blueprint.get("/api/explore/memory-scaling")
     def memory_scaling_read():

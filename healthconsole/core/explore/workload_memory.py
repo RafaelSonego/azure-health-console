@@ -18,25 +18,57 @@ SERIES_DAYS = 7
 EDGE_HOURS = 2  # a first point this close to the window's start means the pod was running before it
 
 
-def _ci_series_kql(namespace, kind, name):
-    owner = kql_string(owner_regex(kind, name))
-    pods = (f"KubePodInventory | where TimeGenerated > ago(7d) and Namespace == {kql_string(namespace)}"
-            f" and ControllerName matches regex {owner}")
-    # A container's samples averaged per hour, then a pod's containers added up: never raw samples summed.
-    return (f"let pods = {pods} | distinct PodUid, Name;"
-            " let mem = Perf | where TimeGenerated > ago(7d) and ObjectName == 'K8SContainer' and CounterName == 'memoryWorkingSetBytes'"
+def ci_parts(namespace, kind, name, when, step):
+    """The pieces both pod-by-pod queries are built from: the workload's pods, its containers' Perf samples (`{counters}`
+    left to fill) and its restarts and OOM kills per `step`, over `when`."""
+    found = (f"KubePodInventory | where TimeGenerated {when} and Namespace == {kql_string(namespace)}"
+             f" and ControllerName matches regex {kql_string(owner_regex(kind, name))}")
+    perf = (f" let mem = Perf | where TimeGenerated {when} and ObjectName == 'K8SContainer' and CounterName in ({{counters}})"
             " | extend parts = split(InstanceName, '/') | extend PodUid = tostring(parts[array_length(parts) - 2]),"
-            " Container = tostring(parts[array_length(parts) - 1]) | join kind=inner pods on PodUid"
-            " | summarize v = avg(CounterValue) by Name, Container, t = bin(TimeGenerated, 1h)"
+            " Container = tostring(parts[array_length(parts) - 1]) | join kind=inner pods on PodUid")
+    life = (f" let life = {found} | summarize restarts = max(ContainerRestartCount), oom = countif(ContainerLastStatus has 'OOMKilled')"
+            f" by Name, ContainerName, t = bin(TimeGenerated, {step}) | summarize restarts = sum(restarts), oom = sum(oom) by Name, t"
+            " | extend part = 'life';")
+    return f"let pods = {found} | distinct PodUid, Name;", perf, life
+
+
+def _ci_series_kql(namespace, kind, name):
+    pods, perf, life = ci_parts(namespace, kind, name, "> ago(7d)", "1h")
+    # A container's samples averaged per hour, then a pod's containers added up: never raw samples summed.
+    return (pods + perf.format(counters="'memoryWorkingSetBytes'")
+            + " | summarize v = avg(CounterValue) by Name, Container, t = bin(TimeGenerated, 1h)"
             " | summarize mem = sum(v) by Name, t | extend part = 'mem';"
-            f" let life = {pods} | summarize restarts = max(ContainerRestartCount), oom = countif(ContainerLastStatus has 'OOMKilled')"
-            " by Name, ContainerName, t = bin(TimeGenerated, 1h) | summarize restarts = sum(restarts), oom = sum(oom) by Name, t"
-            " | extend part = 'life';"
-            " union mem, life | project part, Name, t, mem, restarts, oom")
+            f"{life} union mem, life | project part, Name, t, mem, restarts, oom")
 
 
 def _iso(value):
     return str(value).replace("+00:00", "Z")
+
+
+def pod_lines(rows, columns):
+    """{pod: {<name>: [[iso, value]], restarts: [[iso, n]], oom: [iso]}} from a ci_parts query's rows; `columns` is
+    {name: the row's column}."""
+    pods, life = {}, {}
+    for r in rows:
+        if r.get("part") == "life":
+            life.setdefault(r["Name"], []).append((_iso(r["t"]), int(r.get("restarts") or 0), int(r.get("oom") or 0)))
+            continue
+        for name, column in columns.items():
+            if r.get(column) is not None:
+                pods.setdefault(r["Name"], {**{n: [] for n in columns}, "restarts": [], "oom": []})[name].append([_iso(r["t"]), r[column]])
+    for pod, steps in life.items():  # the restart count is cumulative: a rise from one step to the next is a restart
+        if pod not in pods:
+            continue
+        steps.sort()
+        for (_, before, _), (at, after, oom) in zip(steps, steps[1:]):
+            if after > before:
+                pods[pod]["restarts"].append([at, after - before])
+                if oom:
+                    pods[pod]["oom"].append(at)
+    for p in pods.values():
+        for name in columns:
+            p[name].sort()
+    return pods
 
 
 def series_ci(client, cluster_id, namespace, kind, name):
@@ -44,28 +76,25 @@ def series_ci(client, cluster_id, namespace, kind, name):
     kql = _ci_series_kql(namespace, kind, name)
     sent = [{"label": "Container Insights: memory per pod and hour, with restarts, 7 days", "query": kql, "timespan": WEEK}]
     try:
-        rows = aks.resource_logs(client, cluster_id, kql, WEEK)
+        pods = pod_lines(aks.resource_logs(client, cluster_id, kql, WEEK), {"points": "mem"})
     except ArmError as error:
         return {"found": False, "pods": {}, "queries": sent, "reason": f"Container Insights couldn't be read: {appinsights.why(error)}"}
-    pods, life = {}, {}
-    for r in rows:
-        if r.get("part") == "mem" and r.get("mem") is not None:
-            pods.setdefault(r["Name"], {"points": [], "restarts": [], "oom": []})["points"].append([_iso(r["t"]), r["mem"]])
-        elif r.get("part") == "life":
-            life.setdefault(r["Name"], []).append((_iso(r["t"]), int(r.get("restarts") or 0), int(r.get("oom") or 0)))
-    for pod, hours in life.items():  # the restart count is cumulative: a rise from one hour to the next is a restart
-        if pod not in pods:
-            continue
-        hours.sort()
-        for (_, before, _), (at, after, oom) in zip(hours, hours[1:]):
-            if after > before:
-                pods[pod]["restarts"].append([at, after - before])
-                if oom:
-                    pods[pod]["oom"].append(at)
-    for p in pods.values():
-        p["points"].sort()
     return {"found": bool(pods), "pods": pods, "queries": sent,
             "reason": "" if pods else "Container Insights has no memory rows for this workload in the last 7 days."}
+
+
+def ci_else_tool(found, source, able, ask):
+    """`found` as Container Insights gave it, or `ask()`'s answer from the monitoring tool when it has nothing."""
+    found["source"] = "Container Insights"
+    if found["found"] or source is None or not able:
+        return found
+    label = getattr(source, "label", "") or "The monitoring tool"
+    try:
+        tool = ask()
+    except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
+        return {**found, "reason": f"{found['reason']} {label}: {str(error).splitlines()[0][:300]}"}
+    return {**tool, "source": label, "queries": found["queries"] + sent_queries(label, tool["queries"]),
+            "reason": "" if tool["found"] else f"{found['reason']} {label} has none either."}
 
 
 def _when(stamp):
@@ -139,19 +168,9 @@ def shape(pods, rollout_at=None, now=None):
 
 def read(client, workload, rollout_at=None, source=None, can=()):
     """A workload's memory week: Container Insights, else the monitoring tool's (`workload usage`)."""
-    label = getattr(source, "label", "") or "The monitoring tool"
     cluster, namespace, kind, name = workload["cluster_id"], workload["namespace"], workload["kind"], workload["name"]
-    found = series_ci(client, cluster, namespace, kind, name)
-    found["source"] = "Container Insights"
-    if not found["found"] and source is not None and "workload usage" in can:
-        try:
-            tool = source.workload_memory(cluster.rstrip("/").split("/")[-1], namespace, kind, name)
-        except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
-            found["reason"] += f" {label}: {str(error).splitlines()[0][:300]}"
-        else:
-            sent = sent_queries(label, tool["queries"])
-            found = {**tool, "source": label, "queries": found["queries"] + sent,
-                     "reason": "" if tool["found"] else f"{found['reason']} {label} has none either."}
+    found = ci_else_tool(series_ci(client, cluster, namespace, kind, name), source, "workload usage" in can,
+                         lambda: source.workload_memory(cluster.rstrip("/").split("/")[-1], namespace, kind, name))
     out = {"found": found["found"], "source": found["source"], "queries": found["queries"], "reason": found.get("reason", "").strip()}
     return {**out, **shape(found["pods"], rollout_at)} if found["found"] else out
 

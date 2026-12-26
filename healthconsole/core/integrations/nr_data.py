@@ -526,15 +526,23 @@ class NewRelicProvider(Provider):
                  f"SELECT sum(restartCountDelta) AS restarts, filter(count(*), WHERE reason = 'OOMKilled') AS oom {where}"
                  " FACET podName TIMESERIES 1 hour SINCE 7 days ago LIMIT MAX"]
 
+        def fetch():
+            found, sent = self._pod_series(nrqls, "memory", {"points": "average.memoryWorkingSetBytes"})
+            return {"found": bool(found), "pods": found or {}, "queries": sent}
+        return cached(self._key("memory", cluster_name, namespace, kind, name), 600, fetch, refresh)
+
+    def _pod_series(self, nrqls, key, columns):
+        """({pod: {<name>: [[iso, value]], restarts, oom}}, queries sent) from a query FACETed by pod and container, then
+        one with restarts and OOM kills per pod. `columns` is {name: the answer's column}; containers are added up."""
         def read(answers, _):
             pods, at = {}, lambda r: iso_z(datetime.fromtimestamp(r["beginTimeSeconds"], timezone.utc))
-            for r in answers[0]:  # one series per pod and container: added up per pod and hour
-                value = r.get("average.memoryWorkingSetBytes")
-                if value is None or r.get("beginTimeSeconds") is None:
-                    continue
-                pod = (r.get("facet") or [None])[0] if isinstance(r.get("facet"), list) else r.get("facet")
-                hours = pods.setdefault(pod, {"hours": {}, "restarts": [], "oom": []})["hours"]
-                hours[at(r)] = hours.get(at(r), 0) + value
+            for r in answers[0]:
+                for name, column in columns.items():
+                    if r.get(column) is None or r.get("beginTimeSeconds") is None:
+                        continue
+                    pod = (r.get("facet") or [None])[0] if isinstance(r.get("facet"), list) else r.get("facet")
+                    steps = pods.setdefault(pod, {**{n: {} for n in columns}, "restarts": [], "oom": []})[name]
+                    steps[at(r)] = steps.get(at(r), 0) + r[column]
             for r in answers[1]:
                 pod = r.get("podName") or r.get("facet")
                 if pod not in pods or r.get("beginTimeSeconds") is None:
@@ -543,13 +551,32 @@ class NewRelicProvider(Provider):
                     pods[pod]["restarts"].append([at(r), int(r["restarts"])])
                 if r.get("oom"):
                     pods[pod]["oom"].append(at(r))
-            return {pod: {"points": [list(x) for x in sorted(v["hours"].items())], "restarts": v["restarts"], "oom": v["oom"]}
-                    for pod, v in pods.items()} or None
+            return {pod: {**v, **{n: [list(x) for x in sorted(v[n].items())] for n in columns}} for pod, v in pods.items()} or None
+        return self._each_account(nrqls, key, read)
+
+    def workload_incident(self, cluster_name, namespace, kind, name, start, end, step, refresh=False):
+        where = self._workload_where(cluster_name, namespace, kind, name)
+        since = f"SINCE {int(start.timestamp() * 1000)} UNTIL {int(end.timestamp() * 1000)}"
+        every = f"TIMESERIES {int(step)} minutes {since} LIMIT MAX"
+        nrqls = [f"SELECT max(cpuUsedCores) AS cpu, max(memoryWorkingSetBytes) AS memory {where} FACET podName, containerName {every}",
+                 f"SELECT sum(restartCountDelta) AS restarts, filter(count(*), WHERE reason = 'OOMKilled') AS oom {where} FACET podName {every}"]
 
         def fetch():
-            found, sent = self._each_account(nrqls, "memory", read)
+            found, sent = self._pod_series(nrqls, "incident", {"cpu": "cpu", "memory": "memory"})
             return {"found": bool(found), "pods": found or {}, "queries": sent}
-        return cached(self._key("memory", cluster_name, namespace, kind, name), 600, fetch, refresh)
+        return cached(self._key("incident", cluster_name, namespace, kind, name, since), 60, fetch, refresh)
+
+    def pod_requests(self, pods, start, end, refresh=False):
+        since = f"SINCE {int(start.timestamp() * 1000)} UNTIL {int(end.timestamp() * 1000)}"
+        nrql = ("SELECT count(*) AS requests, filter(count(*), WHERE error IS TRUE) AS failed, average(duration) AS seconds FROM Transaction"
+                f" WHERE host IN ({', '.join(nrql_string(p) for p in pods)}) FACET host {since} LIMIT MAX")
+
+        def fetch():
+            found, sent = self._each_account([nrql], "pod requests", lambda answers, _: {
+                _facet(r): {"requests": int(r.get("requests") or 0), "failed": int(r.get("failed") or 0),
+                            "ms": None if r.get("seconds") is None else 1000 * r["seconds"]} for r in answers[0]} or None)
+            return {"found": bool(found), "pods": found or {}, "queries": sent}
+        return cached(self._key("pod requests", *pods, since), 60, fetch, refresh)
 
     def cluster_week(self, cluster_name, refresh=False):
         if not K8S_CLUSTER.match(cluster_name or ""):

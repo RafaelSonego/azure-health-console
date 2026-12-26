@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from functools import partial
 
 from . import runtime_caps
 
@@ -137,7 +138,7 @@ def finding(sev, cat, problem, why="", action="", ns="", workload="", container=
             "namespace": ns, "workload": workload, "container": container, "kind": kind,
             **({"signal": signal} if signal else {}),  # `signal`: what Container Insights also counts (restarts, oom)
             **({"rule": basis} if basis else {}),
-            **({"pods": pods} if pods else {})}  # [{namespace, pod}]: the pods behind a cluster-wide count
+            **({"pods": pods} if pods else {})}  # [{namespace, pod}]: the pods it is about
 
 
 # ------------------------------------------------------------------ workloads
@@ -147,6 +148,28 @@ def containers_of(pod_spec):
     """App containers plus native sidecars (init containers with restartPolicy Always)."""
     sidecars = [c for c in pod_spec.get("initContainers", []) or [] if c.get("restartPolicy") == "Always"]
     return (pod_spec.get("containers") or []) + sidecars
+
+
+def pod_used(item):
+    """(CPU m, memory MiB) one metrics.k8s.io pod uses now, its containers added up."""
+    usage = [c.get("usage") or {} for c in item.get("containers") or []]
+    return sum(parse_cpu(u.get("cpu")) or 0 for u in usage), sum(parse_mem(u.get("memory")) or 0 for u in usage)
+
+
+def pod_use(pods, pod_metrics):
+    """{(ns, pod): {cpu, memory: {used, request, limit}}} for the pods metrics-server has a reading of. A limit only
+    when every container has one: without that the pod has no ceiling."""
+    specs, out = {(p["metadata"]["namespace"], p["metadata"]["name"]): p.get("spec") or {} for p in pods}, {}
+    for item in pod_metrics or []:
+        key = (item["metadata"]["namespace"], item["metadata"]["name"])
+        if key not in specs or not item.get("containers"):
+            continue
+        limits = [(c.get("resources") or {}).get("limits") or {} for c in containers_of(specs[key])]
+        whole = lambda parse, name: sum(parse(x[name]) or 0 for x in limits) if limits and all(x.get(name) for x in limits) else None  # noqa: E731
+        (cpu, memory), (cpu_req, mem_req) = pod_used(item), pod_requests(specs[key])
+        out[key] = {"cpu": {"used": cpu, "request": cpu_req or None, "limit": whole(parse_cpu, "cpu")},
+                    "memory": {"used": memory, "request": mem_req or None, "limit": whole(parse_mem, "memory")}}
+    return out
 
 
 def pod_requests(pod_spec):
@@ -228,7 +251,7 @@ def usage_by_container(pod_metrics, pod_owner):
             continue
         for c in item.get("containers") or []:
             u = c.get("usage") or {}
-            usage[owner + (c["name"],)].append((pod, parse_cpu(u.get("cpu")) or 0, parse_mem(u.get("memory")) or 0))
+            usage[owner + (c.get("name"),)].append((pod, parse_cpu(u.get("cpu")) or 0, parse_mem(u.get("memory")) or 0))
     return usage
 
 
@@ -408,6 +431,51 @@ def analyze_hpa(h, containers, cfg, ns, workload):
     return f
 
 
+WARMING_UP = 300  # seconds: the HPA's own default for leaving out the CPU of a pod that just started
+HOT_NAMED = 3
+
+
+def _serving(pod, now):
+    """Running with every container ready, and past its start, when a high reading is normal."""
+    st = pod.get("status") or {}
+    states = st.get("containerStatuses") or []
+    return st.get("phase") == "Running" and bool(states) and all(c.get("ready") for c in states) \
+        and now.timestamp() - _epoch(st.get("startTime") or "") >= WARMING_UP
+
+
+def hot_pods(h, pods, use, cfg, workload, now=None, said=()):
+    """Pods far over the HPA's target while the average, which is all it scales on, is under it: it adds no pod for
+    them. `pods` are the workload's own, `use` is pod_use's and `said` {(resource, pod)} already named. Only when every
+    pod reserves the metric, and not while another metric makes the HPA scale out."""
+    st, now = h.get("status") or {}, now or datetime.now(timezone.utc)
+    if (st.get("desiredReplicas") or 0) > (st.get("currentReplicas") or 0):
+        return []
+    ns, out = h["metadata"]["namespace"], []
+    live = [p for p in pods if _serving(p, now) and (ns, p["metadata"]["name"]) in use]
+    for m in h["spec"].get("metrics") or []:
+        res, target = (m.get("resource") or {}).get("name"), ((m.get("resource") or {}).get("target") or {}).get("averageUtilization")
+        if m.get("type") != "Resource" or res not in ("cpu", "memory") or not target or len(live) < 2:
+            continue
+        read = {p["metadata"]["name"]: use[(ns, p["metadata"]["name"])][res] for p in live}
+        if not all(r["request"] for r in read.values()) or not all(
+                ((c.get("resources") or {}).get("requests") or {}).get(res) for p in live for c in containers_of(p["spec"])):
+            continue  # a container that reserves none: the HPA can't work out a share either
+        average = 100 * sum(r["used"] for r in read.values()) / sum(r["request"] for r in read.values())
+        share = {name: 100 * r["used"] / r["request"] for name, r in read.items()}
+        hot = sorted((n for n, s in share.items() if s > target * cfg.hpa_overshoot and (res, n) not in said), key=lambda n: -share[n])
+        if not hot or average > target:
+            continue
+        what, names = _what(res), _named(hot)
+        problem = (f"1 of {len(live)} pods uses {share[hot[0]]:.0f}% of its {what} request" if len(hot) == 1
+                   else f"{len(hot)} of {len(live)} pods use up to {share[hot[0]]:.0f}% of their {what} request")
+        out.append(finding("MEDIUM", "hpa", f"{problem} while the average is {average:.0f}%: {names}",
+                           f"the HPA scales on the average, which is under its {target}% target, so it adds no pod for this",
+                           "Open the pod and compare its logs, node and traffic with the others.", ns=ns, workload=workload,
+                           basis=rule(THRESHOLD, "hpa", "hpa_overshoot_percent", f"a pod over {cfg.hpa_overshoot:g}× the target"),
+                           pods=[{"namespace": ns, "pod": n} for n in hot]))
+    return out
+
+
 def describe_hpa(h):
     spec, st = h["spec"], h.get("status", {})
     targets = ", ".join(
@@ -456,7 +524,75 @@ def analyze_pdb(w, pdbs):
 # ------------------------------------------------------------------ containers
 
 
-def analyze_container(c, u, cfg, kind, has_hpa, oom_pods, at):
+def _what(res):
+    return "CPU" if res == "cpu" else res
+
+
+def _named(names):
+    return ", ".join(names[:HOT_NAMED]) + (f" and {len(names) - HOT_NAMED} more" if len(names) > HOT_NAMED else "")
+
+
+def not_scaling(h, kind, res):
+    """Why no pod is added for pods short of `res`, in words: an HPA compares the average with the request, never with
+    a limit, and only for the metrics it's given. "" when it's adding pods, or when that can't be said."""
+    if kind not in SCALABLE:
+        return ""
+    if not h:
+        return "it has no HPA, so no pod is added"
+    st, targets = h.get("status") or {}, hpa_targets(h)
+    if (st.get("desiredReplicas") or 0) > (st.get("currentReplicas") or 0):
+        return ""
+    watched = [t for t in targets if t[0] == res]
+    if not watched:
+        return f"its HPA scales on {' and '.join(_what(t[0]) for t in targets)} only, so {_what(res)} never adds a pod" if targets else ""
+    if at_max_state(h):
+        return f"its HPA is at its maximum of {h['spec']['maxReplicas']}, so it adds no pod"
+    _, how, target, now = watched[0]
+    if how == "Utilization" and isinstance(now, (int, float)) and now <= target:
+        return f"its HPA scales on the average, {now}% against a {target}% target, so it adds no pod"
+    return ""
+
+
+def limit_findings(c, u, cfg, at, idle_reason=None, skip=()):
+    """Pods at container `c`'s CPU or memory limit, by name, and why the HPA adds none (`idle_reason(resource)`). `u` is
+    [(pod, cpu m, memory MiB)], one reading a pod."""
+    limits, out = (c.get("resources") or {}).get("limits") or {}, []
+    for res, col, parse, text, near, setting, doc, why, action in (
+            ("cpu", 1, parse_cpu, fcpu, cfg.cpu_near_limit, "cpu_near_limit_percent", "cpu",
+             "at the limit the container is throttled; real demand is higher than measured", "Raise or remove the CPU limit."),
+            ("memory", 2, parse_mem, fmem, cfg.memory_near_limit, "memory_near_limit_percent", "memory",
+             "if memory reaches the limit the container is OOMKilled", "Raise the memory limit.")):
+        limit = parse(limits.get(res))
+        over = sorted((x for x in u if limit and x[col] / limit > near), key=lambda x: -x[col])
+        if not over or res in skip:
+            continue
+        names, many = [x[0] for x in over], len({x[0] for x in u}) > 1
+        reason = idle_reason(res) if idle_reason else ""
+        out.append(finding("HIGH", res, f"{'CPU' if res == 'cpu' else 'Memory'} {text(over[0][col])}{' in its busiest pod' if many else ''} is "
+                           f"{over[0][col] / limit:.0%} of the limit {text(limit)}"
+                           + (f"; {len(names)} of {len(u)} pods over {near:.0%} of it: {_named(names)}" if many else ""),
+                           why + (f"; {reason}" if reason else ""), action, **at, signal="limit",
+                           basis=rule(THRESHOLD, doc, setting, f"over {near:.0%} of the limit"),
+                           pods=[{"namespace": at["ns"], "pod": n} for n in names]))
+    return out
+
+
+def pod_trouble(h, kind, pods, use, usage, cfg, at, now=None, hpas_read=True):
+    """What a workload's pods show without its own object (Overview, Triage): containers at a limit, then pods the
+    HPA's average hides. `usage` is usage_by_container's."""
+    name = at["workload"].partition("/")[2]
+    out = [f for c in containers_of((pods[0].get("spec") or {}) if pods else {})
+           for f in limit_findings(c, usage.get((at["ns"], kind, name, c.get("name")), []), cfg, dict(at, container=c.get("name", "")),
+                                   partial(not_scaling, h, kind) if hpas_read else None)]
+    return out + (hot_pods(h, pods, use, cfg, at["workload"], now, at_limit(out)) if h else [])
+
+
+def at_limit(findings):
+    """{(resource, pod)} the limit findings already name in red, so the yellow one doesn't repeat them."""
+    return {(f["category"], p["pod"]) for f in findings if f.get("signal") == "limit" for p in f["pods"]}
+
+
+def analyze_container(c, u, cfg, kind, has_hpa, oom_pods, at, idle_reason=None):
     res = c.get("resources") or {}
     req, lim = res.get("requests") or {}, res.get("limits") or {}
     cpu_req, cpu_lim = parse_cpu(req.get("cpu")), parse_cpu(lim.get("cpu"))
@@ -483,12 +619,8 @@ def analyze_container(c, u, cfg, kind, has_hpa, oom_pods, at):
         f.append(finding("HIGH", "memory", f"{oom_pods} pod(s) were OOMKilled",
                          f"the container exceeded its memory limit ({fmem(mem_lim)}) and restarted",
                          "Raise the memory limit.", **at, signal="oom", basis=rule(KUBERNETES, "memory")))
+    f += limit_findings(c, u, cfg, at, idle_reason, skip={"memory"} if oom_pods else ())
     if cpu_now is not None:
-        if cpu_lim and cpu_now / cpu_lim > cfg.cpu_near_limit:
-            f.append(finding("HIGH", "cpu", f"CPU {fcpu(cpu_now)}{busiest} is {cpu_now / cpu_lim:.0%} of the limit {fcpu(cpu_lim)}",
-                             "at the limit the container is throttled; real demand is higher than measured",
-                             "Raise or remove the CPU limit.", **at,
-                             basis=rule(THRESHOLD, "cpu", "cpu_near_limit_percent", f"over {cfg.cpu_near_limit:.0%} of the limit")))
         if cpu_req and cpu_now / cpu_req > cfg.cpu_above_request:
             f.append(finding("MEDIUM", "cpu", f"CPU {fcpu(cpu_now)}{busiest} is {cpu_now / cpu_req:.0%} of the request {fcpu(cpu_req)}",
                              "it relies on spare node CPU and slows down when the node is busy",
@@ -500,10 +632,6 @@ def analyze_container(c, u, cfg, kind, has_hpa, oom_pods, at):
                              "Confirm with busy-period usage before lowering.", **at, kind=CONFIG,
                              basis=rule(THRESHOLD, "aks-resources", "cpu_idle_percent", f"under {cfg.cpu_idle:.0%} of the request")))
     if mem_now is not None:
-        if mem_lim and mem_now / mem_lim > cfg.memory_near_limit and not oom_pods:
-            f.append(finding("HIGH", "memory", f"Memory {fmem(mem_now)}{busiest} is {mem_now / mem_lim:.0%} of the limit {fmem(mem_lim)}",
-                             "if memory reaches the limit the container is OOMKilled", "Raise the memory limit.", **at,
-                             basis=rule(THRESHOLD, "memory", "memory_near_limit_percent", f"over {cfg.memory_near_limit:.0%} of the limit")))
         if mem_req and mem_now > mem_req:
             f.append(finding("MEDIUM", "memory", f"Memory {fmem(mem_now)}{busiest} is above the request {fmem(mem_req)}",
                              "pods above their request are evicted first under node memory pressure",
@@ -612,8 +740,7 @@ def top_consumers(pods, pod_metrics, pod_owner, in_scope, limit=10, node_pool=No
         ns, pod = m["metadata"]["namespace"], m["metadata"]["name"]
         if not in_scope(ns):
             continue
-        cpu = sum(parse_cpu((c.get("usage") or {}).get("cpu")) or 0 for c in m.get("containers") or [])
-        mem = sum(parse_mem((c.get("usage") or {}).get("memory")) or 0 for c in m.get("containers") or [])
+        cpu, mem = pod_used(m)
         owner = pod_owner.get((ns, pod))
         key = (ns, f"{owner[1]}/{owner[2]}" if owner else f"Pod/{pod}")
         w = agg.setdefault(key, {"namespace": ns, "workload": key[1], "cpu": 0.0, "memory": 0.0, "cpu_request": 0.0,
@@ -685,7 +812,7 @@ def node_rows(nodes, pods, node_metrics, today=None, warn_days=None):
         conditions = {c.get("type"): c for c in status.get("conditions") or []}
         ready = (conditions.get("Ready") or {}).get("status") == "True"
         alloc = status.get("allocatable") or {}
-        alloc_cpu, alloc_mem = parse_cpu(alloc.get("cpu")), parse_mem(alloc.get("memory"))
+        alloc_cpu, alloc_mem = parse_cpu(alloc.get("cpu")) or 0, parse_mem(alloc.get("memory")) or 0
         used = usage.get(name, {})
         used_cpu, used_mem = parse_cpu(used.get("cpu")), parse_mem(used.get("memory"))
         image = labels.get(_NODE_LABELS["node_image"]) or ""
@@ -775,10 +902,10 @@ def not_running(pods, in_scope):
 _POD_ORDER = {"Failed": 0, "Pending": 1, "Unknown": 2, "Running": 3, "Succeeded": 4}
 
 
-def pod_rows(pods, pod_owner, in_scope):
+def pod_rows(pods, pod_owner, in_scope, pod_metrics=()):
     """Every pod in scope, the portal's Pods list: phase and why, ready containers, restarts, node, the workload that
-    owns it, and when it entered its phase. Not-ready pods first."""
-    rows = []
+    owns it, when it entered its phase, and the CPU and memory it uses now (`use`). Not-ready pods first."""
+    rows, use = [], pod_use(pods, pod_metrics)
     for pod in pods:
         meta, status, spec = pod.get("metadata") or {}, pod.get("status") or {}, pod.get("spec") or {}
         ns, name = meta.get("namespace") or "", meta.get("name") or ""
@@ -795,7 +922,7 @@ def pod_rows(pods, pod_owner, in_scope):
                      "restarts": sum(c.get("restartCount", 0) for c in cs), "node": spec.get("nodeName") or "",
                      "workload": f"{owned[1]}/{owned[2]}" if owned else "",
                      "owner": f"{ref['kind']}/{ref['name']}" if ref.get("kind") else "",
-                     "since": _state_since(phase, meta, status)})
+                     "since": _state_since(phase, meta, status), "use": use.get((ns, name))})
     not_ready = lambda r: r["phase"] == "Running" and r["ready"] < r["containers"]  # noqa: E731
     rows.sort(key=lambda r: (0.5 if not_ready(r) else _POD_ORDER.get(r["phase"], 2), r["namespace"], r["pod"]))
     return rows
@@ -829,13 +956,15 @@ def _epoch(stamp):
 
 
 def analyze(objs, pods, replicasets, jobs, hpas, pdbs, nodes, pod_metrics, node_metrics,
-            cfg=None, include_system=False, profiles=None):
+            cfg=None, include_system=False, profiles=None, hpas_read=True):
     cfg = cfg or Thresholds()
     system = system_namespaces(objs)
     in_scope = (lambda ns: True) if include_system else (lambda ns: ns not in system)
     workloads = [w for w in build_workloads(objs) if in_scope(w["ns"])]
     pod_owner, restarts, oom = map_pods(pods, replicasets, jobs)
-    usage = usage_by_container(pod_metrics, pod_owner)
+    usage, use, own_pods = usage_by_container(pod_metrics, pod_owner), pod_use(pods, pod_metrics), defaultdict(list)
+    for p in pods:
+        own_pods[pod_owner.get((p["metadata"]["namespace"], p["metadata"]["name"]))].append(p)
     hpa_index = index_hpas(hpas)
     pdb_index = defaultdict(list)
     for p in pdbs:
@@ -862,9 +991,10 @@ def analyze(objs, pods, replicasets, jobs, hpas, pdbs, nodes, pod_metrics, node_
                                    "the service runs below its intended capacity",
                                    "Check the pods' events and logs.", **at, basis=rule(KUBERNETES, "deployment")))
             own += analyze_pdb(w, pdb_index)
+        mine, idle_reason = own_pods[(w["ns"], w["kind"], w["name"])], partial(not_scaling, hpa, w["kind"]) if hpas_read else None
         for c in containers:
             key = (w["ns"], w["kind"], w["name"], c["name"])
-            result = analyze_container(c, usage.get(key, []), cfg, w["kind"], bool(hpa), oom.get(key, 0), at)
+            result = analyze_container(c, usage.get(key, []), cfg, w["kind"], bool(hpa), oom.get(key, 0), at, idle_reason)
             own += result["findings"]
             if restarts.get(key):
                 own.append(finding("INFO" if restarts[key] < cfg.restarts_warning else "MEDIUM", "stability",
@@ -872,6 +1002,12 @@ def analyze(objs, pods, replicasets, jobs, hpas, pdbs, nodes, pod_metrics, node_
                                    "restarts mean crashes, failed probes or OOM", "Check the container's last state and logs.",
                                    **dict(at, container=c["name"]), signal="restarts",
                                    basis=rule(THRESHOLD, "lifecycle", "restarts_warning", f"{cfg.restarts_warning} restarts or more")))
+        template = {c["name"] for c in containers}
+        for c in containers_of((mine[0].get("spec") or {}) if mine else {}):
+            if c["name"] not in template:  # added as the pod started (a mesh's proxy): its limit counts too
+                own += limit_findings(c, usage.get((w["ns"], w["kind"], w["name"], c["name"]), []), cfg, dict(at, container=c["name"]), idle_reason)
+        if hpa and w["kind"] in SCALABLE:
+            own += hot_pods(hpa, mine, use, cfg, label, said=at_limit(own))
         worst = min((SEVERITIES.index(x["severity"]) for x in own), default=None)
         workload_rows.append({"namespace": w["ns"], "workload": label, "kind": w["kind"], "desired": w["desired"], "ready": w["ready"],
                               "hpa": bool(hpa), "severity": SEVERITIES[worst] if worst is not None else None,
@@ -887,7 +1023,7 @@ def analyze(objs, pods, replicasets, jobs, hpas, pdbs, nodes, pod_metrics, node_
                       for kind in (NOW, CONFIG)}
     return {"findings": findings, "counts": counts, "counts_by_kind": counts_by_kind, "workloads": workload_rows, "hpas": hpa_rows,
             "pools": pool_rows, "pool_requests_warn": cfg.pool_requests, "usage_available": bool(pod_metrics),
-            "not_running": not_running(pods, in_scope), "pod_rows": pod_rows(pods, pod_owner, in_scope),
+            "not_running": not_running(pods, in_scope), "pod_rows": pod_rows(pods, pod_owner, in_scope, pod_metrics),
             "job_rows": job_rows(jobs, in_scope),
             "top": {**top_consumers(pods, pod_metrics, pod_owner, in_scope, node_pool={n["metadata"]["name"]: _pool_of(n) for n in nodes}),
                     "cpu_idle": cfg.cpu_idle,  # the per-container rule, so the list and the findings agree

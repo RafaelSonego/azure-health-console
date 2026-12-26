@@ -159,6 +159,14 @@ function workloadButton(namespace, label, text = label) {
 
 const cpuText = (m) => (m == null ? "–" : m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 2)} cores` : `${Math.round(m)}m`);
 const memText = (mib) => (mib == null ? "–" : mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${Math.round(mib)} MiB`);
+// What one pod uses now, with its share of what it reserves (what an HPA averages over the pods) and of its limit.
+function podUseCell(p, what) {
+  const use = (p.use || {})[what], text = what === "cpu" ? cpuText : memText;
+  if (!use) return markup('<span class="muted" title="No reading for it now">–</span>');
+  const shares = [use.request && `${pctOf(use.used, use.request)}% of request`, use.limit && `${pctOf(use.used, use.limit)}% of limit`].filter(Boolean);
+  return markup(`<span data-v="${use.used}" title="Reserves ${use.request ? text(use.request) : "nothing"}, limit ${use.limit ? text(use.limit) : "none"}">${
+    esc(text(use.used))}</span><div class="muted">${shares.join(" · ") || "no request or limit"}</div>`);
+}
 // "3 d 4 h", "5 h 20 min", "12 min": how long since an ISO time (an HPA at max, a pod started).
 function sinceText(iso) {
   const minutes = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
@@ -303,13 +311,13 @@ async function loadWorkloadView(box, head, clusterId, target, view, cache) {
   box.innerHTML = loading("Reading it from the Kubernetes API: the workload, its HPA, pods, metrics and events…");
   const read = await once(cache, "detail", () => api("api/workload/detail", { params }));
   if (!box.isConnected) return;
-  // Without the Kubernetes API, Memory & history and Export still answer from Container Insights or the monitoring tool.
+  // Without the Kubernetes API, What happened, Memory & history and Export still answer from Container Insights or the monitoring tool.
   const apiDown = !!(read.error || !read.available);
   const d = apiDown ? { containers: [], pods: [], findings: [], overview: { namespace: target.namespace } } : read;
   head.innerHTML = `${esc(target.kind)} ${esc(target.namespace)}/${esc(target.workload)} <span class="muted">${apiDown ? "· Kubernetes API not read" : `via ${esc(d.source || "the Kubernetes API")}`}</span>`;
-  if (apiDown && view !== "history") {
+  if (apiDown && !["history", "incident"].includes(view)) {
     box.innerHTML = `${noticeHtml(`The Kubernetes API couldn't be read: ${read.error || read.reason}`)}
-      <p>This tab needs it. <strong>Memory &amp; history</strong> and <strong>Export</strong> still work: they read Container Insights or the
+      <p>This tab needs it. <strong>What happened</strong>, <strong>Memory &amp; history</strong> and <strong>Export</strong> still work: they read Container Insights or the
         monitoring tool picked in the Scope bar, without the overview, HPA, containers, pods or YAML.</p>
       <p><button type="button" class="primary" data-wl-open-history>Open Memory &amp; history</button></p>`;
     box.querySelector("[data-wl-open-history]").addEventListener("click", () => box.parentElement.querySelector('.wl-bar [data-wl-view="history"]').click());
@@ -317,6 +325,7 @@ async function loadWorkloadView(box, head, clusterId, target, view, cache) {
   }
   if (view === "detail") { box.innerHTML = workloadDetailHtml(d, "overview"); spotPods(box); return; }
   if (view === "pods") { box.innerHTML = workloadDetailHtml(d, "pods"); spotPods(box); return; }
+  if (view === "incident") { loadIncident(box, clusterId, params, d, cache); return; }
   if (view === "yaml") {
     box.innerHTML = loading("Reading its YAML and what's around it: revisions, HPA, PDB, Services, ConfigMaps, namespace rules…");
     const y = await once(cache, "yaml", () => api("api/workload/yaml", { params }));
@@ -468,27 +477,41 @@ function workloadMemoryHtml(m, d) {
     ${table(["Pod", "Started", "Memory now", "Highest hourly average", "Growth", "Restarts", "OOM kills"], rows, "wl-memory-pods")}${sent}`;
 }
 
-function drawMemoryChart(canvas, m) {
-  if (!canvas || typeof Chart === "undefined") return;
-  const ms = (t) => new Date(t).getTime(), palette = ["--accent", "--healthy", "--warning", "--muted"].map(cssVar);
-  const lines = m.chart.map((p, i) => ({ label: p.pod, data: p.points.map(([t, v]) => ({ x: ms(t), y: v })), borderWidth: 1.2,
+const chartMs = (t) => new Date(t).getTime();
+// One thin line per pod, and marks (restarts, OOM kills) sitting on the lines they belong to. `lines` are
+// [{pod, points: [[iso, value]], restarts, oom}].
+const podLineSets = (lines) => {
+  const palette = ["--accent", "--healthy", "--warning", "--muted"].map(cssVar);
+  return lines.map((p, i) => ({ label: p.pod, data: p.points.map(([t, v]) => ({ x: chartMs(t), y: v })), borderWidth: 1.2,
     borderColor: palette[i % palette.length], pointRadius: 0, tension: 0.2 }));
-  const at = (p, t) => (p.points.find(([x]) => ms(x) >= ms(t)) || p.points.at(-1) || [t, 0])[1];
+};
+function podMarkSets(lines) {
+  const at = (p, t) => (p.points.find(([x]) => chartMs(x) >= chartMs(t)) || p.points.at(-1) || [t, 0])[1];
   const marks = (key, style, label) => ({ label, type: "scatter", showLine: false, pointStyle: style, pointRadius: 6, borderColor: cssVar("--critical"),
-    backgroundColor: cssVar("--critical"), data: m.chart.flatMap((p) => (p[key] || []).map((x) => { const t = Array.isArray(x) ? x[0] : x; return { x: ms(t), y: at(p, t) }; })) });
-  const top = Math.max(0, ...m.chart.flatMap((p) => p.points.map(([, v]) => v)));
-  const roll = m.rollout ? [{ label: "last rollout", data: [{ x: ms(m.rollout.at), y: 0 }, { x: ms(m.rollout.at), y: top }], borderDash: [5, 4],
-    borderColor: cssVar("--text"), borderWidth: 1, pointRadius: 0 }] : [];
+    backgroundColor: cssVar("--critical"), data: lines.flatMap((p) => (p[key] || []).map((x) => { const t = Array.isArray(x) ? x[0] : x; return { x: chartMs(t), y: at(p, t) }; })) });
+  return [marks("restarts", "triangle", "restart"), marks("oom", "crossRot", "OOM kill")];
+}
+// `text` writes a value (memText, cpuText, fmt); `tick` is the time axis' own format.
+function timeLineChart(canvas, datasets, text, tick = { month: "short", day: "numeric", hour: "2-digit" }) {
+  if (!canvas || typeof Chart === "undefined") return;
   new Chart(canvas, {
-    type: "line", data: { datasets: [...lines, marks("restarts", "triangle", "restart"), marks("oom", "crossRot", "OOM kill"), ...roll] },
+    type: "line", data: { datasets },
     options: { responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
       plugins: { legend: { display: false }, tooltip: { callbacks: {
-        title: (items) => new Date(items[0].parsed.x).toLocaleString(),
-        label: (ctx) => `${ctx.dataset.label}: ${memText(ctx.parsed.y)}` } } },
-      scales: { x: { type: "linear", ticks: { color: cssVar("--muted"), maxTicksLimit: 8, callback: (v) => new Date(v).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit" }) },
+        title: (items) => (items.length ? new Date(items[0].parsed.x).toLocaleString() : ""),
+        label: (ctx) => `${ctx.dataset.label}: ${text(ctx.parsed.y)}` } } },
+      scales: { x: { type: "linear", ticks: { color: cssVar("--muted"), maxTicksLimit: 8, callback: (v) => new Date(v).toLocaleString([], tick) },
           grid: { display: false } },
-        y: { beginAtZero: true, ticks: { color: cssVar("--muted"), callback: (v) => memText(v) }, grid: { color: cssVar("--border") } } } },
+        y: { beginAtZero: true, ticks: { color: cssVar("--muted"), callback: (v) => text(v) }, grid: { color: cssVar("--border") } } } },
   });
+}
+
+function drawMemoryChart(canvas, m) {
+  if (!canvas || typeof Chart === "undefined") return;
+  const top = Math.max(0, ...m.chart.flatMap((p) => p.points.map(([, v]) => v)));
+  const roll = m.rollout ? [{ label: "last rollout", data: [{ x: chartMs(m.rollout.at), y: 0 }, { x: chartMs(m.rollout.at), y: top }], borderDash: [5, 4],
+    borderColor: cssVar("--text"), borderWidth: 1, pointRadius: 0 }] : [];
+  timeLineChart(canvas, [...podLineSets(m.chart), ...podMarkSets(m.chart), ...roll], memText);
 }
 
 
@@ -590,11 +613,11 @@ function workloadPodsHtml(d) {
   const crowded = (spread.nodes || []).filter(([, n]) => n > 1).slice(0, 3).map(([node, n]) => `${esc(node)}: ${fmt(n)}`).join(", ");
   return `<h5>Pods (${fmt(pods.length)})</h5>
     <p class="muted">On ${fmt((spread.nodes || []).length)} node(s)${zones ? `; ${zones}` : ""}${crowded ? `; most on one node: ${crowded}` : ""}.</p>
-    ${table(["Pod", "Node (pool)", "Zone", "Ready", "Restarts", "Last exit", "Started", ""], pods.map((p) => [
-      markup(podButton(d.overview.namespace, p.pod)), markup(`${esc(p.node)} <span class="muted">${esc(p.pool)}</span>`), p.zone || "–",
+    ${table(["Pod", "CPU now", "Memory now", "Node (pool)", "Zone", "Ready", "Restarts", "Last exit", "Started", ""], pods.map((p) => [
+      markup(podButton(d.overview.namespace, p.pod)), podUseCell(p, "cpu"), podUseCell(p, "memory"), markup(`${esc(p.node)} <span class="muted">${esc(p.pool)}</span>`), p.zone || "–",
       markup(`${p.ready < p.containers ? pill("warning") + " " : ""}${fmt(p.ready)}/${fmt(p.containers)}${p.waiting ? ` <span class="muted">${esc(p.waiting)}</span>` : ""}`),
       markup(fmt(p.restarts)), markup(p.last_exit ? `${esc(p.last_exit.reason || "")} ${p.last_exit.code != null ? `(exit ${esc(p.last_exit.code)})` : ""} ${p.last_exit.at ? seen(p.last_exit.at) : ""}` : "–"),
-      markup(p.started ? seen(p.started) : "–"), markup(podLogsButton(d.overview.namespace, p.pod))]), "wl-pods")}`;
+      markup(p.started ? seen(p.started) : "–"), markup(podLogsButton(d.overview.namespace, p.pod))]), "wl-pods-use")}`;
 }
 
 function workloadEventsHtml(d) {
@@ -768,8 +791,8 @@ function wireGoTo(body, node, list, tool) {
 // Details first, Dependencies read when picked.
 const DEP_KINDS = ["Deployment", "StatefulSet", "DaemonSet"];
 // A workload's panel: what it is and what the checks say, its pods, its memory over time, its YAML with what changed
-// between revisions, and its dependencies. The tab last picked opens next time, in this browser.
-const WORKLOAD_VIEWS = [["detail", "Overview"], ["pods", "Pods & events"], ["history", "Memory & history"], ["yaml", "YAML & changes"], ["deps", "Dependencies"]];
+// between revisions, and its dependencies, with what happened to its pods over a few hours. The tab last picked opens next time, in this browser.
+const WORKLOAD_VIEWS = [["detail", "Overview"], ["pods", "Pods & events"], ["incident", "What happened"], ["history", "Memory & history"], ["yaml", "YAML & changes"], ["deps", "Dependencies"]];
 // An export read again on the server (a workload's, or the cluster's workloads'): the button says so until the file is saved.
 async function exportFrom(button, path, params, fallback) {
   if (button.disabled) return;
@@ -804,7 +827,7 @@ function openWorkload(box, head, clusterId, target, view = stored.choice("ahc.wl
     const exp = event.target.closest("[data-wl-export]");
     const tool = exp && monitorTool();  // the same monitoring tool its tabs read, or the export falls back to Container Insights
     if (exp) exportFrom(exp, "api/workload/export", { cluster: clusterId, namespace: target.namespace, kind: target.kind, workload: target.workload,
-      format: exp.dataset.wlExport, ...(tool ? toolParams(tool) : {}) }, `workload.${exp.dataset.wlExport}`);
+      format: exp.dataset.wlExport, ...incidentWindow(cache), ...(tool ? toolParams(tool) : {}) }, `workload.${exp.dataset.wlExport}`);
   });
   if (remember) stored.set("ahc.wlView", view === "detail" ? null : view);
   const inner = box.querySelector(".wl-view");

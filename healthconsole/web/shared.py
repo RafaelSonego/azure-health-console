@@ -6,8 +6,9 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = [f"js/{name}.js" for name in (
     "core", "signin", "scope", "browse", "explore", "lists", "filters", "resource-tabs", "access", "timeline-appinsights", "network-path",
     "tab-findings",
-    "investigate", "metrics", "aks-workloads", "aks-nodes", "aks-capacity", "aks-capacity-fix", "vmss", "runs-on", "sections", "wiring", "views", "router",
-    "triage", "vulnerabilities", "secrets", "readiness", "summary", "cost", "audit", "watchlist", "settings", "logs", "servicenow", "monitoring", "scopes",
+    "investigate", "metrics", "aks-workloads", "aks-incident", "aks-nodes", "aks-capacity", "aks-capacity-fix", "vmss", "runs-on", "sections",
+    "wiring", "views", "router", "triage", "vulnerabilities", "secrets", "readiness", "summary", "cost", "audit", "watchlist",
+    "settings", "logs", "servicenow", "monitoring", "scopes",
     "integrations", "nav", "user-access", "alerts", "boot")]
 MAX_DEPTH = 4
 SECRET_CACHE_SECONDS = 600

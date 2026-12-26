@@ -15,7 +15,7 @@ WARNING_EVENTS = "warning events"
 CAPABILITY_LABELS = {ALERTS: "alerts", ENTITIES: "entities", LOGS: "logs", ALERT_HISTORY: "alert history",
                      OOM_KILLS: "Kubernetes OOM kills", WORKLOADS: "Kubernetes workloads by namespace",
                      REQUESTS: "app names, to match a workload to its app",
-                     WORKLOAD_USAGE: "a workload's CPU and memory over 30 days, and its pods' memory hour by hour",
+                     WORKLOAD_USAGE: "a workload's CPU and memory over 30 days, and its pods over time",
                      CLUSTER_WEEK: "a cluster's restarts, OOM kills, memory and HPA time at max over 7 days",
                      RUNTIME_MEMORY: "an app's heap and process memory",
                      WARNING_EVENTS: "Kubernetes warning events"}
@@ -156,6 +156,15 @@ class Provider(AlertHistory):
         """{"found", "pods": {pod: {"points": [[iso, bytes]], "restarts": [[iso, n]], "oom": [iso]}}, "queries"}: each pod's
         working-set memory per hour over 7 days (its containers added up), with its restarts and OOM kills per hour."""
         raise ProviderError(f"{self.label or 'This tool'} can't give a workload's memory hour by hour here yet.")
+
+    def workload_incident(self, cluster_name, namespace, kind, name, start, end, step):
+        """workload_memory's shape over start–end, a point every `step` minutes: {"cpu": [[iso, cores]], "memory": [[iso,
+        bytes]], "restarts", "oom"} per pod, the highest reading in each step (its containers added up)."""
+        raise ProviderError(f"{self.label or 'This tool'} can't give a workload's pods over a few hours here yet.")
+
+    def pod_requests(self, pods, start, end):
+        """(REQUESTS) {"found", "pods": {pod: {requests, failed, ms}}, "queries"}: what each pod served over start–end."""
+        raise ProviderError(f"{self.label or 'This tool'} can't give the requests each pod served here yet.")
 
     # Workloads → Memory & scaling (CLUSTER_WEEK): the week of every workload in a cluster.
     def cluster_week(self, cluster_name):

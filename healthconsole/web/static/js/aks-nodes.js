@@ -266,12 +266,18 @@ async function renderAksGlance(node) {
   const slot = $("ov-cluster"), rows = aksCriticalRows(data);
   const attention = (list) => {
     if (!slot || !list.length) return;
-    slot.insertAdjacentHTML("beforeend", list.map(([text, what, target]) => `<div class="attn-row">${pill("critical")}<div class="attn-text">
+    slot.insertAdjacentHTML("beforeend", list.map(([text, what, target, status = "critical"]) => `<div class="attn-row">${pill(status)}<div class="attn-text">
       <strong><button type="button" class="link" data-glance="${esc(JSON.stringify(target))}">${esc(text)}</button></strong>
       <div class="muted">${esc(what)}</div></div></div>`).join(""));
     signalsNoneNote();
   };
-  attention(rows);
+  const trouble = (status) => {  // pods named one by one: the first few, then how many more
+    const found = rows.filter((r) => r[3] === status), more = found.length - FINDINGS_SHOWN;
+    return [...found.slice(0, FINDINGS_SHOWN), ...(more > 0 ? [[`${fmt(more)} more like ${more === 1 ? "it" : "these"}`, "All on Workloads", { tab: "workloads", sub: "problems" }, status]] : [])];
+  };
+  attention([...rows.filter((r) => !r[3]), ...trouble("critical"), ...trouble("warning")]);
+  const onWorkloads = rows.filter(([, , target]) => target.tab === "workloads").map(([, , , status = "critical"]) => ({ status }));
+  setTabBadge("workloads", onWorkloads.length, badgeTone(onWorkloads), { nodeId: node.id, title: `${onWorkloads.length} thing${onWorkloads.length === 1 ? "" : "s"} wrong now on this tab` });
   // Azure's own events about the node VMs: their own read after the strip shows (the Nodes tab reuses it).
   const host = await exploreGet("host-events", node).catch((error) => ({ available: false, reason: error.message }));
   if (!$("aks-glance-host") || !state.exploreNode || state.exploreNode.id !== node.id) return;
@@ -305,7 +311,8 @@ function hostGlanceHtml(host) {
   return row(ahead.length ? "critical" : "warning", `${items.join(" · ")}${when}`);
 }
 
-// The strip's critical counts as Needs attention rows: [text, from where, the tab that explains it].
+// The strip's critical counts, then the pods in trouble by name (red at a limit, yellow when the HPA's average hides
+// them), as Needs attention rows: [text, from where, the tab that explains it, the colour of a named one].
 function aksCriticalRows(data) {
   if (!data.available || data.source !== "kubernetes") return [];
   const rows = data.nodes || [], pods = clusterPods(data);
@@ -318,6 +325,8 @@ function aksCriticalRows(data) {
     notReady && [`${fmt(notReady)} of ${fmt(pods.length)} pods not ready`, from, { tab: "workloads", sub: "problems" }],
     pending && [`${fmt(pending)} pod${pending === 1 ? "" : "s"} Pending (not placed or not started)`, from, { tab: "workloads", sub: "problems" }],
     stuck && [`${fmt(stuck)} pod${stuck === 1 ? "" : "s"} crash-looping or unable to start`, from, { tab: "workloads", sub: "problems" }],
+    ...(data.pod_trouble || []).map((f) => [`${f.namespace} / ${f.workload.split("/")[1]}: ${f.problem}`, f.why, { tab: "workloads", sub: "problems" },
+      SEVERITY_STATUS[f.severity]]),
   ].filter(Boolean);
 }
 
@@ -348,12 +357,15 @@ function aksGlanceHtml(data) {
   }
   const pods = clusterPods(data);
   const notReady = pods.filter(podNotReady).length, onNodes = count((r) => r.pods && r.pods.not_ready);
-  const toProblems = { tab: "workloads", sub: "problems" };
+  const inTrouble = (severity) => new Set((data.pod_trouble || []).filter((f) => f.severity === severity).map((f) => `${f.namespace}/${f.workload}`)).size;
+  const full = inTrouble("HIGH"), hot = inTrouble("MEDIUM"), toProblems = { tab: "workloads", sub: "problems" };
   const podsLine = line("2", "Pods", [
     [go(notReady, "critical", `of ${fmt(pods.length)} not ready`, toProblems)
       + (onNodes ? ` <button type="button" class="link muted" data-glance="${esc(JSON.stringify(toNodes))}">on ${fmt(onNodes)} node${onNodes === 1 ? "" : "s"} ›</button>` : ""), "critical"],
     [go(pods.filter((p) => p.phase === "Pending").length, "critical", "Pending (not placed or not started)", toProblems), "critical"],
     [go(pods.filter((p) => STUCK_REASONS.test(p.reason || "")).length, "critical", "crash-looping or can't start", toProblems), "critical"],
+    [go(full, "critical", `workload${full === 1 ? "" : "s"} with pods at their CPU or memory limit`, toProblems), "critical"],
+    [go(hot, "warning", `workload${hot === 1 ? "" : "s"} with a pod far busier than the rest, which the HPA won't act on`, toProblems), "warning"],
   ], `${fmt(pods.length)} pod${pods.length === 1 ? "" : "s"}, all ready`);
   const toPools = { tab: "workloads", sub: "capacity" };
   const overMemory = overMemoryRows(data.pool_workloads).length;
