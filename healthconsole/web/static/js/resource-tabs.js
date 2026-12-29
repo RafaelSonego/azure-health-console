@@ -27,6 +27,7 @@ function clearExploreCache() {
   }
 }
 
+const sameSub = (a, b) => JSON.stringify(a || {}) === JSON.stringify(b || {});
 function showDetail(nodeId, tab = "overview", { push = false, sub = {} } = {}) {
   const node = state.snapshot.nodes.find((n) => n.id === nodeId);
   if (!node) return;
@@ -37,6 +38,8 @@ function showDetail(nodeId, tab = "overview", { push = false, sub = {} } = {}) {
   if (!tabs.some(([key]) => key === tab)) tab = "overview";
   const visible = node.readable ? tabs.filter(([, , when]) => !when || when(node)) : [TABS[0]];
   if (!visible.some(([key]) => key === tab)) tab = "overview";
+  const redraw = !push && state.detailNode === node.id && state.detailTab === tab && sameSub(state.subPage, sub);
+  const scrolledPast = !redraw && startsAbovePinned($("tab-body"));  // the last tab was left scrolled down: this one starts at its top
   if (state.detailNode !== node.id) {  // a resource opens unfiltered, and on its first views unless page.remember_views
     Object.assign(state, { aksNsPick: null, aksSystem: false, aksCiHours: "" });
     forgetViews();
@@ -73,7 +76,12 @@ function showDetail(nodeId, tab = "overview", { push = false, sub = {} } = {}) {
     const button = $("detail").querySelector(`.tabs [data-tab="${key}"]`);
     if (button) button.insertAdjacentHTML("beforeend", tabBadgeHtml(badge));
   }
-  renderTab(node, tab);
+  const body = $("tab-body"), drawn = renderTab(node, tab);
+  if (scrolledPast) {
+    body.style.minHeight = "100vh";  // a short "Loading…" can't pull the tabs down the screen
+    scrollUnderPinned(body, 0, "auto");
+    drawn.finally(() => { body.style.minHeight = ""; });
+  }
   checkDiagnostics(node);
 }
 
@@ -169,6 +177,7 @@ const midSentence = (text) => text.replace(/^(Today|Yesterday)\b/, (word) => wor
 
 const SIGNAL_ORDER = { critical: 0, warning: 1, healthy: 2, info: 3, unknown: 4 };
 
+const attnRowHtml = (status, title, what) => `<div class="attn-row">${pill(status)}<div class="attn-text"><strong>${title}</strong><div class="muted">${what}</div></div></div>`;
 function attentionRow(sig) {
   return `<div class="attn-row">${pill(sig.status)}<div class="attn-text"><strong title="${esc(sig.name)}">${esc(signalName(sig))}</strong>
       ${sig.value != null ? ` ${signalValue(sig, sig.value)}${sig.baseline != null ? ` <span class="muted">(a week ago ${signalValue(sig, sig.baseline)})</span>` : ""}` : ""}
@@ -323,17 +332,17 @@ function tabOverview(node, body) {
   const diagnosed = node.signals.filter((sig) => sig.source === "detector" && PROBLEM.has(sig.status))
     .sort((a, b) => (b.at || "").localeCompare(a.at || ""));
   const diagTimed = diagnosed.filter((sig) => sig.at);
-  const slots = '<div id="ov-cluster"></div><div id="ov-under"></div><div id="ov-tabs"></div><div id="ov-external"></div>';
+  const cluster = node.type === AKS_TYPE && node.readable;
+  const slots = `<div id="ov-cluster">${cluster ? loading("Reading the nodes and the pods on them…") : ""}</div>` + '<div id="ov-under"></div><div id="ov-tabs"></div><div id="ov-external"></div>';
   const gone = !node.readable && (node.signals[0] || {}).name === "deleted";
   body.innerHTML = `${node.readable || gone ? "" : pimSlot(node.id, (node.signals[0] || {}).detail)}
-    ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-glance" id="aks-glance">${loading("Reading the nodes and the pods on them…")}</div>` : ""}
     <div class="ov-cards">
-      <div class="card ov-card ov-wide"><h4>Needs attention</h4>
+      <div class="card ov-card ov-wide"><h4>Needs attention</h4>${cluster ? '<div id="ov-cluster-fine"></div>' : ""}<div class="attn-list">
         ${gone ? `<p class="notice">${esc(node.signals[0].detail)}</p>`
           : !node.readable ? `<p class="notice">This resource can't be read: it may no longer exist in Azure (Resource Graph can
             list a deleted resource for a while), or your access doesn't cover it. ${esc((node.signals[0] || {}).detail || "")}</p>`
           : attention.length ? slots + attention.map(attentionRow).join("")
-          : `${slots}<p class="ok" id="ov-ok">✓ Nothing needs attention${node.signals.length ? ` · ${node.signals.length} signal(s) checked, all below` : ": no signals for this type"}.</p>`}
+          : `${slots}<p class="ok${cluster ? " hidden" : ""}" id="ov-ok">✓ Nothing needs attention${node.signals.length ? ` · ${node.signals.length} signal(s) checked, all below` : ": no signals for this type"}.</p>`}</div>${cluster ? '<div id="ov-cluster-notes"></div>' : ""}
         ${diagnosed.length ? `<details class="ov-diag"><summary>Azure's diagnostics found ${diagnosed.length} thing${diagnosed.length === 1 ? "" : "s"}
           <span class="muted">· last 24 h: ${diagTimed.length} happened${diagTimed.length ? `, latest ${esc(dayTime(diagTimed[0].at))}` : ""},
           ${diagnosed.length - diagTimed.length} without a time (settings, best practices)</span></summary>${diagnosed.map(attentionRow).join("")}
@@ -341,22 +350,23 @@ function tabOverview(node, body) {
         ${node.readable && [AI_TYPE, SITE_TYPE, APIM_TYPE].includes(node.type) ? `<div id="ov-ai-now">${loading("Reading the last hour from Application Insights…")}</div>` : ""}
         <h5 class="ov-sub">${esc(activityTitle())} <span class="muted">last 24 hours, newest first</span></h5>
         <div id="ov-timeline">${loading("Reading the last 24 hours…")}</div></div>
+    </div>
+    ${node.readable ? '<div class="card hidden" id="ov-hosted"></div><div class="card hidden" id="ov-runs-on"></div>' : ""}
+    ${isVault ? `<div id="vault-expiry">${loading("Reading secret and key expiry dates…")}</div>` : ""}
+    <details class="ov-signals"${attention.length ? " open" : ""}><summary><h4 id="signals">Signals</h4>
+      <span class="muted">${node.signals.length} checked${attention.length ? `, ${attention.length} need attention (above)` : ", all fine"}</span></summary>
+      ${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}</details>
+    <div class="ov-cards ov-more-cards">
       ${accessHereSlot(node.id)}
       ${node.readable ? `<div class="card ov-card"><h4>Security</h4><div id="ov-security">${loading("Checking its settings and vulnerabilities…")}</div></div>` : ""}
       ${state.snEnabled || toolKinds().length ? `<div class="card ov-card"><h4>Open elsewhere</h4><div id="ov-elsewhere">${loading("Reading ServiceNow and monitoring tools…")}</div></div>` : ""}
     </div>
-    ${node.readable ? '<div class="card hidden" id="ov-hosted"></div><div class="card hidden" id="ov-runs-on"></div>' : ""}
-    ${isVault ? `<div id="vault-expiry">${loading("Reading secret and key expiry dates…")}</div>` : ""}
-    ${node.type === AKS_TYPE && node.readable ? `<div class="card aks-one" id="aks-one" data-cluster="${esc(node.id)}">${aksOneHtml(node.id)}</div>` : ""}
-    <details class="ov-signals"${attention.length ? " open" : ""}><summary><h4 id="signals">Signals</h4>
-      <span class="muted">${node.signals.length} checked${attention.length ? `, ${attention.length} need attention (above)` : ", all fine"}</span></summary>
-      ${table(["Signal", "Status", "Value", "Threshold / detail"], signals)}</details>
     ${node.readable ? '<div id="ov-roles"></div>' : ""}
     ${state.snEnabled || toolKinds().length ? "" : `<p class="muted">ServiceNow incidents and monitoring-tool alerts would show here too; none is connected for this tenant (${paneLink("integrations", "Settings → Integrations")}).</p>`}
     <p class="muted ov-id"><code>${esc(node.id)}</code></p>`;
   if (isVault) renderVaultExpiry(node);
   if ($("ov-ai-now")) renderOverviewAppInsights(node);
-  if ($("aks-glance")) renderAksGlance(node);
+  if (cluster) renderClusterAttention(node);
   if ($("ov-runs-on")) renderRunsOn(node);
   if ($("ov-hosted")) renderHosted(node);
   if ($("ov-security")) renderOverviewSecurity(node);
@@ -376,7 +386,7 @@ function tabOverview(node, body) {
 const PROBLEM = new Set(["critical", "warning"]);
 // A badge's colour: red only when something it counts is critical.
 const badgeTone = (items) => (items.some((i) => i.status === "critical") ? "critical" : "warning");
-// Once something else fills Needs attention (an open incident, the cluster now), "Nothing needs attention" can't stay.
+// Once something else fills Needs attention (an open incident, a node not ready), "Nothing needs attention" can't stay.
 function signalsNoneNote() {
   const ok = $("ov-ok");
   if (ok) ok.outerHTML = '<p class="muted">Azure\'s own signals: none past its threshold.</p>';
@@ -640,7 +650,7 @@ async function fillHolders(root) {
 const DETAILS_FOLD = 'data-fold="open" data-fold-key="details"';
 function detailsSectionHtml(section, node) {
   return `<h4 data-fold="open" data-fold-key="details:${esc(node.type)}">${esc(section.title)}</h4>`
-    + (section.note ? `<p class="muted">${esc(section.note)}</p>` : "") + factsHtml(section);
+    + (section.note ? `<p class="muted">${esc(section.note)}</p>` : "") + factsHtml({ ...section, facts: worstFirst(section.facts || []) });
 }
 
 async function tabDetails(node, body) {
@@ -649,7 +659,7 @@ async function tabDetails(node, body) {
   const data = await exploreGet("details", node);
   badgeFindings(node, "details", data);
   const expiry = data.sections.filter(isVaultExpiry);  // listed once, on Overview
-  body.innerHTML = data.sections.filter((s) => !isVaultExpiry(s)).map((s) => detailsSectionHtml(s, node)).join("")
+  body.innerHTML = sectionsWorstFirst(data.sections.filter((s) => !isVaultExpiry(s))).map((s) => detailsSectionHtml(s, node)).join("")
     + (expiry.length ? `<p class="muted">${esc(expiry.map((s) => s.title.split(":")[0]).join(", "))}: expiry dates are on
       <button type="button" class="link" data-goto-tab="overview">Overview</button>.</p>` : "")
     + noticesHtml(data.errors) + `<h4 ${DETAILS_FOLD}>${ROLES_TITLE}</h4><div id="details-roles">${loading("Reading its identities and their roles…")}</div>`

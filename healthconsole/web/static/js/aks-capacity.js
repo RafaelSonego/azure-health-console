@@ -189,9 +189,9 @@ function capNodesHtml(pool) {
     return `<tr><td>${esc(n.name)}${state ? ` <span class="muted">(${state})</span>` : ""}<div class="where">${esc(n.zone || "")}</div></td>
       <td>${cpuText(n.free_cpu)}</td><td>${memText(n.free_mem)}</td><td>${fmt(n.free_pods)}</td>
       <td>${n.limits_cpu_pct}% / ${n.limits_mem_pct}%</td>
-      <td><details class="more"><summary>${pods.length} pod(s)</summary>${table(["Pod", "Workload", "Requests", "Limits"],
-        pods.map((p) => [p.pod, `${p.namespace} / ${p.workload}`, `${cpuText(p.cpu_request)} / ${memText(p.memory_request)}`,
-          `${p.cpu_limit ? cpuText(p.cpu_limit) : "none"} / ${p.memory_limit ? memText(p.memory_limit) : "none"}`]), "cap-pods")}</details></td></tr>`;
+      <td><details class="more"><summary>${pods.length} pod(s)</summary>${table(["Pod", "Workload", "Reserved", "Limits"],
+        pods.map((p) => [p.pod, `${p.namespace} / ${p.workload}`, `CPU ${cpuText(p.cpu_request)}, memory ${memText(p.memory_request)}`,
+          `CPU ${p.cpu_limit ? cpuText(p.cpu_limit) : "no limit"}, memory ${p.memory_limit ? memText(p.memory_limit) : "no limit"}`]), "cap-pods")}</details></td></tr>`;
   }).join("");
   return `<table class="data-table"><thead><tr><th>Node</th><th>Free CPU</th><th>Free memory</th><th>Free pod slots</th>
     <th title="Limits can add up to more than the node: fine until pods use them at once">Limits / node size (CPU / memory)</th><th>Pods</th></tr></thead>

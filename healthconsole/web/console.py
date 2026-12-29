@@ -14,7 +14,9 @@ from ..core import watchlist
 from ..core.watchlist import Watchlist
 from ..core.cache import TtlCache
 from ..core.discovery import DiscoveryOptions
+from ..core.explore import workload_names
 from ..core.health import HealthOptions
+from ..core.integrations import monitors
 from .alert_records import monitor_records, servicenow_records
 from .shared import SECRET_CACHE_SECONDS
 
@@ -231,6 +233,32 @@ class Console:
         return monitor, blocked
 
     # ---------------------------------------------------------------- request arguments
+
+    @staticmethod
+    def cluster_arg(value):
+        """The AKS cluster ID a request names; 400 when it isn't one."""
+        cluster = (value or "").rstrip("/")
+        if not workload_names.CLUSTER_ID.match(cluster):
+            abort(400, "cluster must be an AKS cluster ID")
+        return cluster
+
+    @staticmethod
+    def workload_args(source):
+        """The AKS workload a request names (cluster, namespace, kind, workload): {name, cluster_id, namespace, kind};
+        400 when it isn't one."""
+        cluster, namespace = (source.get("cluster") or "").rstrip("/"), source.get("namespace") or ""
+        kind, name = source.get("kind") or "", source.get("workload") or ""
+        try:
+            workload_names.check_workload(cluster, namespace, kind, name)
+        except ValueError as error:
+            abort(400, str(error))
+        return {"name": name, "cluster_id": cluster, "namespace": namespace, "kind": kind}
+
+    def monitor_tool(self):
+        """(the Scope bar's monitoring tool as a provider, its capabilities) for this request."""
+        monitor, blocked = self.chosen_monitor()
+        source = None if blocked else monitors.provider_for(monitor)
+        return source, (getattr(source, "capabilities", ()) if source else ())
 
     @staticmethod
     def cost_type_arg(body=None):

@@ -19,20 +19,22 @@ def _rollout(r):
                                 "(rolling out)" if r.get("rolling") else ""] if x) or "–"
 
 
-def _workloads(k, hpas, rolled):
-    rows = []
-    for w in k.get("workload_rows") or []:
+def _workloads(k, hpas, rolled, groups):
+    rows, wrong = [], {(g["namespace"], g["workload"]): g for g in groups}
+    order = {key: i for i, key in enumerate(wrong)}  # worst first, as What's wrong now ranks them
+    for w in sorted(k.get("workload_rows") or [], key=lambda w: order.get((w["namespace"], w["workload"]), len(order))):
+        g = wrong.get((w["namespace"], w["workload"]))
         key, h = (w["namespace"], w["workload"]), hpas.get((w["namespace"], w["workload"]))
         rows.append([w["namespace"], w.get("kind") or w["workload"].split("/")[0], w["workload"].split("/", 1)[-1],
                      "–" if w.get("desired") is None else f"{w.get('ready') or 0}/{w['desired']}",
                      f"{h['min']}–{h['max']}" if h else "none", str(h["current"]) if h else "–",
                      aks_checks.at_max_text(h.get("at_max"), h.get("at_max_since")) if h else "–",
                      _rollout(rolled.get(key)),
-                     SEVERITY_STATUS.get(w.get("severity"), "info") if w.get("findings") else "healthy",
-                     str(w.get("findings") or 0)])
+                     SEVERITY_STATUS.get(g["severity"], "info") if g else "healthy",
+                     "; ".join(s["text"] for s in g["signals"]) if g else "–", str(w.get("setup") or 0)])
     note = "" if k.get("available") else f"Kubernetes API not read: {k.get('reason') or 'no reason given'}."
     return _section("Workloads", ["Namespace", "Kind", "Workload", "Ready", "HPA (min–max)", "HPA now", "At max", "Rolled out",
-                                  "Status", "Checks"], rows, note=note, status_column=8)
+                                  "Status", "What's wrong now", "Setup advice"], rows, note=note, status_column=8)
 
 
 def _week(k, hpas, week):
@@ -55,12 +57,12 @@ def _week(k, hpas, week):
                     rows, note=note)
 
 
-def to_doc(cluster_id, k, week, now=None):
+def to_doc(cluster_id, k, week, groups=(), now=None):
     when = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
     hpas = {(h["namespace"], h["workload"]): h for h in k.get("hpas") or []}
     rolled = {(r["namespace"], r["workload"]): r for r in k.get("rollouts") or []}
     queries = [[q.get("label") or "", q.get("language") or "", (q.get("query") or "").replace("\n", " "), q.get("timespan") or ""]
                for q in week.get("queries") or []]
     return {"title": f"Workloads {cluster_id.rstrip('/').split('/')[-1]}", "subtitle": f"read {when}",
-            "sections": [_workloads(k, hpas, rolled), _week(k, hpas, week),
+            "sections": [_workloads(k, hpas, rolled, groups), _week(k, hpas, week),
                          _section("Queries sent", ["Sent to", "Language", "Query", "Over"], queries)]}

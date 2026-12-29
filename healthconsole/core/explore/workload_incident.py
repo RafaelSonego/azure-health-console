@@ -1,13 +1,15 @@
 """What happened to a workload's pods over a few hours: each pod's highest CPU and memory in every step, the average its
-HPA scales on, pods running, restarts and OOM kills; and what each pod served, to compare them. Facts, not a verdict."""
+HPA scales on, pods running, restarts and OOM kills; what each pod served; and its HPA over the same time. Facts, not a
+verdict."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from ..arm import ArmError, kql_list
-from ..integrations.provider import REQUESTS, WORKLOAD_USAGE, sent as sent_queries
+from ..integrations.provider import HPA_HISTORY, REQUESTS, WORKLOAD_USAGE, pod_served, sent as sent_queries
 from ..investigate.appinsights import kql_string
 from . import aks, appinsights
-from .workload_memory import MIB, ci_else_tool, ci_parts, pod_lines
+from .sources import CONTAINER_INSIGHTS, ask_tool, azure_source, else_tool, tool_label, tool_source
+from .workload_memory import MIB, ci_parts, pod_lines
 from .workload_names import app_candidates
 
 STEPS = {1: 1, 3: 2, 6: 5, 24: 15}  # hours looked at: minutes per step
@@ -83,10 +85,11 @@ def read(client, workload, span, source=None, can=(), near=None):
     a limit the console calls near it, per resource."""
     start, end, step = span
     cluster = workload["cluster_id"].rstrip("/").split("/")[-1]
-    found = ci_else_tool(series_ci(client, workload, start, end, step), source, WORKLOAD_USAGE in can, lambda: source.workload_incident(
+    ci = {**series_ci(client, workload, start, end, step), **azure_source(CONTAINER_INSIGHTS, workload["cluster_id"])}
+    found = else_tool(ci, source, WORKLOAD_USAGE in can, lambda: source.workload_incident(
         cluster, workload["namespace"], workload["kind"], workload["name"], start, end, step))
-    out = {"found": found["found"], "source": found["source"], "queries": found["queries"], "reason": found.get("reason", "").strip(),
-           "start": appinsights.iso(start), "end": appinsights.iso(end), "step": step, "near": near or {}}
+    out = {"found": found["found"], "source": found["source"], "source_link": found["source_link"], "queries": found["queries"],
+           "reason": found.get("reason", "").strip(), "start": appinsights.iso(start), "end": appinsights.iso(end), "step": step, "near": near or {}}
     return {**out, **shape(found["pods"])} if found["found"] else out
 
 
@@ -102,9 +105,10 @@ def _components(client, cluster_id, name):
     return rows[:MAX_COMPONENTS], len(rows)
 
 
-def _from_app_insights(client, workload, pods, start, end):
+def _from_app_insights(client, workload, pods, start, end, step):
     kql = (f"requests | where cloud_RoleInstance in~ ({', '.join(kql_string(p) for p in pods)}) | summarize requests = sum(itemCount),"
-           " failed = sumif(itemCount, success == false), ms = sum(duration * itemCount) / sum(itemCount) by pod = tolower(cloud_RoleInstance)")
+           " failed = sumif(itemCount, success == false), ms = sum(duration * itemCount) / sum(itemCount)"
+           f" by pod = tolower(cloud_RoleInstance), t = bin_at(timestamp, {step}m, datetime({appinsights.iso(start)}))")
     try:
         asked, total = _components(client, workload["cluster_id"], workload["name"])
     except ArmError as error:
@@ -127,22 +131,44 @@ def _from_app_insights(client, workload, pods, start, end):
         return {"found": False, "queries": sent, "reason": f"None of the {len(asked)} App Insights components asked"
                 + (f" (of {total} in the cluster's subscription)" if total > len(asked) else "")
                 + f" has requests from these pods in that time.{''.join(why for _, _, why in answers)}"}
-    return {"found": True, "source": f"App Insights {component['name']}", "queries": sent, "reason": "",
-            "pods": {r["pod"]: {"requests": int(r["requests"] or 0), "failed": int(r["failed"] or 0), "ms": r["ms"]} for r in rows}}
+    return {"found": True, **azure_source(f"App Insights {component['name']}", component["id"]), "queries": sent, "reason": "",
+            "pods": pod_served([(r["pod"], str(r["t"]), r["requests"], r["failed"], r["ms"]) for r in rows], step)}
 
 
 def traffic(client, workload, pods, span, source=None, can=()):
-    """{found, source, pods: {pod: {requests, failed, ms}}, queries, reason}: what each pod served over `span`, from the
+    """{found, source, source_link, pods: {pod: {requests, failed, ms, series}}, queries, reason}: what each pod served over `span`, from the
     App Insights component its requests are in, else the monitoring tool."""
-    start, end, _ = span
+    start, end, step = span
     pods = pods[:MAX_PODS]
-    found = _from_app_insights(client, workload, pods, start, end)
-    if found["found"] or source is None or REQUESTS not in can:
-        return found
-    try:
-        tool = source.pod_requests(pods, start, end)
-    except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
-        return {**found, "reason": f"{found['reason']} {source.label}: {str(error).splitlines()[0][:300]}"}
-    queries = found["queries"] + sent_queries(source.label, tool["queries"])
-    return {**tool, "source": source.label, "queries": queries,
-            "reason": "" if tool["found"] else f"{found['reason']} {source.label} has none either."}
+    found = _from_app_insights(client, workload, pods, start, end, step)
+    return else_tool(found, source, REQUESTS in can, lambda: source.pod_requests(pods, start, end, step))
+
+
+# ------------------------------------------------------------------ its HPA over that time
+
+def hpa_facts(points, step):
+    """What the points say: minutes at the maximum (none for a fixed size, min = max), minutes asking for more pods than
+    ran, and when the minimum or maximum was changed."""
+    changes = []
+    for (_, _, _, low, high), (at, _, _, new_low, new_high) in zip(points, points[1:]):
+        changes += [{"at": at, "what": what, "before": a, "after": b} for what, a, b in (("minimum", low, new_low), ("maximum", high, new_high))
+                    if None not in (a, b) and a != b]
+    return {"at_max_minutes": step * sum(1 for _, pods, _, low, high in points if high and pods >= high and low != high),
+            "waiting_minutes": step * sum(1 for _, pods, asked, _, _ in points if asked is not None and asked > pods), "changes": changes}
+
+
+def hpa(workload, name, span, source=None, can=()):
+    """{found, source, source_link, points, at_max_minutes, waiting_minutes, changes, queries, reason}: its HPA `name` over `span`. Only a
+    monitoring tool keeps it: Kubernetes has the current numbers and Container Insights none."""
+    start, end, step = span
+    label = tool_label(source)
+    if source is None or HPA_HISTORY not in can:
+        return {"found": False, "source": "", "points": [], "queries": [], "reason": "Only a monitoring tool keeps an HPA's history, and "
+                + (f"{label} doesn't give it here yet." if source is not None else "none is picked in the Scope bar.")}
+    cluster = workload["cluster_id"].rstrip("/").split("/")[-1]
+    tool, why = ask_tool(source, lambda: source.hpa_history(cluster, workload["namespace"], name, start, end, step))
+    if tool is None:
+        return {"found": False, "source": label, "points": [], "queries": [], "reason": why}
+    out = {"found": tool["found"], **tool_source(source), "points": tool["points"], "queries": sent_queries(label, tool["queries"]),
+           "reason": "" if tool["found"] else f"{label} has nothing for this HPA in that time."}
+    return {**out, **hpa_facts(tool["points"], step)} if tool["found"] else out

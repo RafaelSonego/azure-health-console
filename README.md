@@ -176,7 +176,7 @@ the release's signature; [Check what you install](#check-what-you-install) shows
 **pipx, macOS or Linux** (Terminal), with the [prerequisites](#prerequisites) installed:
 
 ```bash
-V=2.2.0   # the version to install: the newest is at the top of the Releases page
+V=2.3.0   # the version to install: the newest is at the top of the Releases page
 mkdir -p ~/Downloads/azure-health-console-$V && cd ~/Downloads/azure-health-console-$V
 R=https://github.com/RafaelSonego/azure-health-console/releases/download/v$V
 curl -fsSL -O $R/SHA256SUMS.txt -O $R/SHA256SUMS.txt.sig -O $R/constraints.txt
@@ -184,13 +184,13 @@ curl -fsSL -o release-signing.pem https://raw.githubusercontent.com/RafaelSonego
 openssl dgst -sha256 -verify release-signing.pem -signature SHA256SUMS.txt.sig SHA256SUMS.txt   # must say "Verified OK"
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing                                                # must say "constraints.txt: OK"
 pipx upgrade-shared
-pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c constraints.txt"
+pipx install --force "azure-health-console==$V" --pip-args="--require-hashes --no-cache-dir -c constraints.txt"
 ```
 
 **pipx, Windows** (PowerShell; `openssl` comes with [Git for Windows](https://git-scm.com/download/win)):
 
 ```powershell
-$V = "2.2.0"   # the version to install: the newest is at the top of the Releases page
+$V = "2.3.0"   # the version to install: the newest is at the top of the Releases page
 New-Item -ItemType Directory -Force "$HOME\Downloads\azure-health-console-$V" | Set-Location
 $R = "https://github.com/RafaelSonego/azure-health-console/releases/download/v$V"
 foreach ($f in "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "constraints.txt") { Invoke-WebRequest "$R/$f" -OutFile $f }
@@ -199,7 +199,7 @@ Invoke-WebRequest "https://raw.githubusercontent.com/RafaelSonego/azure-health-c
 $listed = (Select-String '  constraints\.txt$' SHA256SUMS.txt).Line.Split(' ')[0]
 if ((Get-FileHash constraints.txt).Hash.ToLower() -ne $listed) { throw "constraints.txt isn't the released file: stop here" }
 pipx upgrade-shared
-pipx install --force "azure-health-console==$V" --pip-args="--require-hashes -c constraints.txt"
+pipx install --force "azure-health-console==$V" --pip-args="--require-hashes --no-cache-dir -c constraints.txt"
 ```
 
 If a check doesn't say what's shown, stop: don't install, and [open an issue](https://github.com/RafaelSonego/azure-health-console/issues).
@@ -260,14 +260,14 @@ them.
 
 ### Remove everything
 
-For a fresh start, uninstall it as above, then delete its settings, cache and the secrets it saved.
+For a fresh start, uninstall it as above, then delete its settings, cache, logs and the secrets it saved.
 
 **macOS:**
 
 ```bash
 brew uninstall azure-health-console 2>/dev/null
 pipx uninstall azure-health-console 2>/dev/null
-rm -rf ~/.config/azure-health-console ~/.cache/azure-health-console
+rm -rf ~/.config/azure-health-console ~/.cache/azure-health-console ~/.local/state/azure-health-console
 security dump-keychain | grep -E '"svce"<blob>="(Azure Health Console|azure-health-console)' \
   | sed 's/.*="//; s/"$//' | sort -u \
   | while read -r s; do while security delete-generic-password -s "$s" >/dev/null 2>&1; do :; done; done
@@ -278,7 +278,7 @@ hash -r
 
 ```powershell
 pipx uninstall azure-health-console
-Remove-Item -Recurse -Force "$HOME\.config\azure-health-console", "$HOME\.cache\azure-health-console" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$HOME\.config\azure-health-console", "$HOME\.cache\azure-health-console", "$HOME\.local\state\azure-health-console" -ErrorAction SilentlyContinue
 ```
 
 Then remove the secrets in **Credential Manager** → **Windows Credentials**: every entry named *Azure Health
@@ -288,7 +288,7 @@ Console - …* (or *azure-health-console*).
 
 ```bash
 pipx uninstall azure-health-console
-rm -rf ~/.config/azure-health-console ~/.cache/azure-health-console
+rm -rf ~/.config/azure-health-console ~/.cache/azure-health-console ~/.local/state/azure-health-console
 ```
 
 Then remove the secrets from your Secret Service (for example Seahorse, *Passwords and Keys*): every item named
@@ -627,9 +627,11 @@ Rules worth knowing before changing anything:
 `VERSION`, the feature list from `docs/features/README.md` and the console's `theme.js` (the same Light / Auto / Dark
 choice), and adds a fingerprint of each file to its link (`style.css?v=…`) so browsers never keep a stale copy;
 `.github/workflows/pages.yml` runs that and publishes
-it whenever a release reaches `main`, so the page changes only with a release. Its screenshots (`site/img/`) are taken
-from the [demo](#try-it-without-azure-the-demo): retake them when a page they show changes. `tests/test_site.py`
-keeps its links, install lines and disclaimer in step with this README, and runs its theme switch and screenshot viewer in V8.
+it whenever a release reaches `main`, and once a day for the total downloads; everything else on the page changes only with a release. Its screenshots (`site/img/`) are taken
+from the [demo](#try-it-without-azure-the-demo): `tools/site_shots.py` retakes them all, light and dark, with a demo of its
+own. Run it before a release that changes a page they show. The download counts under the install box are live: each visitor's
+browser asks shields.io for PyPI's last day, week and month (updated daily). The total is read from pypistats.org when the page is built, without mirrors (automated copies) and rounded down. A number that can't be read is left out. `tests/test_site.py`
+keeps its links, install lines and disclaimer in step with this README, and runs its theme switch, download counts and screenshot viewer in V8.
 
 ### Built with
 

@@ -23,6 +23,24 @@ function findingsIn(value, where = "", out = []) {
   return out;
 }
 
+// Problems first on every tab: what holds a red finding, then yellow, then the rest, each in its usual order.
+function findingRank(value) {
+  const found = findingsIn(value);
+  return found.some((f) => f.status === "critical") ? 0 : found.length ? 1 : 2;
+}
+const worstFirst = (items, of = (item) => item) => items.map((item) => [findingRank(of(item)), item]).sort((a, b) => a[0] - b[0]).map(([, item]) => item);
+
+// Details' sections: one read from the logs (`explains`: who failed, and why) goes with the problem above it.
+function sectionsWorstFirst(sections) {
+  const groups = [];
+  for (const s of sections) {
+    const problem = s.explains && findingRank(s) === 2 && groups.findLast((g) => findingRank(g[0]) < 2);
+    if (problem) problem.push(s);
+    else groups.push([s]);
+  }
+  return worstFirst(groups, (g) => g[0]).flat();
+}
+
 // One tab's findings, red first, each once; Details' key vault expiry, the states Overview's signals already show and
 // an item naming a metric signal that's already red or yellow (its `signal`) are left out (listed once).
 function tabFindings(key, data, signals = []) {
@@ -117,9 +135,8 @@ function refreshResourcePill(node) {
 }
 
 function findingRowsHtml(key, label, found) {
-  const row = (f) => `<div class="attn-row">${pill(f.status)}<div class="attn-text">
-    <strong><button type="button" class="link" data-goto-tab="${key}">${esc(f.text)}</button></strong>
-    <div class="muted">${esc(label)}${f.where ? ` · ${esc(f.where)}` : ""}${f.note ? ` · ${esc(f.note)}` : ""}</div></div></div>`;
+  const row = (f) => attnRowHtml(f.status, `<button type="button" class="link" data-goto-tab="${key}">${esc(f.text)}</button>`,
+    `${esc(label)}${f.where ? ` · ${esc(f.where)}` : ""}${f.note ? ` · ${esc(f.note)}` : ""}`);
   const more = found.length - FINDINGS_SHOWN;
   return found.slice(0, FINDINGS_SHOWN).map(row).join("")
     + (more > 0 ? `<p class="muted"><button type="button" class="link" data-goto-tab="${key}">${fmt(more)} more on ${esc(label)} ›</button></p>` : "");

@@ -10,11 +10,17 @@ group, charge type and day since the first of last month, and this month by reso
 on disk in `cache_dir` (one file per tenant, account and cost type, readable only by you; Amortized is read the first
 time you pick it). Browse's cards, Summary and the Cost view are answered from it in milliseconds.
 
-- **This month against last month:** so far this month (to the latest day Azure has costs for, usually yesterday)
-  against the same days of last month, e.g. Nov 1–16 against Oct 1–16, never against all of last month.
+- **This month against last month:** only days Azure has finished billing, against the same days of last month, e.g. on
+  Nov 18, Nov 1–16 against Oct 1–16. Azure is still filling in the latest two days, so counting them would make a rise
+  look like a fall. *This month* itself is everything billed so far. In a month's first two days there's nothing to
+  compare yet.
+- **Small amounts:** a real cost under half a cent reads *less than 0.01*; 0.00 means nothing was billed. When both
+  amounts are under 1.00 there's no percentage (*too small to compare*), and a change is coloured only when it's more than
+  10% and at least 1.00: yellow for a rise, green for a fall.
 - **Purchases** (charge type Purchase or Refund: a reservation's monthly payment, billed on its purchase day, outside any
   resource group) count in This month but not in the 7-day figures, the spikes or the usage line, where one payment
-  would read as a spike and then a fall. *Where this month is heading* is usage at its daily rate so far, plus this
+  would read as a spike and then a fall. *Where this month is heading* is usage at the daily rate of
+  the fully billed days (nothing in a month's first two), plus this
   month's purchases once, plus last month's purchases on later days expected again.
 
 - **The first read** runs in the background once you open anything that shows cost: the scope in use first, whole
@@ -27,7 +33,7 @@ time you pick it). Browse's cards, Summary and the Cost view are answered from i
   again after 6 hours or **Refresh access**. **Clear cached data** (account menu) forgets everything kept.
 
 - **Browse:** a subscription's **cost** link (beside its name in the tree, or the crumb above a group) opens its page
-  with a **Cost** card: this month, last month by the same day, all of last month, where this month is heading, its
+  with a **Cost** card: this month, the same full days of last month, all of last month, where this month is heading, its
   purchases, the last 30 days of usage by day, by service, its top resource groups and its budgets. A group's summary has the same card with
   its top resources. A resource has a **Cost** tab: 30 days by day and by meter. A few seconds each.
 - **The Cost view** reads every subscription in scope (one query each, about two dozen a minute before Azure throttles, so a

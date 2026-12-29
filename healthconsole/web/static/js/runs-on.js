@@ -27,7 +27,7 @@ async function renderRunsOn(node) {
   const box = $("ov-runs-on");
   if (!box || !state.exploreNode || state.exploreNode.id !== node.id) return;
   if (!data.resources.length && !data.errors.length) return;  // nothing underneath: the card stays hidden
-  const asks = data.resources.some((r) => r.compute) && node.type !== AKS_TYPE;  // a cluster's are in The cluster now
+  const asks = data.resources.some((r) => r.compute) && node.type !== AKS_TYPE;  // a cluster's are in Needs attention already
   box.classList.remove("hidden");
   box.innerHTML = runsOnHtml(data, asks);
   underAttention(runsOnAttentionRows(data));
@@ -55,8 +55,7 @@ function runsOnAttentionRows(data, view = "runs-on") {
 function underAttention(rows) {
   const slot = $("ov-under");
   if (!slot || !rows.length) return;
-  slot.insertAdjacentHTML("beforeend", rows.map(([status, text, what, target]) => `<div class="attn-row">${pill(status)}<div class="attn-text">
-    <strong>${openUnderButton(target, esc(text))}</strong><div class="muted">${esc(what)}</div></div></div>`).join(""));
+  slot.insertAdjacentHTML("beforeend", rows.map(([status, text, what, target]) => attnRowHtml(status, openUnderButton(target, esc(text)), esc(what))).join(""));
   signalsNoneNote();
 }
 
@@ -89,11 +88,12 @@ function runsOnEventsHtml(host) {
     <span class="muted">${fmt(s.events)} event${s.events === 1 ? "" : "s"}${s.azure ? `, ${fmt(s.azure)} from Azure` : ""}</span>`).join(" · ")}` : "";
   if (!nodes.length) return `<h5>Azure's own events about its virtual machines <span class="muted">· ${esc(days)}</span></h5>
     <p>${host.failed ? '<span class="muted">Azure reported no problem for the ones read</span>' : `<span class="ok">✓ Azure reported no problem with any of the ${fmt(host.read || 0)} virtual machine${host.read === 1 ? "" : "s"}</span>`}${failed}${setLinks}</p>`;
+  const open = nodes.some(([, v]) => !v.gone && !v.recovered);
   return `<h5>Azure's own events about its virtual machines <span class="muted">· ${esc(days)}</span></h5>
-    <p>${pill(ahead.length ? "critical" : "warning")} <strong>Azure reported problems with ${nodes.length === 1 ? "1 virtual machine" : `${fmt(nodes.length)} virtual machines`}</strong>${failed}
+    <p>${pill(ahead.length ? "critical" : open ? "warning" : "info")} <strong>Azure reported problems with ${nodes.length === 1 ? "1 virtual machine" : `${fmt(nodes.length)} virtual machines`}</strong>${open ? "" : ": all over now"}${failed}
       ${ahead.map(([name, v]) => `<br><span class="txt-critical">Azure moves <strong>${esc(name)}</strong> off a failing server by ${dueHtml(v.events.find((e) => e.deadline && !e.deadline_passed).deadline)}</span>`).join("")}
       ${setLinks}<br><span class="muted">These come from Azure itself, not from anyone on your team.</span></p>
-    ${nodes.map(([name, v]) => `<details><summary><strong>${esc(name)}</strong>${v.gone ? ' <span class="muted">· removed since</span>' : ""}
+    ${nodes.map(([name, v]) => `<details><summary><strong>${esc(name)}</strong>${v.gone ? ' <span class="muted">· removed since</span>' : v.recovered ? ' <span class="muted">· healthy now</span>' : ""}
       <span class="muted">· ${esc(v.events[0].title)}${v.events.length > 1 ? ` +${v.events.length - 1}` : ""}</span></summary>${azureEventsTable(v.events)}</details>`).join("")}`;
 }
 

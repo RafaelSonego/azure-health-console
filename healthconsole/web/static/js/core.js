@@ -41,7 +41,7 @@ function showNoLaunchKey(text) {
 const $ = (id) => document.getElementById(id);
 const state = {
   tenant: null, openWith: "none", legacyScope: null, view: null, target: null, partialDrawn: false, triageLoaded: false,
-  aksSweep: null, watchResults: {}, applied: null, connDraft: {},
+  aksSweep: null, incident: {}, watchResults: {}, applied: null, connDraft: {},
   pendingTagKey: "",
   subscriptions: [], groups: [], resources: [],
   scope: { subs: new Set(), groups: new Set(), tags: {} }, browseGroup: null, selectedResource: null,
@@ -231,8 +231,9 @@ function reportPageError(message, where, stack) {
   api("api/client-errors", { method: "POST", body: { message: String(message || ""), where, stack: stack || "", view: state.view || "" } })
     .catch(() => {});  // the log is a help, never a second error
 }
-window.addEventListener("error", (event) => reportPageError(event.message,
-  `${String(event.filename || "").replace(/^.*\/static\//, "")}:${event.lineno || 0}:${event.colno || 0}`, event.error && event.error.stack));
+window.addEventListener("error", (event) => {
+  reportPageError(event.message, `${String(event.filename || "").replace(/^.*\/static\//, "")}:${event.lineno || 0}:${event.colno || 0}`, event.error && event.error.stack);
+});
 window.addEventListener("unhandledrejection", (event) => {
   const reason = event.reason;
   if (reason && reason.signedOut) return;  // the sign-in screen already says it

@@ -3,7 +3,7 @@ a persona picks the home page, which views lead the menu (the rest stay under Mo
 tabs come first, and how much detail pages show. Built in below, in the app's own view, card and tab names; a user or
 team overrides or adds personas in the config file (`personas:`)."""
 
-VIEWS = ("summary", "triage", "investigate", "readiness", "security", "cost", "browse", "secrets", "network", "tools",
+VIEWS = ("triage", "summary", "investigate", "readiness", "security", "cost", "browse", "secrets", "network", "tools",
          "watchlist", "access")
 CARDS = ("alerts", "appinsights", "service_health", "failed", "aks", "autoscale", "private_endpoints", "public_access",
          "subnets")

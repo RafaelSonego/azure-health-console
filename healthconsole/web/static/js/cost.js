@@ -4,31 +4,49 @@
 // Browse's Cost card on a subscription or group (cost.summary), a resource's Cost tab, the Cost view (one job over the
 // scope's subscriptions, cost.overview, plus Billed while idle from Resource Graph). Nothing reads costs until opened.
 
+// A real cost too small for two decimals says so: 0.00 means nothing was billed.
+const isTinyCost = (v) => Math.abs(v) >= 0.00001 && Math.abs(v) < 0.005;
 const moneyText = (v, cur = "") => (v == null ? "–"
-  : `${cur ? `${cur} ` : ""}${Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  : `${isTinyCost(v) ? "less than " : ""}${cur ? `${cur} ` : ""}${(isTinyCost(v) ? 0.01 : Number(v))
+    .toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const moneyCell = (v, cur = "") => `<span data-v="${Number(v) || 0}">${esc(moneyText(v, cur))}</span>`;
 
-// "+12%" against an earlier figure: a rise of more than 10% reads as worse, a fall as better.
-// "Oct 1–13": last month's days this month is compared with (to the latest day both months have, from the data).
-function costSameDays(data) {
-  const to = (data.subscriptions || []).map((s) => s.same_days_to).filter(Boolean).sort().pop();
+// "Oct 1–13": last month's days this month's full days are compared with, from the last of them ("" before there's one).
+const costSameDays = (data) => sameDaysText((data.subscriptions || []).map((s) => s.same_days_to).filter(Boolean).sort().pop());
+function sameDaysText(to) {
   if (!to) return "";
   const day = new Date(`${to}T00:00:00`);
   return `${day.toLocaleDateString(undefined, { month: "short" })} 1–${day.getDate()}`;
 }
 
-// "+12%", "−0.4%", "0%": one decimal under 1%, never "−0%". The one way every cost figure states a change.
+// "+12%", "−0.4%", "0%": one decimal under 1%, never "−0%".
 function changeText(now, before) {
   const pct = ((now - before) / before) * 100;
   const shown = Math.abs(pct) < 1 ? Math.abs(pct).toFixed(1) : Math.abs(pct).toFixed(0);
   return Number(shown) === 0 ? "0%" : `${pct > 0 ? "+" : "−"}${shown}%`;
 }
 
-function costDeltaHtml(now, before) {
-  if (!before) return now ? '<span class="muted">new</span>' : "";
-  const pct = ((now - before) / before) * 100;
-  return `<span class="${pct > 10 ? "near" : pct < -10 ? "better" : "muted"}">${changeText(now, before)}</span>`;
+// The one way every cost figure states a change: null when there's nothing to compare, `small` when both are pennies.
+// Colour only for more than 10% that is also more than pennies (cost.py's MIN_CHANGE).
+const COST_MIN_CHANGE = 1;
+function costChange(now, before) {
+  if (!now && !before) return null;
+  if (Math.max(Math.abs(now), Math.abs(before)) < COST_MIN_CHANGE) return { small: true, text: "too small to compare", tone: "muted" };
+  if (!before) return { text: "new", tone: "muted" };
+  const pct = ((now - before) / before) * 100, matters = Math.abs(now - before) >= COST_MIN_CHANGE;
+  return { text: changeText(now, before), tone: matters && pct > 10 ? "near" : matters && pct < -10 ? "better" : "muted" };
 }
+
+function costDeltaHtml(now, before) {
+  const change = costChange(now, before);
+  if (!change) return "";
+  return `<span class="${change.tone}"${change.small ? ' title="Both amounts are under 1.00, so a percentage would say nothing"' : ""}>${change.text}</span>`;
+}
+
+// "+12% vs Oct 1–13", as text or with its colour; "" when there's nothing worth comparing.
+const comparable = (now, before) => { const change = costChange(now, before); return change && !change.small ? change : null; };
+const costVsText = (now, before, what) => (comparable(now, before) ? `${comparable(now, before).text} vs ${what}` : "");
+const costVsHtml = (now, before, what) => (comparable(now, before) ? `${costDeltaHtml(now, before)} vs ${esc(what)}` : "");
 
 // One bar per day, oldest left; hovering a bar names its day and amount.
 function costBarsHtml(days, cur, { width = 300, height = 56 } = {}) {
@@ -99,9 +117,10 @@ function costSummaryHtml(d) {
   return `${head}
     <div class="cost-figures">
       <div><span class="big">${esc(moneyText(d.month_to_date, cur))}</span><div class="muted">this month${d.up_to ? `, up to ${esc(d.up_to)}` : ""}</div></div>
-      <div><span class="big">${esc(moneyText(d.last_month_same_days, cur))}</span> ${costDeltaHtml(d.month_to_date, d.last_month_same_days)}<div class="muted">last month by the same day${d.same_days_to ? ` (to ${esc(d.same_days_to)})` : ""}</div></div>
+      ${d.same_days_to ? `<div title="Only days Azure has finished billing: the latest ones are still filling in"><span class="big">${esc(moneyText(d.last_month_same_days, cur))}</span> ${
+        costDeltaHtml(d.month_same_days, d.last_month_same_days)}<div class="muted">${esc(sameDaysText(d.same_days_to))}, against ${esc(moneyText(d.month_same_days, cur))} for the same days this month</div></div>` : ""}
       <div><span class="big">${esc(moneyText(d.last_month, cur))}</span><div class="muted">all of last month</div></div>
-      <div title="Usage at its daily rate so far, plus purchases counted once (and last month's later ones expected again)"><span class="big">${d.projected != null ? `≈ ${esc(moneyText(d.projected, cur))}` : "–"}</span><div class="muted">where this month is heading</div></div>
+      <div title="Usage at the daily rate of the days Azure has finished billing, plus purchases counted once (and last month's later ones expected again)"><span class="big">${d.projected != null ? `≈ ${esc(moneyText(d.projected, cur))}` : "–"}</span><div class="muted">where this month is heading</div></div>
       ${d.booked ? `<div><span class="big">${esc(moneyText(d.booked, cur))}</span><div class="muted">purchases this month (${esc((d.booked_days || []).map((b) => b.date.slice(5)).join(", "))}), in This month${d.booked_expected ? `; ${esc(moneyText(d.booked_expected, cur))} more expected as last month` : ""}</div></div>` : ""}
     </div>
     <h4>Last 30 days, usage</h4>${costBarsHtml(d.trend, cur)}
@@ -116,7 +135,7 @@ function costSummaryHtml(d) {
     <p class="muted">Actual cost, as invoiced, ${d.read_now ? "updated just now from Azure and kept on this machine" : asOfHtml(d.read_at)}.
       Azure's figures for the last day or two are still filling in.</p>
     ${d.updating ? '<p class="muted cost-updating">Newer figures are being read in the background; Refresh in a minute to see them.</p>' : ""}
-    <details class="mon-query"><summary>Queries sent</summary>${queryBlock(d)}</details>`;
+    ${queriesSentHtml(d)}`;
 }
 
 // A Cost card's links: a group opens like a click on it in the tree, a resource opens in Browse, Refresh reads again.
@@ -152,7 +171,7 @@ async function tabCost(node, body) {
     <h4>Last 30 days</h4>${costBarsHtml(d.trend, cur)}
     <h4>By meter, last 30 days</h4>${d.meters.length ? costPartsHtml(d.meters, cur) : '<p class="muted">No costs recorded for it in the last 30 days.</p>'}
     <p class="muted">Actual cost, as invoiced, ${asOfHtml(d.read_at)}. Azure's figures for the last day or two are still filling in.</p>
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock(d)}</details>`;
+    ${queriesSentHtml(d, "Query sent")}`;
 }
 
 // ---- the Cost view
@@ -273,8 +292,6 @@ function renderCostProgress(partial, total, started, baseline = 0) {
     <button type="button" class="link" id="cost-cancel">Stop</button></div>`;
 }
 
-// Cost rows for the chosen grouping, each {name, sub?, key?, month_to_date, last_month, last_month_same_days, booked, last_30_days,
-// last_7_days, previous_7_days, change, trend, spike?}; the 7-day figures and the trend are usage (no purchases).
 // The Cost view's data for the subscription picked in its own filter (all of the scope when none is).
 function costView(data) {
   const pick = $("cost-sub").value;
@@ -287,6 +304,8 @@ function costView(data) {
   return { ...data, subscriptions: only(data.subscriptions), groups: only(data.groups), spikes: only(data.spikes) };
 }
 
+// Cost rows for the chosen grouping, each {name, sub?, key?, month_to_date, last_month, month_same_days, last_month_same_days,
+// booked, last_30_days, last_7_days, previous_7_days, change, trend, spike?}; the 7-day figures and the trend are usage (no purchases).
 function costRows(data) {
   if (state.costGroup === "subscription") return data.subscriptions.map((s) => ({ ...s, name: subName(s.subscription_id) }));
   const scoped = currentScope().groups ? new Set(appliedGroups().map(groupKey)) : null;
@@ -306,11 +325,11 @@ function costRows(data) {
   const out = new Map();
   for (const g of groups) {
     const value = g.grouped ? (tagsOf.get(`${g.subscription_id}/${g.name}`) || {})[tag] || "(no tag)" : SUBSCRIPTION_LEVEL;
-    const row = out.get(value) || { name: value, count: 0, month_to_date: 0, last_month: 0, last_month_same_days: 0, booked: 0, last_30_days: 0,
-      last_7_days: 0, previous_7_days: 0, change: 0, trend: g.trend.map(() => 0) };
+    const row = out.get(value) || { name: value, count: 0, month_to_date: 0, last_month: 0, month_same_days: 0, last_month_same_days: 0, booked: 0,
+      last_30_days: 0, last_7_days: 0, previous_7_days: 0, change: 0, trend: g.trend.map(() => 0) };
     row.count += 1;
     if (g.spike) row.spikes = [...(row.spikes || []), g];
-    for (const k of ["month_to_date", "booked", "last_30_days", "last_7_days", "previous_7_days", "change"]) row[k] += g[k] || 0;
+    for (const k of ["month_to_date", "month_same_days", "booked", "last_30_days", "last_7_days", "previous_7_days", "change"]) row[k] += g[k] || 0;
     for (const k of ["last_month", "last_month_same_days"]) row[k] = row[k] == null || g[k] == null ? null : row[k] + g[k];
     g.trend.forEach((v, i) => { row.trend[i] += v; });
     out.set(value, row);
@@ -335,14 +354,14 @@ function renderCost() {
   $("cost-tag").innerHTML = keys.map((k) => `<option value="${esc(k)}" title="${esc(k)}" ${k === kept ? "selected" : ""}>${esc(shortTag(k))}</option>`).join("");
   $("cost-tag").title = $("cost-tag").value;
   $("cost-tag").classList.toggle("hidden", state.costGroup !== "tag");
-  const amount = (v) => `<span class="unit">${esc(cur)}</span>${esc(moneyText(v))}`;
+  const amount = (v) => isTinyCost(v) ? esc(moneyText(v, cur)) : `<span class="unit">${esc(cur)}</span>${esc(moneyText(v))}`;
   const sameDays = costSameDays(data);
   const pending = data.subscriptions.filter((s) => s.last_month_same_days == null).length;  // last month still being read
   $("cost-counters").innerHTML = single ? [
     ["This month", amount(sum("month_to_date")), pending ? "reading last month…"
-      : sameDays ? `${costDeltaHtml(sum("month_to_date"), sum("last_month_same_days")) || "–"} vs ${esc(sameDays)}` : ""],
+      : sameDays ? costVsHtml(sum("month_same_days"), sum("last_month_same_days"), sameDays) : ""],
     ["Last 30 days", amount(sum("last_30_days")), ""],
-    ["Last 7 days", amount(sum("last_7_days")), `${costDeltaHtml(sum("last_7_days"), sum("previous_7_days")) || "–"} vs the 7 days before`],
+    ["Last 7 days", amount(sum("last_7_days")), costVsHtml(sum("last_7_days"), sum("previous_7_days"), "the 7 days before")],
     ["Spikes", esc(String(data.spikes.length)), ""]].map(([label, n, extra]) => `<div class="counter ${label === "Spikes" && data.spikes.length ? "warning" : "info"}">
       <span class="n">${n}</span><span class="label">${esc(label)}</span>${extra ? `<br><span class="label">${extra}</span>` : ""}</div>`).join("") : "";
   const notes = [
@@ -354,7 +373,7 @@ function renderCost() {
   const text = $("cost-filter").value.trim().toLowerCase();
   const sort = $("cost-sort").value;
   const rows = costRows(data).filter((r) => !text || r.name.toLowerCase().includes(text) || (r.subscription_id && subName(r.subscription_id).toLowerCase().includes(text)));
-  const monthRise = (r) => (r.last_month_same_days == null ? 0 : r.month_to_date - r.last_month_same_days);
+  const monthRise = (r) => (r.last_month_same_days == null ? 0 : r.month_same_days - r.last_month_same_days);
   rows.sort((a, b) => (sort === "fall" ? a.change - b.change : sort === "month_rise" ? monthRise(b) - monthRise(a) : (b[sort] || 0) - (a[sort] || 0)));
   const money = (v, r) => moneyCell(v, single ? cur : (data.subscriptions.find((s) => s.subscription_id === r.subscription_id) || {}).currency || "");
   const nameCell = (r) => {  // the ⚠ goes right after the name, before a group's subscription line
@@ -380,16 +399,20 @@ function renderCost() {
     <p class="desc">Resource groups whose cost two days ago (the latest full day) was at least twice their usual day.</p>
     <ul>${data.spikes.slice(0, 10).map((g) => `<li class="static">${pill("warning")} <strong>${esc(g.name)}</strong> <span class="muted">${esc(subName(g.subscription_id))}</span>
       <div>${spikeCell(g)}</div></li>`).join("")}</ul></div>` : "";
-  // All of last month, and this month's change against the same days of it (a half month against a whole one would always fall).
-  const sameCell = (r) => (r.last_month == null ? '<span data-v="0" class="muted" title="The rest of last month is being read in the background">reading…</span>'
-    : `<span data-v="${monthRise(r)}">${money(r.last_month, r)}</span>${sameDays ? `<div class="muted" title="This month so far against ${esc(sameDays)}: ${esc(moneyText(r.last_month_same_days, cur))}">${
-      costDeltaHtml(r.month_to_date, r.last_month_same_days) || "–"} vs ${esc(sameDays)}</div>` : ""}`);
+  // All of last month, and this month's full days against the same days of it (a half month against a whole one would always fall).
+  const sameCell = (r) => {
+    if (r.last_month == null) return '<span data-v="0" class="muted" title="The rest of last month is being read in the background">reading…</span>';
+    const change = sameDays ? costVsHtml(r.month_same_days, r.last_month_same_days, sameDays) : "";
+    return `<span data-v="${monthRise(r)}">${money(r.last_month, r)}</span>${change ? `<div class="muted" title="${esc(sameDays)}: ${
+      esc(moneyText(r.last_month_same_days, cur))}. The same days this month: ${esc(moneyText(r.month_same_days, cur))}">${change}</div>` : ""}`;
+  };
   $("cost-body").innerHTML = `${notes}${spikes}${rows.length ? table(columns, rows.map((r) => [markup(nameCell(r)), markup(money(r.month_to_date, r)), markup(sameCell(r)), markup(money(r.last_30_days, r)),
     markup(money(r.last_7_days, r)), markup(`<span data-v="${r.change}">${costDeltaHtml(r.last_7_days, r.previous_7_days) || "–"}</span>`)]), `cost-${state.costGroup}`)
     : data.read ? '<p class="muted">Nothing matches.</p>' : ""}
-    <p class="muted">${esc(COST_KIND[data.cost_type || state.costType])}. This month is compared with the same days of last month;
+    <p class="muted">${esc(COST_KIND[data.cost_type || state.costType])}. This month's fully billed days are compared with the same days
+      of last month (Azure is still filling in the latest two);
       purchases such as reservations aren't counted as spikes.</p>
-    <details class="mon-query"><summary>Queries sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data)}`;
   if (state.view === "summary") renderSummaryCost(state.cost);
 }
 
@@ -417,7 +440,7 @@ function renderWaste() {
     ${groupedHtml("waste", data.rows, { groupOf: (r) => ({ key: r.finding, label: r.finding }), body,
       order: (a, b) => b.rows.length - a.rows.length || byName(a.label, b.label) })}`
     : `<p class="ok">✓ Nothing billed while idle. Checked: ${esc(data.checks.join("; "))}.</p>`}
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data, "Query sent")}`;
 }
 
 $("cost-subtabs").addEventListener("click", (event) => { const b = event.target.closest("[data-cost-sub]"); if (b) showCostSub(b.dataset.costSub); });

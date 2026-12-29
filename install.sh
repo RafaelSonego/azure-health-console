@@ -128,7 +128,7 @@ Remove it later with: pipx uninstall $PACKAGE-rc"
     say "Installing $version with pipx (pip checks every file against the signed list)…"
     cd "$work/release"
     $pipx upgrade-shared >/dev/null 2>&1 || true
-    $pipx install --force --python "$python" "$PACKAGE==$version" --pip-args="--require-hashes -c constraints.txt"
+    $pipx install --force --python "$python" "$PACKAGE==$version" --pip-args="--require-hashes --no-cache-dir -c constraints.txt"
     cd - >/dev/null
     has "$PACKAGE" || $pipx ensurepath >/dev/null 2>&1 || true
     finish "$version"

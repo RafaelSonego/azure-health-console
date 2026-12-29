@@ -55,6 +55,12 @@ These are the interfaces a change goes through; keep them the only way in.
 - **Monitoring tools: one provider interface** (`core/integrations/provider.py`). Each tool says which questions it
   can answer (`capabilities`) and answers them in the same shapes; the page never needs to know which tool
   answered. App code never names a vendor.
+- **A workload over time** (`web/routes/workload_time.py`): `workload_incident.py` reads *What happened*, `time_compare.py` puts
+  two times side by side, `cluster_changes.py` reads *What changed* for every workload. A workload's page as it is now is
+  `web/routes/workload_page.py`. All in `core/explore/`; what several routes share is on `Console`.
+- **Where numbers came from** (`core/explore/sources.py`): Azure's logs first, else the monitoring tool (`else_tool`), always with
+  `source` and `source_link` (the resource's Logs page, or the connection's `console_url()`). The page draws both with
+  `sourceLineHtml` (`monitoring.js`), so a new tool needs no page change.
 - **Health for any type** (`core/health.py`): generic signals first, then the resource's own metric alert rules,
   then a curated profile (`healthconsole/profiles/*.yaml`, overridable by the user), then a name-based fallback. No type has to be
   listed in advance.
@@ -91,7 +97,8 @@ cached per resource and view until **Refresh**.
 
 - `core.js`, `views.js`, `router.js`, `boot.js`: the shell (state, the API helper, views, addresses, start-up).
 - `browse.js`, `wiring.js`, `scope.js`: Browse, checks, the Scope bar.
-- `explore.js`, `resource-tabs.js` and one file per tab family (`aks-nodes.js`, `aks-workloads.js`, `aks-incident.js`, `aks-capacity.js`, `vmss.js`,
+- `explore.js`, `resource-tabs.js` and one file per tab family (`aks-nodes.js`, `aks-workloads.js` (a workload's page and the toolbar pickers), `aks-workload-parts.js` (its sections), `aks-problems.js` (What's wrong now),
+  `aks-pods.js`, `aks-pod-logs.js`, `aks-yaml.js`, `aks-incident.js` (What happened and What changed), `aks-capacity.js`, `vmss.js`,
   `runs-on.js`, `metrics.js`, `network-path.js`…): a resource's page. Shared by several tabs: `cmdHtml` (`core.js`,
   a command to copy) and `timelineListHtml` (`timeline-appinsights.js`, events under a heading per day); on the
   server, `activity.changes` (changes on any list of resources), `exposure` (a firewall, read once for Browse,
@@ -109,7 +116,8 @@ cached per resource and view until **Refresh**.
   404), never Resource Graph's absence: it also leaves out what you can't read; `arm.unreadable` words it. A split
   metric's series carry `dims`, dimension names in lower case. A fact, line or
   section marked `setting` is a colour about how it's set up: `web/static/js/tab-findings.js` lists every other red
-  or yellow of the Details and Network reads in Overview's Needs attention and as the tabs' badges; one naming a
+  or yellow of the Details and Network reads in Overview's Needs attention and as the tabs' badges, and puts them first
+  on those tabs (a section marked `explains`, from `log_section`, stays under its problem); one naming a
   metric in `signal` is left out while that metric's own signal is already red or yellow (listed once). The Scaling tab is `scaling` (the items
   and their status), `scale_rules` (an autoscale setting's profiles and rules in words) and `scale_own` (`BY_TYPE`:
   scaling a resource does itself, from its own record). The Network tab is `network_path` (the walk out from a resource and what's
@@ -125,6 +133,8 @@ cached per resource and view until **Refresh**.
   from their subnets; a child with no network of its own gets its top-level resource's tab (`_through_parent`). What a port is lives in
   `core/ports.py` (the team's names, then a cluster's, then `port_table.py`); Security names risky ports from it too.
 - One file per view: `triage.js`, `summary.js`, `cost.js`, `secrets.js`, `audit.js`, `settings.js`…
+  `triage-dashboard.js` draws Triage's tiles and chips from the cards on the page (`readTriageCard`), so a new card needs no
+  tile code: a coloured `.card` with a key, an `h3` and rows is enough; one that couldn't be read goes through `unreadCard`.
 
 ### Pages, addresses and Back
 
@@ -132,7 +142,7 @@ Every page has an address, kept by `router.js`:
 
 | Page | Address |
 |---|---|
-| A view, and its sub-tab | `#/triage`, `#/settings`…; `#/security?part=audit` (`VIEW_PARTS`: Security, Cost, Access) |
+| A view, and its sub-tab | `#/triage`, `#/settings`…; `#/security?part=audit` (`VIEW_PARTS`: Security, Cost, Access, Triage) |
 | A resource, its tab and the tab's own page | `#/resource?id=/subscriptions/…&tab=nodes&pool=web` |
 | A group's check, and a resource in it | `#/group?rg=<subscription>/<group>&open=/subscriptions/…&tab=…` |
 | A group's or a subscription's page in Browse | `#/resource-group?rg=<subscription>/<group>`, `#/subscription?id=<subscription>` |
@@ -143,7 +153,8 @@ Every page has an address, kept by `router.js`:
 - `navRecord(push)` writes the page into the browser's history: `push` for a step you took, a replace otherwise.
   Each entry keeps its title, its place (`placeOf`: a resource with all its tabs, a group's check, a view), the page
   before it (`back`, the browser's Back) and the last page outside its place with the steps to it (`away`). **← Back
-  to …** (`backLinkHtml`, `#nav-back` at the start of Browse's breadcrumb) names `away` and calls `history.go(-steps)`.
+  to …** (`backLinkHtml`, `#nav-back` at the start of Browse's breadcrumb) names `away` and calls `history.go(-steps)`. A page opened by a
+  link that isn't a resource (a rule's setting, a Triage card's full list) shows the same link in its `<view>-back` slot (`BACK_SLOTS`).
 - The resource checked is the page's header: `showDetail` hands it to `pageResource`, which fills `#res-title` and
   shows **Refresh this tab** and **Portal ↗** in Browse's one action row, and draws no header of its own in
   `#detail`. A resource opened inside a group's check keeps its own header there (`.explore-head`). `.pane-head` is

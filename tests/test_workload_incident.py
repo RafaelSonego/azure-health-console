@@ -56,6 +56,45 @@ def test_each_pod_with_its_peak_the_average_the_pods_running_and_its_kills():
     assert body["query"].index("sumif(v") < body["query"].index("max(cpu)") and "{" not in body["query"].replace("{5,10}", "")
 
 
+def test_new_relic_counts_every_kill_even_two_in_one_step_or_from_an_older_integration():
+    b = int(SPAN[0].timestamp())
+    nr = nr_data.NewRelicProvider({"name": "NR kills", "type": "newrelic", "account_ids": [1], "tenant": "t"}, client=FakeNr([
+        [[{"facet": ["api-1", "app"], "beginTimeSeconds": b, "cpu": 0.5, "memory": 500 * MIB}],
+         [{"facet": "api-1", "beginTimeSeconds": b, "restarts": 2.0, "oom": 1, "kills": 2.0},
+          {"facet": "api-1", "beginTimeSeconds": b + 60, "restarts": 0.0, "oom": 1, "kills": 0.0},  # seen dead, not restarted yet
+          {"facet": "api-1", "beginTimeSeconds": b + 120, "restarts": 1.0, "oom": 0, "kills": None}]]]))
+    [pod] = wi.read(FakeClient(posts={"/logs": table(["part"], [])}), WORKLOAD, SPAN, nr, nr.capabilities)["pods"]
+    assert pod["oom"] == [at(0), at(0), at(1)] and sum(n for _, n in pod["restarts"]) == 3
+
+
+def oom_rule(sample):
+    """nr_data.OOM_KILLED applied to one sample, by reading the NRQL as Python."""
+    code = nr_data.OOM_KILLED.replace(" IS NULL", " is None").replace(" = ", " == ").replace("AND", "and").replace("OR", "or")
+    return bool(eval(code, {"__builtins__": {}}, sample))
+
+
+@pytest.mark.parametrize("delta,last,reason,killed", [
+    (2, "OOMKilled", None, True),                   # killed and running again before the sample
+    (1, "OOMKilled", "CrashLoopBackOff", True),     # waiting to start again
+    (0, "OOMKilled", "CrashLoopBackOff", False),    # the same kill, seen again
+    (0, "None", "OOMKilled", False),                # not restarted yet: counted once, when it is
+    (1, "Error", None, False),
+    (0, None, "OOMKilled", True), (1, None, None, False)])  # an integration before 3.36
+def test_what_new_relic_calls_a_kill(delta, last, reason, killed):
+    assert oom_rule({"restartCountDelta": delta, "lastTerminatedExitReason": last, "reason": reason}) is killed
+
+
+def test_every_new_relic_read_of_kills_uses_the_one_rule():
+    client = FakeNr([[[], []] for _ in range(4)])
+    nr = nr_data.NewRelicProvider({"name": "NR", "type": "newrelic", "account_ids": [1], "tenant": "t"}, client=client)
+    nr.workload_memory("c", "shop", "Deployment", "api", refresh=True)
+    nr.workload_incident("c", "shop", "Deployment", "api", *SPAN, refresh=True)
+    nr.cluster_week("c", refresh=True)
+    nr.cluster_span("c", *SPAN[:2], refresh=True)
+    asked = [q for pair in client.sent for q in pair if "OOMKilled" in q]
+    assert len(asked) == 4 and all(nr_data.OOM_KILLED in q for q in asked)
+
+
 def test_the_monitoring_tool_answers_when_container_insights_has_nothing():
     b = int(SPAN[0].timestamp())
     nr = nr_data.NewRelicProvider({"name": "NR", "type": "newrelic", "account_ids": [1], "tenant": "t"}, client=FakeNr([
@@ -79,14 +118,17 @@ COMPONENTS = [{"id": "/c/other", "name": "aaa"}, {"id": "/c/api", "name": "shop-
 
 
 def app_insights(answers):
-    gets = {f"{c['id']}/query": table(["pod", "requests", "failed", "ms"], answers.get(c["name"], [])) for c in COMPONENTS}
+    gets = {f"{c['id']}/query": table(["pod", "t", "requests", "failed", "ms"], answers.get(c["name"], [])) for c in COMPONENTS}
     return FakeClient(gets=gets, query_handlers=[("microsoft.insights/components", lambda kql: [dict(c) for c in COMPONENTS])])
 
 
 def test_requests_come_from_the_component_that_knows_the_pods_whatever_its_name():
-    client = app_insights({"aaa": [["api-hot", 900, 90, 120.5]]})
+    client = app_insights({"aaa": [["api-hot", at(0), 300, 90, 100], ["api-hot", at(1), 600, 0, 130]]})
     out = wi.traffic(client, WORKLOAD, ["api-hot", "api-calm"], SPAN)
-    assert out["source"] == "App Insights aaa" and out["pods"] == {"api-hot": {"requests": 900, "failed": 90, "ms": 120.5}}
+    assert out["source_link"]["resource"] == "/c/other/logs"  # that component's own logs
+    assert out["source"] == "App Insights aaa" and out["pods"] == {
+        "api-hot": {"requests": 900, "failed": 90, "ms": 120, "series": [[at(0), 300], [at(1), 600]]}}  # ms over the requests, not the steps
+    assert f"bin_at(timestamp, 1m, datetime({at(0)}))" in out["queries"][0]["query"]
     assert len(out["queries"]) == 1 and "'api-hot', 'api-calm'" in out["queries"][0]["query"].replace('"', "'")
 
 
@@ -94,10 +136,10 @@ def test_without_requests_the_reason_is_said_and_the_tool_is_asked():
     none = wi.traffic(app_insights({}), WORKLOAD, ["api-hot"], SPAN)
     assert not none["found"] and none["reason"].startswith("None of the 2 App Insights components asked")
     nr = nr_data.NewRelicProvider({"name": "NR", "type": "newrelic", "account_ids": [1], "tenant": "t"},
-                                  client=FakeNr([[[{"facet": "api-hot", "requests": 50, "failed": 5, "seconds": 0.2}]]]))
+                                  client=FakeNr([[[{"facet": "api-hot", "beginTimeSeconds": int(SPAN[0].timestamp()), "requests": 50, "failed": 5, "seconds": 0.2}]]]))
     out = wi.traffic(app_insights({}), WORKLOAD, ["api-hot"], SPAN, nr, nr.capabilities)
-    assert out["found"] and out["pods"]["api-hot"] == {"requests": 50, "failed": 5, "ms": 200}
-    assert "host IN ('api-hot')" in nr.client.sent[0][0]
+    assert out["found"] and out["pods"]["api-hot"] == {"requests": 50, "failed": 5, "ms": 200, "series": [[at(0), 50]]}
+    assert "host IN ('api-hot')" in nr.client.sent[0][0] and "TIMESERIES 1 minutes" in nr.client.sent[0][0]
 
 
 def test_the_routes_check_what_they_are_given_and_the_export_has_the_same_hours(monkeypatch):
@@ -172,12 +214,13 @@ def test_the_pods_side_by_side_with_what_they_served_and_where_they_run(incident
 def test_without_the_kubernetes_api_the_tab_still_shows_the_pods(incident):
     page, bare = Page(), {"overview": {"namespace": "shop"}, "containers": [], "pods": [], "findings": []}
     html = page.call("incidentHtml", incident, bare)
+    assert html.startswith('<div class="src-line">') and "Source: Container Insights" in html and "/logs" in html
     assert "api-hot" in html and "of its limit" not in html and "k-limit" not in html
     assert "Try a longer time" in page.call("incidentHtml", {"found": False, "reason": "nothing", "queries": []}, bare)
 
 
 def test_the_time_box_always_shows_the_time_it_ends_at():
     page = Page()
-    assert "value=\"\"" not in page.call("incidentBarHtml", {}) and "Up to now" in page.call("incidentBarHtml", {})
+    assert '<input type="datetime-local" name="end" value=""' not in page.call("incidentBarHtml", {}) and "Up to now" in page.call("incidentBarHtml", {})
     picked = page.call("incidentBarHtml", {"window": {"hours": 6, "end": "2026-12-25T19:30:00Z"}})
     assert "data-inc-now" in picked and 'aria-pressed="true" data-inc-hours="6"' in picked and 'value="2026-12-25T' in picked

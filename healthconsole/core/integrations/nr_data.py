@@ -10,8 +10,9 @@ from ..times import iso_z
 from .matching import AZURE_ID, cached, match, name_index
 from .newrelic import NewRelicClient, NewRelicError
 from .provider import (ALERT_HISTORY, ALERTS, ENTITIES, ENTITY_SEARCH_LIMIT, LOG_LIMIT, LOGS, OOM_KILLS, PARTITION, WARNING_EVENTS, WORKLOADS,
-                       CLUSTER_WEEK, REQUESTS, RUNTIME_MEMORY, WORKLOAD_USAGE,
-                       REPORT_LIMIT, SEARCHABLE_NAME, Provider, ProviderError, match_entity)
+                       CLUSTER_SPAN, CLUSTER_WEEK, HPA_HISTORY, REQUESTS, RUNTIME_MEMORY, WORKLOAD_USAGE,
+                       REPORT_LIMIT, SEARCHABLE_NAME, Provider, ProviderError, match_entity,
+                       pod_served)
 
 LANGUAGE = "NRQL"  # the query language each sent query is labelled with (provider.Provider)
 
@@ -33,6 +34,13 @@ MAX_READS = 8
 PARALLEL_READS = 4
 OPERATORS = {"ABOVE": ">", "ABOVE_OR_EQUALS": ">=", "BELOW": "<", "BELOW_OR_EQUALS": "<=", "EQUALS": "=", "NOT_EQUALS": "!="}
 ADDITIVE = ("count", "sum")
+# `reason` is a container's state at the sample, so a pod killed and restarted between two samples never shows it; why it
+# last ended does. Integrations before 3.36 don't send that: `reason` is all they have.
+OOM_KILLED = ("(restartCountDelta > 0 AND lastTerminatedExitReason = 'OOMKilled')"
+              " OR (lastTerminatedExitReason IS NULL AND reason = 'OOMKilled')")
+POD_LIFE = (f"sum(restartCountDelta) AS restarts, filter(count(*), WHERE {OOM_KILLED}) AS oom,"
+            f" filter(sum(restartCountDelta), WHERE {OOM_KILLED}) AS kills")
+OOM_PODS = f"filter(uniqueCount(podName), WHERE {OOM_KILLED}) AS oomPods"
 _FUNCTION = re.compile(r"\bSELECT\s+([A-Za-z]+)\s*\(\s*(?:([A-Za-z]+)\s*\()?", re.I)
 _TIME_KEYS = {"beginTimeSeconds", "endTimeSeconds", "facet"}
 
@@ -46,6 +54,15 @@ def _iso_ms(value):
         return datetime.fromtimestamp(int(value) / 1000, timezone.utc).isoformat()
     except (TypeError, ValueError):
         return ""
+
+
+def _begins(row):
+    """When a TIMESERIES row's step starts, as ISO."""
+    return iso_z(datetime.fromtimestamp(row["beginTimeSeconds"], timezone.utc))
+
+
+def _between(start, end):
+    return f"SINCE {int(start.timestamp() * 1000)} UNTIL {int(end.timestamp() * 1000)}"
 
 
 def _pretty(entity_type):
@@ -78,7 +95,7 @@ class NewRelicProvider(Provider):
     kind = "newrelic"
     label = "New Relic"
     capabilities = (ALERTS, ENTITIES, LOGS, ALERT_HISTORY, OOM_KILLS, WARNING_EVENTS, WORKLOADS, REQUESTS, WORKLOAD_USAGE, CLUSTER_WEEK,
-                    RUNTIME_MEMORY)
+                    CLUSTER_SPAN, HPA_HISTORY, RUNTIME_MEMORY)
     reports = ("errors", "slow")
 
     def __init__(self, monitor, client=None):
@@ -523,7 +540,7 @@ class NewRelicProvider(Provider):
     def workload_memory(self, cluster_name, namespace, kind, name, refresh=False):
         where = self._workload_where(cluster_name, namespace, kind, name)
         nrqls = [f"SELECT average(memoryWorkingSetBytes) {where} FACET podName, containerName TIMESERIES 1 hour SINCE 7 days ago LIMIT MAX",
-                 f"SELECT sum(restartCountDelta) AS restarts, filter(count(*), WHERE reason = 'OOMKilled') AS oom {where}"
+                 f"SELECT {POD_LIFE} {where}"
                  " FACET podName TIMESERIES 1 hour SINCE 7 days ago LIMIT MAX"]
 
         def fetch():
@@ -535,7 +552,7 @@ class NewRelicProvider(Provider):
         """({pod: {<name>: [[iso, value]], restarts, oom}}, queries sent) from a query FACETed by pod and container, then
         one with restarts and OOM kills per pod. `columns` is {name: the answer's column}; containers are added up."""
         def read(answers, _):
-            pods, at = {}, lambda r: iso_z(datetime.fromtimestamp(r["beginTimeSeconds"], timezone.utc))
+            pods, at = {}, _begins
             for r in answers[0]:
                 for name, column in columns.items():
                     if r.get(column) is None or r.get("beginTimeSeconds") is None:
@@ -549,32 +566,32 @@ class NewRelicProvider(Provider):
                     continue
                 if r.get("restarts"):
                     pods[pod]["restarts"].append([at(r), int(r["restarts"])])
-                if r.get("oom"):
-                    pods[pod]["oom"].append(at(r))
+                if r.get("oom"):  # one time per kill
+                    pods[pod]["oom"] += [at(r)] * max(1, int(r.get("kills") or 0))
             return {pod: {**v, **{n: [list(x) for x in sorted(v[n].items())] for n in columns}} for pod, v in pods.items()} or None
         return self._each_account(nrqls, key, read)
 
     def workload_incident(self, cluster_name, namespace, kind, name, start, end, step, refresh=False):
         where = self._workload_where(cluster_name, namespace, kind, name)
-        since = f"SINCE {int(start.timestamp() * 1000)} UNTIL {int(end.timestamp() * 1000)}"
+        since = _between(start, end)
         every = f"TIMESERIES {int(step)} minutes {since} LIMIT MAX"
         nrqls = [f"SELECT max(cpuUsedCores) AS cpu, max(memoryWorkingSetBytes) AS memory {where} FACET podName, containerName {every}",
-                 f"SELECT sum(restartCountDelta) AS restarts, filter(count(*), WHERE reason = 'OOMKilled') AS oom {where} FACET podName {every}"]
+                 f"SELECT {POD_LIFE} {where} FACET podName {every}"]
 
         def fetch():
             found, sent = self._pod_series(nrqls, "incident", {"cpu": "cpu", "memory": "memory"})
             return {"found": bool(found), "pods": found or {}, "queries": sent}
         return cached(self._key("incident", cluster_name, namespace, kind, name, since), 60, fetch, refresh)
 
-    def pod_requests(self, pods, start, end, refresh=False):
-        since = f"SINCE {int(start.timestamp() * 1000)} UNTIL {int(end.timestamp() * 1000)}"
+    def pod_requests(self, pods, start, end, step, refresh=False):
+        since = _between(start, end)
         nrql = ("SELECT count(*) AS requests, filter(count(*), WHERE error IS TRUE) AS failed, average(duration) AS seconds FROM Transaction"
-                f" WHERE host IN ({', '.join(nrql_string(p) for p in pods)}) FACET host {since} LIMIT MAX")
+                f" WHERE host IN ({', '.join(nrql_string(p) for p in pods)}) FACET host TIMESERIES {int(step)} minutes {since} LIMIT MAX")
 
         def fetch():
-            found, sent = self._each_account([nrql], "pod requests", lambda answers, _: {
-                _facet(r): {"requests": int(r.get("requests") or 0), "failed": int(r.get("failed") or 0),
-                            "ms": None if r.get("seconds") is None else 1000 * r["seconds"]} for r in answers[0]} or None)
+            found, sent = self._each_account([nrql], "pod requests", lambda answers, _: pod_served([
+                (_facet(r), _begins(r), r.get("requests") or 0, r.get("failed") or 0, None if r.get("seconds") is None else 1000 * r["seconds"])
+                for r in answers[0] if r.get("beginTimeSeconds") is not None], step) or None)
             return {"found": bool(found), "pods": found or {}, "queries": sent}
         return cached(self._key("pod requests", *pods, since), 60, fetch, refresh)
 
@@ -582,7 +599,7 @@ class NewRelicProvider(Provider):
         if not K8S_CLUSTER.match(cluster_name or ""):
             raise ProviderError("That isn't a cluster name New Relic could have.")
         cluster = nrql_string(cluster_name)
-        nrqls = [f"SELECT sum(restartCountDelta) AS restarts, filter(uniqueCount(podName), WHERE reason = 'OOMKilled') AS oomPods,"
+        nrqls = [f"SELECT sum(restartCountDelta) AS restarts, {OOM_PODS},"
                  " max(memoryWorkingSetUtilization) AS maxOfLimit, average(requestedMemoryWorkingSetUtilization) AS avgOfRequest"
                  f" FROM K8sContainerSample WHERE clusterName = {cluster}"
                  " FACET namespaceName, deploymentName, statefulsetName, daemonsetName SINCE 7 days ago LIMIT MAX",
@@ -606,6 +623,57 @@ class NewRelicProvider(Provider):
             found, sent = self._each_account(nrqls, "week", read)
             return {"found": bool(found), **(found or {"workloads": [], "hpas": []}), "queries": sent}
         return cached(self._key("week", cluster_name), 600, fetch, refresh)
+
+    def cluster_span(self, cluster_name, start, end, refresh=False):
+        if not K8S_CLUSTER.match(cluster_name or ""):
+            raise ProviderError("That isn't a cluster name New Relic could have.")
+        kinds = [(kind, field) for kind, field in OWNERS if kind != "Job"]
+        where, since = f"FROM K8sContainerSample WHERE clusterName = {nrql_string(cluster_name)}", _between(start, end)
+        facet = f"FACET namespaceName, {', '.join(field for _, field in kinds)} {since} LIMIT MAX"
+        nrqls = ["SELECT uniqueCount(podName) AS pods, uniqueCount(containerName) AS containers, average(cpuUsedCores) AS cpu,"
+                 f" max(memoryWorkingSetBytes) AS memory {where} {facet}",
+                 "SELECT sum(restartCountDelta) AS restarts, uniqueCount(podName) AS pods, min(timestamp) AS firstAt, max(timestamp) AS lastAt,"
+                 f" {OOM_PODS} {where} AND restartCountDelta > 0 {facet}"]
+
+        def owner(r):
+            facet = r.get("facet") if isinstance(r.get("facet"), list) else []
+            named = next(((kind, name) for (kind, _), name in zip(kinds, facet[1:]) if name), None)
+            return (facet[0], *named) if named else None
+
+        def read(answers, _):
+            rows = {}
+            for r in answers[0]:
+                if owner(r):
+                    cpu = r.get("cpu")  # an average container's, so times the containers is the pod's
+                    rows[owner(r)] = {"pods": int(r.get("pods") or 0), "cpu": None if cpu is None else cpu * (r.get("containers") or 1),
+                                      "memory": r.get("memory"), "restarts": 0, "restarted_pods": 0, "oom_pods": 0,
+                                      "first_restart": None, "last_restart": None}
+            for r in answers[1]:
+                if owner(r) in rows:
+                    rows[owner(r)].update(restarts=int(r.get("restarts") or 0), restarted_pods=int(r.get("pods") or 0),
+                                          oom_pods=int(r.get("oomPods") or 0), first_restart=r.get("firstAt") and _iso_ms(r["firstAt"]),
+                                          last_restart=r.get("lastAt") and _iso_ms(r["lastAt"]))
+            return [{"namespace": n, "kind": k, "workload": w, **v} for (n, k, w), v in rows.items()] or None
+
+        def fetch():
+            found, sent = self._each_account(nrqls, "span", read)
+            return {"found": bool(found), "workloads": found or [], "queries": sent}
+        return cached(self._key("span", cluster_name, since), 60, fetch, refresh)
+
+    def hpa_history(self, cluster_name, namespace, hpa, start, end, step, refresh=False):
+        if not all(K8S_CLUSTER.match(x or "") for x in (cluster_name, namespace, hpa)):
+            raise ProviderError("That isn't a cluster, namespace and HPA New Relic could have.")
+        since = _between(start, end)
+        nrql = ("SELECT max(currentReplicas) AS pods, max(desiredReplicas) AS asked, latest(minReplicas) AS low, latest(maxReplicas) AS high"
+                f" FROM K8sHpaSample WHERE clusterName = {nrql_string(cluster_name)} AND namespaceName = {nrql_string(namespace)}"
+                f" AND displayName = {nrql_string(hpa)} TIMESERIES {int(step)} minutes {since}")
+
+        def fetch():
+            found, sent = self._each_account([nrql], "hpa", lambda answers, _: [
+                [_begins(r), *(None if r.get(k) is None else int(r[k]) for k in ("pods", "asked", "low", "high"))]
+                for r in answers[0] if r.get("beginTimeSeconds") is not None and r.get("pods") is not None] or None)
+            return {"found": bool(found), "points": found or [], "queries": sent}
+        return cached(self._key("hpa", cluster_name, namespace, hpa, since), 60, fetch, refresh)
 
     def runtime_memory(self, app, refresh=False):
         names = ", ".join(nrql_string(n) for n in RUNTIME_METRICS.values())

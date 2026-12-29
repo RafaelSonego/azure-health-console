@@ -267,16 +267,19 @@ def test_a_subscription_matches_by_id_only_from_a_guid_block():
     assert 'title="Matched by its subscription ID"' in js
 
 
-def test_a_cluster_s_overview_starts_with_the_cluster_now_and_folds_fine_signals():
-    """AKS Overview: the impact strip (nodes, pods, capacity) comes before every other card and reuses the Nodes read;
-    the Signals table is open only when one needs attention."""
+def test_a_cluster_s_overview_has_one_list_and_folds_fine_signals():
+    """AKS Overview: what's wrong in the cluster is in Needs attention, once, from the Nodes read; the Signals table is open only when one needs attention."""
     tabs = (STATIC / "js" / "resource-tabs.js").read_text()
     nodes = (STATIC / "js" / "aks-nodes.js").read_text()
-    assert tabs.index('id="aks-glance"') < tabs.index('<div class="ov-cards">')
-    assert "renderAksGlance(node)" in tabs and 'exploreGet("nodes", node)' in nodes.split("async function renderAksGlance")[1][:200]
+    assert "The cluster now" not in tabs + nodes and tabs.index('id="ov-cluster-fine"') < tabs.index('class="attn-list"') < tabs.index('id="ov-cluster-notes"')
+    assert "renderClusterAttention(node)" in tabs and 'exploreGet("nodes", node)' in nodes.split("async function renderClusterAttention")[1][:260]
+    css = (STATIC / "style.css").read_text()  # several reads fill the list: red is first whichever came last
+    # Needs attention has its row to itself; what isn't an error comes after the signals.
+    assert ".ov-wide { grid-column: 1 / -1; }" in css
+    order = [tabs.index(x) for x in ('class="attn-list"', 'id="ov-runs-on"', 'class="ov-signals"', "accessHereSlot(node.id)", 'id="ov-security"', 'id="ov-elsewhere"')]
+    assert order == sorted(order)
+    assert ".attn-list .attn-row:has(> .pill.critical) { order: 1; }" in css and ".attn-list .attn-row { order: 2;" in css
     assert '<details class="ov-signals"${attention.length ? " open" : ""}>' in tabs
-    for row in ('line("1", "Nodes"', 'line("2", "Pods"', 'line("3", "Capacity"'):
-        assert row in nodes
 
 
 def test_a_cluster_shows_each_fact_once():
@@ -284,7 +287,7 @@ def test_a_cluster_shows_each_fact_once():
     keeps 1.6.0's pool table and links to Workloads → Capacity, which says why each pool is flagged, with Top
     consumers; a cluster has its Scaling tab."""
     sections = (STATIC / "js" / "sections.js").read_text()
-    workloads = (STATIC / "js" / "aks-workloads.js").read_text()
+    workloads = (STATIC / "js" / "aks-problems.js").read_text()
     explore = (STATIC / "js" / "explore.js").read_text()
     nodes = (STATIC / "js" / "aks-nodes.js").read_text()
     assert "Also from" not in sections and "poolsTable(k.pools" in sections and '["capacity", "Capacity"]' in sections
@@ -330,7 +333,7 @@ def test_where_you_were_is_kept_only_with_remember_views_and_a_new_resource_star
 def test_a_section_s_header_counts_what_later_reads_add():
     """OOM kills and warning events from a monitoring tool arrive after the page is drawn: the header must count them
     (it read "none" above New Relic's kills), and What's wrong now must count every kill, not the rows listed."""
-    sections, workloads = (STATIC / "js" / "sections.js").read_text(), (STATIC / "js" / "aks-workloads.js").read_text()
+    sections, workloads = (STATIC / "js" / "sections.js").read_text(), (STATIC / "js" / "aks-problems.js").read_text()
     assert 'setPartCount(body, "ev-oom", ev.oomBase.length + extra.extra)' in sections
     assert 'setPartCount(body, "ev-events", ev.eventRows.length + extra.extra)' in sections
     assert "mergeMonitorOom(problems, extra.rows, extra.label, extra.byWorkload)" in sections
@@ -517,7 +520,7 @@ def test_details_sections_fold_and_a_jump_opens_a_folded_one():
     tabs, nodes = (STATIC / "js" / "resource-tabs.js").read_text(), (STATIC / "js" / "aks-nodes.js").read_text()
     assert ".map((s) => detailsSectionHtml(s, node))" in tabs
     jump = nodes[nodes.index('const stop = event.target.closest("[data-jump-to]");'):][:400]
-    assert "openForJump(el);" in jump and jump.index("openForJump(el);") < jump.index("scrollIntoView")
+    assert "openForJump(el);" in jump and jump.index("openForJump(el);") < jump.index("scrollUnderPinned(el);")  # below every pinned bar
 
 
 def test_a_subscription_role_opens_its_page_and_show_lists_share_columns():
@@ -662,15 +665,15 @@ def test_the_page_runs_only_its_own_script_files_and_cannot_be_framed():
     assert not handlers.search(page) and not handlers.search(app_js()), "an inline handler would be blocked"
 
 
-def test_azures_host_events_are_read_only_after_the_nodes_list_and_the_cluster_now_are_drawn():
+def test_azures_host_events_are_read_only_after_the_nodes_list_and_the_overview_are_drawn():
     """Azure's events about the node VMs are their own read (one Activity Log call per scale set): the Nodes tab asks
-    after drawing its list, then re-sorts; the cluster's Overview asks after its strip shows, so neither waits."""
+    after drawing its list, then re-sorts; the cluster's Overview asks after its list shows, so neither waits."""
     nodes = (STATIC / "js" / "aks-nodes.js").read_text()
     tab = nodes.split("async function tabNodes")[1].split("\nasync function ")[0]
     assert tab.index("  draw();\n") < tab.index('exploreGet("host-events", node)')
     assert "rows.sort((a, b) => nodeRank(a) - nodeRank(b));\n    draw();" in tab
-    glance = nodes.split("async function renderAksGlance")[1].split("\nfunction ")[0]
-    assert glance.index("box.innerHTML = aksGlanceHtml(data);") < glance.index('exploreGet("host-events", node)')
+    glance = nodes.split("async function renderClusterAttention")[1].split("\nfunction ")[0]
+    assert glance.index("drawClusterAttention(found, data, null);") < glance.index('exploreGet("host-events", node)')
     assert '"aks.host_events_days": "' in (STATIC / "js" / "settings.js").read_text()
 
 
@@ -697,10 +700,13 @@ def test_a_link_to_another_tab_is_a_step_in_the_history_so_back_returns_to_it():
     assert "openSub(go.dataset.gotoTab)" in handler and "showDetail(" not in handler
 
 
-def test_the_pods_a_workload_page_was_opened_for_stay_under_the_pinned_header():
-    """Centred once, they were pushed to 740 px of 900 by the cards filling above (link check 2026-12-07)."""
-    spot = (STATIC / "js" / "aks-workloads.js").read_text().split("function spotPods(box)")[1].split("\n}\n")[0]
-    assert "scrollUnderPinned(rows[0]);" in spot and "holdUnderPinned(rows[0], page);" in spot and "scrollIntoView" not in spot
+def test_every_jump_goes_through_the_helpers_that_know_the_pinned_bars():
+    """scrollIntoView can't see Panes' pinned header and tabs: titles landed behind them. `block: "start"` needs a CSS scroll margin."""
+    allowed = {"browse.js": 1, "aks-capacity-fix.js": 2, "investigate.js": 5}  # the tree's folder (nothing pinned over it); #cap-dx, #cap-path, .inv-step
+    found = {f.name: n for f in (STATIC / "js").glob("*.js") if (n := len(re.findall(r'scrollIntoView\(\{[^}]*block: "start"', f.read_text())))}
+    assert found == allowed
+    css = (STATIC / "style.css").read_text()
+    assert "#cap-dx, #cap-path { scroll-margin-top" in css and ".inv-step { scroll-margin-top" in css
 
 
 def test_the_nodes_list_marks_the_node_you_followed_without_outlining_it_off_screen():

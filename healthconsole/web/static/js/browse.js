@@ -560,7 +560,7 @@ $("graph").addEventListener("click", (event) => {
   showDetail(row.dataset.node, "overview", { push: true });
   document.querySelectorAll("#graph tr.selected").forEach((r) => r.classList.remove("selected"));
   row.classList.add("selected");
-  $("detail").scrollIntoView({ behavior: "smooth", block: "start" });  // it's drawn under the table, often off screen
+  scrollUnderPinned($("detail"));  // it's drawn under the table, often off screen
 });
 $("summary").addEventListener("click", (event) => {
   const page = event.target.closest("[data-group-page]");
@@ -608,12 +608,6 @@ function updateStatuses(s) {
 
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-function librariesMissing() {
-  const missing = [["Chart", "chart"]].filter(([name]) => typeof window[name] === "undefined");
-  return missing.length ? `The ${missing.map(([, what]) => what).join(" and ")} library didn't load. It ships with the
-    console (static/vendor), so something on this machine is blocking local files; try a hard refresh (Ctrl/Cmd+Shift+R).` : "";
 }
 
 const GRAPH_PROBLEM = new Set(["critical", "warning"]);
@@ -823,7 +817,7 @@ $("graph").addEventListener("click", (event) => {
   for (const g of $("graph").querySelectorAll(".dg-node.selected")) g.classList.remove("selected");
   hit.classList.add("selected");
   showDetail(hit.dataset.id, "overview", { push: true });
-  $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
+  scrollUnderPinned($("detail"));
 });
 const diagramFocusing = diagramFocus($("graph"));  // static/diagram.js
 

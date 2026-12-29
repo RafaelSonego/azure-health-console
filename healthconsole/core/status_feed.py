@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .cache import TtlCache
-from .guarded import GuardedClient, ServiceError, WriteBlocked
+from .guarded import GuardedClient, ServiceError, WriteBlocked, capped_body
 
 HOST = "azure.status.microsoft"
 FEED_URL = f"https://{HOST}/en-us/status/feed/"
@@ -67,12 +67,7 @@ def parse(xml_bytes):
 def fetch_xml(session=None):
     response = _FEED.send(session or requests.Session(), "GET", FEED_URL, TIMEOUT,
                           headers={"Accept": "application/rss+xml, text/xml"}, stream=True)
-    if response.status_code != 200:
-        raise ServiceError(f"{HOST} answered {response.status_code}.", "other")
-    body = response.raw.read(MAX_BYTES + 1, decode_content=True)
-    if len(body) > MAX_BYTES:
-        raise ServiceError(f"{HOST} sent more than {MAX_BYTES // 1000} KB; not read.", "other")
-    return body
+    return capped_body(response, HOST, MAX_BYTES)
 
 
 def read(refresh=False):

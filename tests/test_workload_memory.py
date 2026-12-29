@@ -3,9 +3,10 @@ from datetime import datetime, timedelta, timezone
 from flask import Flask
 
 from healthconsole.core import config
-from healthconsole.core.explore import aks_checks, runtime_caps, workload_memory as wm
+from healthconsole.core.explore import aks_checks, runtime_caps, sources, workload_memory as wm
 from healthconsole.web import create_blueprint
 from tests.conftest import SUB, FakeClient
+from tests.page import Page
 
 CLUSTER = f"/subscriptions/{SUB}/resourceGroups/aks/providers/Microsoft.ContainerService/managedClusters/shop-aks"
 MIB = 2**20
@@ -139,6 +140,9 @@ class Tool:
     label = "Tool"
     capabilities = ("workload usage", "cluster week")
 
+    def console_url(self):
+        return "https://tool.example"
+
     def workload_memory(self, cluster, namespace, kind, name):
         assert cluster == "shop-aks"
         return {"found": True, "pods": {"api-9": {"points": [[hour(h), 600 * MIB] for h in range(8)], "restarts": [], "oom": []}},
@@ -155,11 +159,44 @@ def test_without_container_insights_the_monitoring_tool_answers_both():
     workload = {"cluster_id": CLUSTER, "namespace": "shop", "kind": "Deployment", "name": "api"}
     out = wm.read(empty, workload, None, Tool(), Tool.capabilities)
     assert out["source"] == "Tool" and out["pods"][0]["now_mib"] == 600 and len(out["queries"]) == 2
+    assert out["source_link"] == {"url": "https://tool.example", "label": "Open Tool"}  # the connection's own, never a name kept here
     assert not wm.read(empty, workload, None, None, ())["found"]
     week = wm.cluster_week(empty, CLUSTER, Tool(), Tool.capabilities)
     assert week["source"] == "Tool" and week["hpas"][0]["at_max_percent"] == 70
     ci = FakeClient(posts={"/logs": table(["Namespace", "Workload", "restarts", "oom_pods"], [["shop", "api", 3, 1]])})
-    assert wm.cluster_week(ci, CLUSTER, Tool(), Tool.capabilities)["source"] == "Container Insights"
+    week = wm.cluster_week(ci, CLUSTER, Tool(), Tool.capabilities)
+    assert week["source"] == "Container Insights" and week["source_link"]["resource"] == f"{CLUSTER}/logs"
+
+
+def test_a_tool_that_fails_is_said_and_one_without_a_console_has_no_link():
+    class Plain(Tool):
+        def console_url(self):
+            return ""
+
+        def cluster_week(self, cluster):
+            raise RuntimeError("")
+    nothing = {"found": False, "source": "Azure", "queries": [], "reason": "None."}
+    answer = {"found": True, "queries": [{"query": "q"}]}
+    assert sources.else_tool(nothing, Plain(), True, lambda: answer)["source_link"] is None
+    assert sources.else_tool(nothing, Plain(), False, lambda: answer) is nothing  # it can't answer this
+    week = wm.cluster_week(FakeClient(posts={"/logs": table(["Namespace"], [])}), CLUSTER, Plain(), Tool.capabilities)
+    assert not week["found"] and "Container Insights has no pods" in week["reason"] and week["reason"].endswith("Tool: ")
+
+
+def test_every_chart_page_says_its_source_with_a_link_and_its_queries():
+    page = Page()
+    link = {"url": "https://tool.example", "label": "Open <Tool>"}
+    queries = [{"label": "Tool", "query": "SELECT 1"}]
+    line = page.call("sourceLineHtml", {"found": True, "source": "<Tool>", "source_link": link, "queries": queries})
+    assert "Source: &lt;Tool&gt;" in line and 'href="https://tool.example' in line and "Open &lt;Tool&gt; ↗" in line and "SELECT 1" in line
+    azure = page.call("sourceLineHtml", {"found": True, "source": "CI", "source_link": {"resource": f"{CLUSTER}/logs", "label": "Open"}, "queries": []})
+    assert f"/resource{CLUSTER}/logs" in azure and "<details" not in azure
+    assert "<a " not in page.call("sourceLineHtml", {"found": True, "source": "T", "source_link": None, "queries": []})
+    asked = page.call("sourceLineHtml", {"found": False, "source": "T", "source_link": link, "queries": queries})
+    assert "SELECT 1" in asked and "Source:" not in asked  # nothing found: what was asked, not where it came from
+    week = page.call("memoryScalingHtml", {}, {"found": True, "source": "Tool", "source_link": link, "queries": queries, "workloads": []})
+    memory = page.call("workloadMemoryHtml", {"found": True, "source": "Tool", "source_link": link, "queries": queries, "pods": [], "chart": []}, {})
+    assert all(html.startswith('<div class="src-line">') and html.count("SELECT 1") == 2 for html in (week, memory))  # once to read, once to copy
 
 
 def test_the_routes_check_what_they_are_given():

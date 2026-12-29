@@ -5,8 +5,9 @@ from datetime import datetime, timedelta, timezone
 
 from ..arm import ArmError
 from ..investigate.appinsights import kql_string
+from ..times import from_iso
 from . import aks, appinsights
-from ..integrations.provider import sent as sent_queries
+from .sources import CONTAINER_INSIGHTS, azure_source, else_tool
 from .workload_names import owner_regex
 
 WEEK = "P7D"
@@ -83,30 +84,9 @@ def series_ci(client, cluster_id, namespace, kind, name):
             "reason": "" if pods else "Container Insights has no memory rows for this workload in the last 7 days."}
 
 
-def ci_else_tool(found, source, able, ask):
-    """`found` as Container Insights gave it, or `ask()`'s answer from the monitoring tool when it has nothing."""
-    found["source"] = "Container Insights"
-    if found["found"] or source is None or not able:
-        return found
-    label = getattr(source, "label", "") or "The monitoring tool"
-    try:
-        tool = ask()
-    except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
-        return {**found, "reason": f"{found['reason']} {label}: {str(error).splitlines()[0][:300]}"}
-    return {**tool, "source": label, "queries": found["queries"] + sent_queries(label, tool["queries"]),
-            "reason": "" if tool["found"] else f"{found['reason']} {label} has none either."}
-
-
-def _when(stamp):
-    try:
-        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
 def growth_per_hour(points):
     """MiB per hour, the least-squares slope of the pod's memory over its own hours; None under MIN_POINTS."""
-    xs = [(_when(t) - _when(points[0][0])).total_seconds() / 3600 for t, _ in points] if points else []
+    xs = [(from_iso(t) - from_iso(points[0][0])).total_seconds() / 3600 for t, _ in points] if points else []
     if len(points) < MIN_POINTS or not xs[-1]:
         return None
     ys = [v / MIB for _, v in points]
@@ -123,7 +103,7 @@ def _median(values):
 def around_rollout(pods, rollout_at):
     """The 24 hours before the last rollout against the 24 after: memory per pod (MiB), pods running, restarts.
     None when there's no rollout in the week, or too little data on one side."""
-    at = _when(rollout_at) if rollout_at else None
+    at = from_iso(rollout_at) if rollout_at else None
     if not at:
         return None
     sides = {}
@@ -131,11 +111,11 @@ def around_rollout(pods, rollout_at):
         values, per_hour, restarts = [], {}, 0
         for p in pods.values():
             for t, v in p["points"]:
-                when = _when(t)
+                when = from_iso(t)
                 if start <= when < end:
                     values.append(v / MIB)
                     per_hour[t] = per_hour.get(t, 0) + 1
-            restarts += sum(n for t, n in p["restarts"] if start <= _when(t) < end)
+            restarts += sum(n for t, n in p["restarts"] if start <= from_iso(t) < end)
         if len(per_hour) < 2:
             return None
         sides[side] = {"memory_per_pod": round(sum(values) / len(values)), "pods": round(sum(per_hour.values()) / len(per_hour), 1),
@@ -153,7 +133,7 @@ def shape(pods, rollout_at=None, now=None):
         pts = p["points"]
         if not pts:
             continue
-        first = _when(pts[0][0])
+        first = from_iso(pts[0][0])
         rows.append({"pod": name, "started": pts[0][0], "before_window": bool(first and first <= edge),
                      "last_seen": pts[-1][0], "now_mib": round(pts[-1][1] / MIB),
                      "peak_mib": round(max(v for _, v in pts) / MIB), "growth_mib_h": growth_per_hour(pts),
@@ -169,9 +149,10 @@ def shape(pods, rollout_at=None, now=None):
 def read(client, workload, rollout_at=None, source=None, can=()):
     """A workload's memory week: Container Insights, else the monitoring tool's (`workload usage`)."""
     cluster, namespace, kind, name = workload["cluster_id"], workload["namespace"], workload["kind"], workload["name"]
-    found = ci_else_tool(series_ci(client, cluster, namespace, kind, name), source, "workload usage" in can,
-                         lambda: source.workload_memory(cluster.rstrip("/").split("/")[-1], namespace, kind, name))
-    out = {"found": found["found"], "source": found["source"], "queries": found["queries"], "reason": found.get("reason", "").strip()}
+    ci = {**series_ci(client, cluster, namespace, kind, name), **azure_source(CONTAINER_INSIGHTS, cluster)}
+    found = else_tool(ci, source, "workload usage" in can, lambda: source.workload_memory(cluster.rstrip("/").split("/")[-1], namespace, kind, name))
+    out = {"found": found["found"], "source": found["source"], "source_link": found["source_link"], "queries": found["queries"],
+           "reason": found.get("reason", "").strip()}
     return {**out, **shape(found["pods"], rollout_at)} if found["found"] else out
 
 
@@ -186,10 +167,9 @@ def _ci_week_kql():
 
 
 def cluster_week(client, cluster_id, source=None, can=()):
-    """{found, source, workloads: [{namespace, workload, restarts, oom_pods, max_of_limit?, avg_of_request?}],
+    """{found, source, source_link, workloads: [{namespace, workload, restarts, oom_pods, max_of_limit?, avg_of_request?}],
     hpas: [{namespace, hpa, at_max_percent}], queries, reason}: Container Insights' restarts and OOM kills (it keeps no
     HPA history), else the monitoring tool's, which also has memory against limit and request, and HPA time at max."""
-    label = getattr(source, "label", "") or "The monitoring tool"
     kql = _ci_week_kql()
     sent = [{"label": "Container Insights: restarts and OOM kills per workload, 7 days", "query": kql, "timespan": WEEK}]
     reason = ""
@@ -197,17 +177,8 @@ def cluster_week(client, cluster_id, source=None, can=()):
         rows = aks.resource_logs(client, cluster_id, kql, WEEK)
     except ArmError as error:
         rows, reason = [], f"Container Insights couldn't be read: {appinsights.why(error)}"
-    if rows:
-        return {"found": True, "source": "Container Insights", "queries": sent, "hpas": [], "reason": "",
-                "workloads": [{"namespace": r["Namespace"], "workload": r["Workload"], "restarts": int(r.get("restarts") or 0),
-                               "oom_pods": int(r.get("oom_pods") or 0)} for r in rows]}
-    reason = reason or "Container Insights has no pods for this cluster in the last 7 days."
-    if source is not None and "cluster week" in can:
-        try:
-            tool = source.cluster_week(cluster_id.rstrip("/").split("/")[-1])
-        except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
-            return {"found": False, "source": "", "queries": sent, "workloads": [], "hpas": [],
-                    "reason": f"{reason} {label}: {str(error).splitlines()[0][:300]}"}
-        tool_sent = sent_queries(label, tool["queries"])
-        return {**tool, "source": label, "queries": sent + tool_sent, "reason": "" if tool["found"] else f"{reason} {label} has none either."}
-    return {"found": False, "source": "", "queries": sent, "workloads": [], "hpas": [], "reason": reason}
+    found = {"found": bool(rows), **azure_source(CONTAINER_INSIGHTS, cluster_id), "queries": sent, "hpas": [],
+             "reason": "" if rows else reason or "Container Insights has no pods for this cluster in the last 7 days.",
+             "workloads": [{"namespace": r["Namespace"], "workload": r["Workload"], "restarts": int(r.get("restarts") or 0),
+                            "oom_pods": int(r.get("oom_pods") or 0)} for r in rows]}
+    return else_tool(found, source, "cluster week" in can, lambda: source.cluster_week(cluster_id.rstrip("/").split("/")[-1]))

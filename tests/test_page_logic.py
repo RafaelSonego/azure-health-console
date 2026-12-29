@@ -378,53 +378,52 @@ def test_a_quiet_scale_set_is_all_clear(page):
     assert "✓ No health problem in the last 30 days" in html and "Removed since" not in html and "Nothing in the last 30 days" in html
 
 
-def test_the_cluster_now_names_the_node_azure_will_move_and_the_ones_it_replaced(page):
+def test_overview_names_the_node_azure_will_move_and_tells_the_replaced_ones_plainly(page):
     page.at("2026-11-29T12:00:00Z")
     host = {"available": True, "days": 30, "failed": 0, "nodes": {
         "aks-web-vmss000003": {"gone": False, "events": [HOST_EVENT]},
         "aks-web-vmss000004": {"gone": False, "events": [{**HOST_EVENT, "deadline": None}]},
         "aks-web-vmss00000m": {"gone": True, "events": [HOST_EVENT]}}}  # gone: its date no longer matters
-    row = page.call("hostGlanceHtml", host)
-    assert row.startswith('<div class="glance-row" id="aks-glance-host">') and '<span class="pill critical"' in row
-    assert "Azure moves <strong>aks-web-vmss000003</strong> off a failing server by" in row
-    assert "1 node Azure reported problems with" in row and "1 node replaced after Azure's events" in row
-    assert '"node":"aks-web-vmss000003"' in row.replace("&quot;", '"')  # opens Nodes on that node
-    assert page.call("hostCriticalRows", host) == [["Azure will move aks-web-vmss000003 off a failing server",
-                                                    "Azure's own events about the node's virtual machine",
-                                                    {"tab": "nodes", "node": "aks-web-vmss000003"}]]
-    quiet = page.call("hostGlanceHtml", {"available": True, "days": 30, "failed": 0, "nodes": {}})
-    assert "✓ Azure reported no problem with any node's virtual machine" in quiet and "pill healthy" in quiet
-    gap = page.call("hostGlanceHtml", {"available": True, "days": 30, "failed": 2, "nodes": {}})
-    assert "✓" not in gap and "2 nodes couldn't be read" in gap and "pill unknown" in gap and "pill healthy" not in gap
-    down = page.call("hostGlanceHtml", {"available": False, "reason": "no <access>"})
-    assert "couldn't be read: no &lt;access&gt;" in down and "pill unknown" in down
+    moving, other = page.call("hostFindings", host)
+    assert (moving["status"], moving["text"]) == ("critical", "Azure will move aks-web-vmss000003 off a failing server")
+    assert moving["due"] == HOST_EVENT["deadline"] and moving["target"] == {"tab": "nodes", "node": "aks-web-vmss000003"}
+    assert other["status"] == "warning" and other["text"] == "1 node Azure reported problems with, last 30 days" and "vmss000004" in other["what"]
+    assert " by <span title=" in page.call("clusterFindingsHtml", [moving])  # the date, in the line itself
+    ok = {"available": True, "source": "kubernetes"}
+    assert "1 node replaced after Azure's events" in page.call("clusterNotesHtml", ok, host)
+    assert page.call("clusterNotesHtml", ok, {"available": True, "days": 30, "failed": 0, "nodes": {}}) == ""
+    assert "couldn't be read for 2 nodes" in page.call("clusterNotesHtml", ok, {"available": True, "days": 30, "failed": 2, "nodes": {}})
+    assert "couldn't be read: no &lt;access&gt;" in page.call("clusterNotesHtml", ok, {"available": False, "reason": "no <access>"})
 
 
-def test_the_cluster_now_fills_the_node_vms_row_after_its_strip_and_raises_a_pending_move(page):
+def test_azures_node_events_join_needs_attention_even_without_kubernetes(page):
     page.at("2026-11-29T12:00:00Z")
     host = {"available": True, "days": 30, "failed": 0, "nodes": {"aks-web-vmss000003": {"gone": False, "events": [HOST_EVENT]}}}
     page.run(f"""
       const node = {{ id: "/c/aks", type: AKS_TYPE }}; state.exploreNode = node; globalThis.__asked = [];
-      exploreGet = (view) => {{ __asked.push(view); return Promise.resolve(view === "nodes" ? {{ available: false, reason: "off VPN" }} : {json.dumps(host)}); }};
-      globalThis.__attn = []; $("ov-cluster").insertAdjacentHTML = (where, html) => __attn.push(html);
-      globalThis.__done = renderAksGlance(node);""")
+      exploreGet = (view) => {{ __asked.push(view); return Promise.resolve(view === "nodes" ? {{ available: false, reason: "off <VPN>" }} : {json.dumps(host)}); }};
+      globalThis.__done = renderClusterAttention(node);""")
     page.wait("__done")
-    assert page.js("__asked") == ["nodes", "host-events"]  # the strip first, then Azure's events
-    assert "Azure moves <strong>aks-web-vmss000003</strong>" in page.js('$("aks-glance-host").outerHTML')
-    assert len(page.js("__attn")) == 1 and "Azure will move aks-web-vmss000003 off a failing server" in page.js("__attn[0]")
+    assert page.js("__asked") == ["nodes", "host-events"]  # the list first, then Azure's events
+    assert page.js('$("ov-cluster").innerHTML').count("Azure will move aks-web-vmss000003 off a failing server") == 1
+    assert "couldn't be read: off &lt;VPN&gt;" in page.js('$("ov-cluster-notes").innerHTML')
 
 
-def test_a_node_named_in_the_cluster_now_opens_that_node_s_page(page):
+def test_nodes_from_container_insights_still_say_what_is_wrong_and_what_was_not_checked(page):
+    data = {"available": True, "source": "container_insights", "reason": "off VPN", "pools": [], "nodes": [
+        {"name": "n<1>", "ready": False, "problems": ["NotReady"], "events": [], "pods": None}]}
+    [row] = page.call("clusterFindings", data)
+    html = page.call("clusterFindingsHtml", [row])
+    assert row["text"] == "1 of 1 node not ready" and "n&lt;1&gt;" in html and "n<1>" not in html
+    assert "Pods and capacity weren't checked" in page.call("clusterNotesHtml", data, None)
+
+
+def test_a_node_named_in_needs_attention_opens_that_node_s_page(page):
     page.run('state.exploreNode = { id: "/c/aks" }; globalThis.__shown = []; showDetail = (...a) => __shown.push(a);'
              '__fire(document, "[data-glance]", { glance: JSON.stringify({ tab: "nodes", node: "aks-web-vmss000003" }) });')
     assert page.js("__shown") == [["/c/aks", "nodes", {"push": True, "sub": {"node": "aks-web-vmss000003"}}]]
     page.run('__fire(document, "[data-glance]", { glance: JSON.stringify({ tab: "nodes", problems: true }) });')
     assert page.js("__shown[1]") == ["/c/aks", "nodes", {"push": True, "sub": {}}]  # the tab: nodes to look at come first
-
-
-def test_the_cluster_now_keeps_a_place_for_azures_node_events_even_without_kubernetes(page):
-    assert 'id="aks-glance-host"' in page.call("aksGlanceHtml", {"available": False, "reason": "off VPN"})
-    assert 'id="aks-glance-host"' in page.call("aksGlanceHtml", {"available": True, "source": "container_insights", "nodes": [], "pools": []})
 
 
 UNDER_SET = "/subscriptions/s1/resourceGroups/mc/providers/Microsoft.Compute/virtualMachineScaleSets/pool-vmss"
@@ -487,7 +486,7 @@ def test_the_overview_card_fills_after_it_draws_and_problems_join_needs_attentio
     page.run(f"""globalThis.__asked = []; state.exploreNode = {{ id: "/c/aks", type: AKS_TYPE }};
       globalThis.__done = renderRunsOn(state.exploreNode);""")
     page.wait("__done")
-    assert page.js("__asked") == ["runs-on"]  # a cluster's VMs are in The cluster now: not read twice
+    assert page.js("__asked") == ["runs-on"]  # a cluster's VMs are in Needs attention already: not read twice
     page.run(f"""globalThis.__asked = []; state.exploreNode = {{ id: "/s/empty" }}; $("ov-runs-on").classList.add("hidden");
       exploreGet = (view) => {{ __asked.push(view); return Promise.resolve({{ resources: [], groups: [], errors: [] }}); }};
       globalThis.__done = renderRunsOn(state.exploreNode);""")
@@ -851,7 +850,7 @@ NODES = {"available": True, "pool_requests_warn": 0.8, "pools": [{"pool": "web",
 
 
 @pytest.mark.parametrize("sub, has, lacks", [
-    ({}, ["Nodes to look at (1)", "web-1", "All 2 nodes ›", "2 pods on it not ready"], ["web-0", "Where you are in Nodes"]),
+    ({}, ["Nodes to look at", "web-1", "All 2 nodes ›", "2 pods on it not ready"], ["web-0", "Where you are in Nodes"]),
     ({"list": "all"}, ["All 2 nodes", "web-0", "web-1", "nodes-filter"], ["Nodes to look at"]),
     ({"pool": "web"}, ["Pool - web", "Its nodes", "web-0"], ["Nodes to look at"]),
     ({"node": "web-1"}, ["Pool - web", "web-1", "detail of web-1"], ["web-0"]),
@@ -865,6 +864,10 @@ def test_nodes_opens_on_the_nodes_to_look_at_and_drills_into_pools_and_nodes(pag
       globalThis.__done = tabNodes({{ id: "/c/aks" }}, __body);""")
     page.wait("__done")
     shown = page.js('__body.innerHTML + $("nodes-table").innerHTML + $("node-page").innerHTML')
+    if not sub:
+        assert page.js('$("nodes-look").textContent') == "1"
+        order = [shown.index(x) for x in ("Nodes to look at", 'id="nodes-table"', 'id="nodes-host"', "Node pools")]
+        assert order == sorted(order)  # what's wrong first
     if "node" in sub and sub["node"].startswith("web"):  # back on a list, the node opened is marked
         page.run('state.subPage = { list: "all" }; globalThis.__done = tabNodes({ id: "/c/aks" }, __body);')
         page.wait("__done")
@@ -977,8 +980,10 @@ def test_the_overview_counts_pending_pods_no_node_holds_yet(page):
     pod = lambda name, phase, ready=1: {"pod": name, "phase": phase, "ready": ready, "containers": 1, "leftover": False}
     data = {"available": True, "source": "kubernetes", "nodes": [{"name": "a", "ready": True, "pods": {"not_ready": 1},
             "pod_list": [pod("ok", "Running"), pod("bad", "Running", 0)]}], "unplaced": [pod("waiting", "Pending", 0)]}
-    texts = [r[0] for r in page.call("aksCriticalRows", data)]
-    assert "2 of 3 pods not ready" in texts and "1 pod Pending (not placed or not started)" in texts
+    for node in data["nodes"]:
+        node.update(problems=[], events=[])
+    [row] = page.call("clusterFindings", data)
+    assert row["text"] == "2 of 3 pods not ready" and row["what"] == "1 Pending (not placed or not started)"
 
 
 def test_investigate_s_steps_have_an_address_and_back_closes_the_deeper_one_without_reading_again(page):
@@ -1018,7 +1023,7 @@ def test_a_landed_card_stays_under_the_header_while_cards_above_it_fill_until_th
       globalThis.__on = {}; addEventListener = (e, f) => { __on[e] = f; }; removeEventListener = (e) => { delete __on[e]; };
       const el = { isConnected: true }; __timers = [];
       holdUnderPinned(el, { isConnected: true }); __timers = __timers.filter((t) => t.ms < 8000); __runTimers();
-      __ro(); __ro();""")  # the glance card grows twice
+      __ro(); __ro();""")  # a card above grows twice
     assert page.js("__aims") == ["auto", "auto"]
     page.run('__on.wheel(); if (__ro) __ro();')
     assert page.js("__aims") == ["auto", "auto"] and page.js("__ro") is None  # the person scrolled: left where they are
@@ -1073,17 +1078,58 @@ def test_a_duration_past_two_days_reads_in_days_not_hours(page):
     assert page.call("duration", 50 * 3600) == "about 2 days"
 
 
-def test_triage_s_line_says_pods_were_not_checked_until_the_pod_check_ran(page):
-    page.run("""state.triageData = { subscriptions: 1, cards: [{ key: "aks", items: [], status: null, clusters: 2 }, { key: "alerts", items: [] }] };
-      state.aksSweep = null; renderTriageSummary();""")
-    line = page.js('$("triage-summary").textContent')
-    assert "No problems in 1 subscription(s) across 2 areas that were read" in line
-    assert "Pods in 2 AKS cluster(s) aren't checked yet" in line
-    page.run("""state.aksSweep = { result: { rows: [{ status: "critical" }, { status: "healthy" }] } }; renderTriageSummary();""")
-    line = page.js('$("triage-summary").textContent')
-    assert "that were read" not in line and "The pod check found problems in 1 of 2 cluster(s)" in line
-    page.run("""state.triageData.cards[0].clusters = 0; state.aksSweep = null; renderTriageSummary();""")
-    assert "Pods" not in page.js('$("triage-summary").textContent')  # no cluster in scope: nothing to say
+def _tile(**over):
+    return {"key": "alerts", "title": "Fired alerts", "tone": "critical", "count": "2", "critical": 2, "warning": 0,
+            "name": "shop", "detail": "1 alert", "unread": "", "fresh": "", "worse": False, **over}
+
+
+def test_triage_s_line_says_all_clear_only_when_every_check_answered(page):
+    ok, grey = _tile(tone="healthy"), _tile(tone="unknown")
+    assert "✓ Nothing needs attention" in page.call("triageHeadline", [ok, ok], 0)
+    for line in (page.call("triageHeadline", [ok, grey], 0), page.call("triageHeadline", [ok], 1)):
+        assert "Nothing wrong found so far" in line and "✓" not in line
+    assert "1 not checked" in page.call("triageHeadline", [ok, grey], 0) and "1 still loading" in page.call("triageHeadline", [ok], 1)
+    assert "spinner" in page.call("triageHeadline", [ok], 1) and "spinner" in page.call("triageHeadline", [_tile()], 1)
+    assert "spinner" not in page.call("triageHeadline", [_tile(), grey], 0)  # nothing running: nothing turning
+    line = page.call("triageHeadline", [_tile(), _tile(tone="warning"), ok, grey], 0)
+    assert "<strong>2 checks need attention</strong>" in line and "1 critical · 1 warning · 1 found nothing wrong · 1 not checked" in line
+    assert "<strong>1 check needs attention</strong>" in page.call("triageHeadline", [_tile()], 0)
+
+
+def test_a_triage_tile_names_the_worst_and_says_what_is_new(page):
+    html = page.call("triageTileHtml", _tile(count="3", warning=1, fresh="1 new", worse=True))
+    assert '<span class="tri-n">3</span>' in html and "2 critical, 1 warning" in html and "See all 3" in html
+    assert '<strong class="tri-name">shop</strong>' in html and "1 new" in html and "worse</span>" in html
+    assert "&lt;b&gt;" in page.call("triageTileHtml", _tile(name="<b>")) and "<b>" not in page.call("triageTileHtml", _tile(name="<b>"))
+
+
+def test_a_triage_tile_not_read_says_why_and_never_shows_a_number(page):
+    html = page.call("triageTileHtml", _tile(tone="unknown", count="0", critical=0, name="", detail="", unread="Forbidden"))
+    assert '"tri-n"' not in html and "Couldn&#39;t be read: Forbidden" in html and "not read" in html.lower()
+
+
+def test_triage_s_aks_tile_offers_the_pod_check_until_it_ran(page):
+    aks = _tile(key="aks", tone="unknown", count="0", critical=0, name="", detail="")
+    page.run('state.triageData = { subscriptions: 1, cards: [{ key: "aks", items: [], clusters: 2 }] }; state.aksSweep = null;')
+    html = page.call("triageTileHtml", aks)
+    assert html.count("Pods in 2 clusters aren&#39;t checked yet") == 1 and "data-pods-check>Check pods now" in html and '"tri-n"' not in html
+    page.run('state.aksSweep = { running: "Reading pods", startedAt: 5000 };')
+    html = page.call("triageTileHtml", aks)
+    assert html.count("Checking pods…") == 1 and "data-pods-check" not in html and "not checked" not in html.lower()
+    assert "spinner" in html and 'class="elapsed" data-start="5000"' in html  # it moves and counts: the check is running
+    page.run('state.aksSweep = { error: "No access" };')
+    assert "The pod check failed: No access" in page.call("triageTileHtml", aks) and "Check pods again" in page.call("triageTileHtml", aks)
+    page.run("state.aksSweep = { result: { rows: [] }, at: Date.now() + 1000 };")
+    assert "data-pods-check" not in page.call("triageTileHtml", aks)
+    page.run("state.triageData.cards[0].clusters = 0; state.aksSweep = null;")
+    assert "Pods" not in page.call("triageTileHtml", aks)  # no cluster in scope: nothing to say
+
+
+def test_a_triage_check_azure_refused_is_grey_not_green(page):
+    card = {"key": "eol", "title": "End of life", "description": "", "items": [], "status": None}
+    assert 'class="card clear' in page.call("renderCard", card)
+    refused = page.call("renderCard", {**card, "error": "Forbidden"})
+    assert 'class="card unknown' in refused and "clear" not in refused.split(">")[0] and "Forbidden" in refused
 
 
 def test_triage_s_aks_card_is_grey_until_the_pod_check_runs_then_takes_its_colour(page):
@@ -1118,7 +1164,7 @@ def test_triage_s_aks_count_and_chip_count_the_clusters_the_pod_check_flags(page
             {"id": "/s/c/clusters/three", "status": "unknown"}, {"id": "/s/d/clusters/four", "status": "healthy"}]
     rows = [{"name": r["id"].rsplit("/", 1)[1], "problems": ["x"], **r} for r in rows]
     page.run(f"""state.aksSweep = {{ result: {{ clusters: 4, counts: {{}}, rows: {json.dumps(rows)} }}, at: Date.now() }};
-      renderAksSweep(); triageChips();""")
+      state.triagePart = "all"; renderAksSweep();""")
     assert page.js('__card.querySelector("h3 .count").textContent') == 2  # one (both ways, once) and two
     assert '<span class="chip-n">2</span>' in page.js('$("triage-chips").innerHTML')
     assert '<span class="count">2</span>' in page.call("renderCard", aks)  # a redraw keeps it
@@ -1130,6 +1176,16 @@ def _triage_with_aks(page, pod_check):
       loadServiceNowCards = loadMonitorCards = loadAppInsightsCard = loadAiModelsCard = () => {{}};
       runAksSweep = () => {{ __sweeps++; }};
       api = async () => ({{ subscriptions: 1, cards: [{{ key: "aks", title: "AKS clusters", description: "", items: [], status: null, clusters: 2 }}] }});""")
+
+
+def test_triage_s_first_load_says_what_it_checks_in_a_panel_until_azure_answers(page):
+    _triage_with_aks(page, False)
+    page.run("""globalThis.__while = ""; const answer = api;
+      api = async (...a) => { if (a[0] === "api/triage") __while = $("triage-cards").innerHTML; return answer(...a); };""")
+    page.wait("loadTriage()")
+    html = page.js("__while")
+    assert 'class="tri-loading"' in html and "Checking 1 subscription for problems…" in html and "spinner" in html and "data-start" in html
+    assert "tri-loading" not in page.js('$("triage-cards").innerHTML')  # the answer takes its place
 
 
 def test_the_pod_check_setting_runs_it_each_time_triage_reads_its_cards(page):
@@ -1153,7 +1209,7 @@ def test_without_the_setting_refresh_keeps_the_pod_check_dated_and_never_all_cle
     aks = page.js("state.triageData.cards[0]")
     assert page.js(f"aksCardState({json.dumps(aks)}).tone") == "unknown"  # grey, not green
     assert "may have changed since" in page.js(f"aksCardState({json.dumps(aks)}).line")
-    assert "may have changed since: Check again" in page.js('$("triage-summary").textContent')
+    assert page.js("aksTileNote().action") == "Check pods again"
     page.run("""state.aksSweep.result.rows = [{ status: "critical" }];""")
     assert page.js(f"aksCardState({json.dumps(aks)}).tone") == "critical"  # a problem it found still counts
     assert "Pods as checked at" in page.js(f"aksCardState({json.dumps(aks)}).line")
@@ -1335,6 +1391,34 @@ def test_a_resource_opened_from_another_view_starts_at_its_top_on_the_named_tab_
     assert page.js("state.tabLanding") is None  # within Browse, a link to another resource sets no landing
 
 
+def test_another_tab_starts_at_its_top_and_a_redraw_of_the_same_one_stays_put(page):
+    page.run("""globalThis.__tops = []; globalThis.__was = [scrollUnderPinned, startsAbovePinned, renderTab, checkDiagnostics, pinUnder];
+      scrollUnderPinned = (el) => __tops.push(el.id); startsAbovePinned = () => true; checkDiagnostics = pinUnder = () => {};
+      renderTab = () => Promise.resolve();
+      state.snapshot = { tenant_id: "t", root_id: "/s/x", nodes: [{ id: "/s/x", name: "x", readable: true, status: "healthy", type: "t", signals: [] }] };
+      state.target = { kind: "resource" }; state.detailNode = null;
+      $("detail").querySelector = () => document.createElement("nav");""")
+    try:
+        opened = []
+        for call in ('showDetail("/s/x", "overview")', 'showDetail("/s/x", "details", { push: true })', 'showDetail("/s/x", "details")'):
+            page.run(f"__tops = []; {call};")
+            opened.append(len(page.js("__tops")))
+        assert opened == [1, 1, 0]
+        page.run('__tops = []; startsAbovePinned = () => false; showDetail("/s/x", "overview", { push: true });')
+        assert page.js("__tops") == []  # nothing scrolled past: no move
+    finally:
+        page.run("[scrollUnderPinned, startsAbovePinned, renderTab, checkDiagnostics, pinUnder] = __was; $(\"detail\").querySelector = () => null;")
+
+
+def test_back_opens_the_closed_list_its_row_is_in(page):
+    page.run("""globalThis.__was = [scrollUnderPinned, holdUnderPinned, spotlight, linkTo]; scrollUnderPinned = holdUnderPinned = spotlight = () => {};
+      const body = { isConnected: true }, list = { tagName: "DETAILS", open: false, dataset: {}, matches: () => false, parentElement: body };
+      globalThis.__list = list; linkTo = () => ({ parentElement: list, closest: () => null });
+      state.tabLanding = { id: "/x", left: "l", at: 0 }; __timers = []; landOnTab({ id: "/x" }, body); __runTimers();
+      [scrollUnderPinned, holdUnderPinned, spotlight, linkTo] = __was;""")
+    assert page.js("__list.open") is True
+
+
 def test_back_to_a_resource_still_outlines_the_link_it_was_left_by(page):
     page.run("""globalThis.__did = []; scrollUnderPinned = () => {}; spotlight = (el) => __did.push(el.name); holdUnderPinned = () => {};
       const link = { name: "to-z", dataset: { open: JSON.stringify({ id: "/s/z" }) }, closest: () => null };
@@ -1356,17 +1440,28 @@ def test_a_tab_badge_is_red_only_when_something_it_counts_is_critical(page):
     assert page.js("__badges['tool-newrelic']") == {"count": 1, "tone": "critical", "title": ""}
 
 
-def test_a_saved_scope_without_connections_shows_changed_while_connections_are_picked(page):
+def test_a_connection_a_saved_scope_doesnt_hold_is_named_not_called_a_change(page):
     page.run("""state.subscriptions = [{ id: "s1", name: "prod-1" }]; state.connDraft = { servicenow: "ServiceNow PROD" };
       state.savedScopes = [{ name: "PROD", subscriptions: ["prod-1"], resource_groups: [], tag_filters: {}, connections: {} }];
-      renderConnectionPickers = () => {}; renderSubscriptions = () => {}; loadGroups = async () => {}; applyScope = () => {};
-      renderSavedButton = () => {};""")
+      renderConnectionPickers = () => {}; renderSubscriptions = () => {}; loadGroups = async () => {}; applyScope = () => {};""")
+    button = lambda: page.js('$("saved-button").textContent')  # noqa: E731
     page.wait("applySavedScope(state.savedScopes[0])")
     assert page.js("state.connDraft.servicenow") == "ServiceNow PROD"  # the views keep using the pick
-    assert page.js("activeChanged()")  # but the saved scope doesn't hold it: Update is offered
+    assert button() == "PROD (+ ServiceNow)" and "alert rules" in page.js('$("saved-changed-text").textContent')
+    page.run('state.scope.tags = { cost: "1" }; renderSavedButton();')  # a draft, put back by hand or by Revert
+    assert button() == "PROD (changed)"
+    page.run("state.scope.tags = {}; renderSavedButton();")
+    assert button() == "PROD (+ ServiceNow)"
+    page.run('state.scope.tags = { cost: "1" };')
+    page.wait("applySavedScope(state.savedScopes[0])")
+    assert not page.js("activeState().changed")
     page.run('state.savedScopes[0].connections = { servicenow: "ServiceNow PROD" };')
     page.wait("applySavedScope(state.savedScopes[0])")
-    assert not page.js("activeChanged()")
+    assert button() == "PROD"
+    page.run('state.connDraft = { servicenow: "Other" }; renderSavedButton();')  # another connection than the saved one is a change
+    assert button() == "PROD (changed)"
+    page.wait("applySavedScope(state.savedScopes[0])")
+    assert button() == "PROD" and page.js("state.connDraft.servicenow") == "ServiceNow PROD"
 
 
 def test_what_changed_names_its_baseline_like_the_rest_of_the_console(page):
@@ -1476,9 +1571,10 @@ def _triage_cards(page):
         c.querySelector = (q) => (q === "h3" ? h3 : q === "h3 .count" && count != null ? { textContent: count } : null);
         return c; };
       const loading = document.createElement("div"); loading.classList.add("card");  // a card still loading: no key yet
+      loading.querySelector = (q) => (q === "h3" ? { childNodes: [{ nodeType: 3, textContent: "New Relic" }] } : null);
       $("triage-cards").children = [__card("alerts", "critical", "Fired alerts", "4"), __card("aks", "clear", "AKS clusters", "0"),
         __card("public_access", "", "Exposed to the internet", "15"), loading, __card("card-servicenow", "warning", "ServiceNow: open incidents", null, true)];
-      triageChips();""")
+      state.triagePart = "all"; drawTriage();""")
     return page.js('$("triage-chips").innerHTML')
 
 
@@ -1489,15 +1585,138 @@ def test_triage_has_a_chip_per_card_in_page_order_with_its_colour_and_count(page
     tones = re.findall(r'class="status-chip ([a-z]*)"', html)
     assert tones == ["critical", "healthy", "info", "warning"]
     assert '>Fired alerts <span class="chip-n">4</span>' in html and "ServiceNow: open incidents</button>" in html
+    assert ">AKS clusters</button>" in html  # nothing found: no number
+
+
+def test_triage_opens_on_a_tile_per_check_that_needs_attention_red_first(page):
+    _triage_cards(page)
+    page.run('$("triage-cards").children.reverse(); state.triagePart = ""; drawTriage();')
+    html = page.js('$("triage-tiles").innerHTML')
+    assert re.findall(r'data-tile="([^"]+)"', html) == ["alerts", "card-servicenow"]
+    groups = html.split('class="tri-group"')[1:]
+    assert "Exposed to the internet" in groups[0] and "AKS clusters" in groups[1] and "Still loading" in groups[2]
+    assert "2 checks need attention" in page.js('$("triage-summary").innerHTML') and page.js('$("triage-chips").innerHTML') == ""
+
+
+def test_a_triage_check_not_read_has_a_grey_tile_and_servicenow_waits_while_it_loads(page):
+    _triage_cards(page)
+    page.run("""const snow = __card("card-servicenow", "", "ServiceNow", null, true), own = snow.querySelector;
+      snow.querySelector = (q) => (q === ".loading" ? {} : q === ".loading .elapsed" ? { dataset: { start: "7000" } } : own(q));
+      $("triage-cards").children = [__card("eol", "unknown", "End of life", "0"), snow]; state.triagePart = ""; drawTriage();""")
+    html = page.js('$("triage-tiles").innerHTML')
+    assert re.findall(r'data-tile="([^"]+)"', html) == ["eol"] and "ServiceNow…" in html and "For information" not in html
+    assert "spinner" in html and 'data-start="7000"' in html  # counts from when the card started, whatever redraws
+    assert "1 not checked · 1 still loading" in page.js('$("triage-summary").innerHTML')
+
+
+def test_a_triage_tile_s_worst_row_comes_first_critical_and_its_lines_stay_apart(page):
+    page.run("""const row = (tone, name, ...lines) => ({ querySelector: (q) => (q === `.row-head .pill.${tone}` ? {} : q === ".row-head strong" ? { textContent: name } : null),
+        children: [{ tagName: "DIV", classList: { contains: () => false }, childNodes: lines.flatMap((l, i) => (i ? [{ nodeName: "BR" }] : []).concat({ nodeName: "#text", textContent: l })) }] });
+      const c = document.createElement("div"); c.className = "card critical"; c.dataset.card = "aks";
+      c.querySelector = (q) => (q === "h3" ? { childNodes: [] } : null);
+      c.querySelectorAll = () => [row("warning", "mild", "m"), row("critical", "bad", "8 pods not ready", "node moves")];
+      globalThis.__read = readTriageCard(c); __read.html = "";""")
+    assert page.js("[__read.name, __read.detail, __read.critical, __read.warning]") == ["bad", "8 pods not ready · node moves", 1, 1]
+
+
+def test_a_triage_tile_opens_its_card_with_the_tiles_still_there_and_closes_it(page):
+    _triage_cards(page)
+    page.run("""state.view = "triage"; globalThis.__pushed = []; navRecord = (push) => { __pushed.push([push, routeHash(currentRoute())]); };
+      const click = (hit) => { for (const fn of $("view-triage").listeners.click) fn({ target: { closest: (s) => (s === `[${hit[0]}]` ? { dataset: hit[1] } : null) } }); };
+      state.triagePart = ""; click(["data-card-jump", { cardJump: "alerts" }]);
+      globalThis.__open = triageCardEls().filter((c) => c.classList.contains("tri-on")).map(cardKey); globalThis.__html = $("triage-tiles").innerHTML;
+      click(["data-card-jump", { cardJump: "alerts" }]); globalThis.__closed = triageCardEls().filter((c) => c.classList.contains("tri-on")).length;
+      showTriagePart("all", { push: true }); click(["data-tri-dash", {}]);""")
+    # Opening and closing a check is no step in the history; every card on one page is.
+    assert page.js("__pushed") == [[False, "#/triage?part=alerts"], [False, "#/triage"], [True, "#/triage?part=all"], [True, "#/triage"]]
+    assert page.js("__open") == ["alerts"] and page.js("__closed") == 0
+    html = page.js("__html")
+    assert re.findall(r'data-tile="([^"]+)"', html) == ["alerts", "card-servicenow"]  # the others stay
+    assert html.count('aria-expanded="true"') == 1 and "Hide details" in html and "tri-tile critical open" in html
+    assert page.js("parseRoute('#/triage?part=aks')") == {"view": "triage", "part": "aks"}
+    assert page.js("parseRoute('#/triage?part=%3Cb%3E')") == {"view": "triage"}
+    page.run('showTriagePart("gone"); triageCardEls().splice(0); $("triage-cards").children = $("triage-cards").children.filter(cardKey); drawTriage();')
+    assert "nothing to show in the scope in use" in page.js('$("triage-gone").innerHTML')
 
 
 def test_a_triage_chip_shows_its_card_and_stays_marked(page):
     _triage_cards(page)
     page.run("""globalThis.__spot = null; spotlightCard = (card, bar, key) => { __spot = [cardKey(card), key]; };
       const chip = { dataset: { cardJump: "aks" } };
-      $("triage-chips").listeners.click[0]({ target: { closest: () => chip } }); triageChips();""")
+      for (const fn of $("view-triage").listeners.click) fn({ target: { closest: (s) => (s === "[data-card-jump]" ? chip : null) } });
+      drawTriage();""")
     assert page.js("__spot") == ["aks", "aks"] and page.js("state.triageSpot") == "aks"
     assert re.search(r'data-card-jump="aks" aria-pressed="true"', page.js('$("triage-chips").innerHTML'))
+
+
+def test_an_open_triage_tile_s_fill_wins_over_its_colour_and_its_arrow_isn_t_cut_off():
+    css = (Path(__file__).parent.parent / "healthconsole/web/static/style.css").read_text(encoding="utf-8")
+    rule = ".tri-tile.open { position: relative; overflow: visible; background:"  # as specific as the red tile's: the later one wins
+    assert css.index(rule) > css.index(".tri-tile.critical {") and ".tri-tile.open::after {" in css
+
+
+def test_the_nodes_to_look_at_box_takes_its_colour_again_when_azure_s_events_arrive(page):
+    page.run("""globalThis.__toned = []; sectionTone = (s) => __toned.push(s); nodesTableHtml = () => "";
+      const box = $("nodes-table"); box.closest = (q) => (q === "section.section" ? "the box" : null);
+      const ctx = { rows: [], sub: {}, picked: null, filters: false, data: {}, fromInsights: false };
+      drawNodes({ ...ctx, page: "tab" }); drawNodes({ ...ctx, page: "all" });""")
+    assert page.js("__toned") == ["the box"]
+
+
+def test_a_clicked_triage_tile_flashes_when_it_opens_not_when_it_closes(page):
+    _triage_cards(page)
+    page.run("""globalThis.__flash = []; spotlight = (el) => __flash.push(el.name); showUnderPinned = () => {};
+      scrollerOf = () => ({ scrollBy() {} }); const tile = { name: "tile", style: {} };
+      const button = { dataset: { cardJump: "alerts" }, closest: () => tile, getBoundingClientRect: () => ({ top: 0 }) };
+      $("triage-tiles").querySelectorAll = (q) => (q === "[data-card-jump]" ? [button] : []);
+      $("triage-tiles").contains = () => false; state.triagePart = ""; showTriagePart("alerts"); showTriagePart("");""")
+    assert page.js("__flash") == ["tile"]
+
+
+def test_an_open_triage_check_sits_right_after_its_own_tile(page):
+    page.run("""globalThis.__tiles = [0, 1, 2].map(() => ({ style: {} })); globalThis.__group = { style: {} };
+      $("triage-tiles").querySelectorAll = (q) => (q === ".tri-tile" ? __tiles : q === ".tri-group" ? [__group] : []);
+      $("triage-cards").style.setProperty = (name, value) => { __at = value; }; globalThis.__at = null; placeTriageCard(1, 3);""")
+    first, second, third = page.js("__tiles.map((t) => t.style.order)")
+    assert first < second < page.js("__at") < third < page.js("__group.style.order")
+    page.run("placeTriageCard(-1, 3);")  # a check without a tile (green): under the row of names
+    assert page.js("__at") > page.js("__group.style.order")
+
+
+def test_a_triage_check_opened_low_on_the_page_scrolls_but_its_tile_stays_in_view(page):
+    page.run("""globalThis.innerHeight = 800; const by = []; globalThis.__by = by;
+      coveredAbove = () => ({ scroller: { scrollBy: ({ top }) => by.push(top), getBoundingClientRect: () => ({ bottom: 800 }) }, covered: 100 });
+      const at = (top, bottom) => ({ getBoundingClientRect: () => ({ top, bottom }) });
+      showUnderPinned(at(500, 900), 8, at(300, 490)); showUnderPinned(at(500, 2000), 8, at(300, 490)); showUnderPinned(at(500, 700), 8, at(300, 490));""")
+    assert page.js("__by") == [108, 192]  # just enough; a tall card stops with its tile under the header; in view: no move
+
+
+def test_triage_s_dashboard_never_uses_the_packed_grid_s_row_spans(page):
+    # packCards sets a span from each child's height; stretched over it in the tiles' grid, "Checking…" grew off the screen.
+    css = (Path(__file__).parent.parent / "healthconsole/web/static/style.css").read_text(encoding="utf-8")
+    assert "#view-triage:not(.tri-all) #triage-cards > * { grid-row: auto !important; align-self: start; }" in css
+
+
+def test_summary_s_line_reads_a_card_s_list_as_one_sentence(page):
+    page.run("""document.querySelector = () => null; state.summaryParts = { problems: "7 problems." }; state.summaryTones = {}; state.summaryCards = ["problems", "cost"]; state.persona = null;
+      setSummary("cost", "", "Cost, 1 of 1 subscription(s):\\n- This month: 5.00\\n- Spikes: 0");""")
+    assert page.js('$("summary-line").textContent') == "7 problems. Cost, 1 of 1 subscription(s): This month: 5.00 · Spikes: 0"
+    assert "\n- Spikes" in page.js("state.summaryParts.cost")  # Copy summary keeps its list
+
+
+def test_the_page_a_persona_opens_on_is_the_first_tab(page):
+    order = page.js("""(() => { const was = document.querySelector, kept = [...menuItems];
+      menuItems.splice(0, menuItems.length, ...["triage", "summary", "security", ""].map((view) => ({ dataset: { view } })));
+      const nav = { kids: [...menuItems], get firstElementChild() { return this.kids[0]; }, moves: 0,
+        prepend(...els) { this.moves++; this.kids = [...els, ...this.kids.filter((k) => !els.includes(k))]; } };
+      document.querySelector = () => nav;
+      const seen = ["summary", "security", "network", "triage", "triage"].map((home) => {
+        state.persona = { home }; homeTabFirst(); return nav.kids.map((k) => k.dataset.view); });
+      document.querySelector = was; menuItems.splice(0, menuItems.length, ...kept);
+      return { seen, moves: nav.moves }; })()""")
+    assert order["seen"] == [["summary", "triage", "security", ""], ["security", "triage", "summary", ""],
+                             ["triage", "summary", "security", ""], ["triage", "summary", "security", ""], ["triage", "summary", "security", ""]]
+    assert order["moves"] == 3  # already in place: nothing moves, so a focused tab keeps the focus
 
 
 def test_summary_status_chips_use_the_same_helper(page):
@@ -1511,14 +1730,66 @@ def test_a_pinned_bar_is_measured_by_its_border_box_so_layout_padding_counts(pag
     assert page.js("__seen") == {"box": "border-box"}
 
 
-@pytest.mark.parametrize("bar_bottom,card_top,scrolls", [(-300, -200, True), (120, 100, True), (120, 200, False), (120, 700, True)])
-def test_a_chip_scrolls_to_its_card_unless_it_is_already_in_view(page, bar_bottom, card_top, scrolls):
-    page.run(f"""globalThis.__scrolled = false; globalThis.innerHeight = 900;
-      const card = document.createElement("div"); card.getBoundingClientRect = () => ({{ top: {card_top} }});
-      card.scrollIntoView = () => {{ __scrolled = true; }};
-      const bar = document.createElement("div"); bar.getBoundingClientRect = () => ({{ bottom: {bar_bottom} }});
-      spotlightCard(card, bar, "k");""")
-    assert page.js("__scrolled") is scrolls
+def pinned_pane(page, top, bottom=None, in_table=False, tabs="sticky"):
+    """A pane from y=50 to 850 under a 100 px header and 100 px of tabs (so covered to 250), and `__el` in it."""
+    page.run(f"""globalThis.__by = null; globalThis.__css ||= globalThis.getComputedStyle; globalThis.innerHeight = 900;
+      const bar = (cls, top, offsetHeight, position = "sticky") => ({{ cls, top: `${{top}}px`, offsetHeight, position, offsetParent: {{}}, contains: () => false }});
+      const bars = [bar(".pane-head", 0, 100), bar(".tabs", 100, 100, "{tabs}")];
+      const pane = {{ overflowY: "auto", scrollHeight: 2000, clientHeight: 500, paddingTop: "0px",
+        getBoundingClientRect: () => ({{ top: 50, bottom: 850 }}),
+        querySelectorAll: (s) => bars.filter((b) => s.split(", ").includes(b.cls)), scrollBy: ({{ top }}) => {{ __by = top; }} }};
+      const table = {{ querySelector: (s) => (s === "thead th" ? bar("th", 200, 30) : null) }};
+      globalThis.__el = {{ parentElement: pane, offsetParent: {{}}, contains: () => false, closest: () => ({"table" if in_table else "null"}),
+        getBoundingClientRect: () => ({{ top: {top}, bottom: {bottom if bottom is not None else top + 40} }}) }};
+      getComputedStyle = (el) => el;""")
+
+
+@pytest.fixture
+def pane(page):
+    yield lambda *args, **kwargs: pinned_pane(page, *args, **kwargs)
+    page.run("getComputedStyle = __css;")
+
+
+@pytest.mark.parametrize("tabs,in_table,moved", [("sticky", False, 392), ("static", False, 492), ("sticky", True, 362)])
+def test_a_page_lands_below_every_bar_pinned_over_it_not_behind_them(page, pane, tabs, in_table, moved):
+    pane(650, tabs=tabs, in_table=in_table)  # a table's row: below its header too
+    page.run("scrollUnderPinned(__el);")
+    assert page.js("__by") == moved
+
+
+@pytest.mark.parametrize("top,bottom,moved", [
+    (300, 400, None), (200, 300, -58), (700, 900, 58), (700, 1900, 442)])  # in view, behind the bars, below, taller than the room
+def test_a_panel_opened_under_its_row_is_shown_with_its_top_in_view(page, pane, top, bottom, moved):
+    pane(top, bottom)
+    page.run("showUnderPinned(__el);")
+    assert page.js("__by") == moved
+
+
+@pytest.mark.parametrize("top,past", [(100, True), (249, True), (250, False), (600, False)])
+def test_a_tab_opens_at_its_top_only_when_the_last_one_was_scrolled_past_it(page, pane, top, past):
+    pane(top)
+    assert page.js("startsAbovePinned(__el)") is past and page.js("startsAbovePinned(null)") is False
+
+
+@pytest.mark.parametrize("card_top,scrolls", [(100, True), (249, True), (300, False), (700, True)])
+def test_a_chip_scrolls_to_its_card_unless_it_is_already_in_view(page, pane, card_top, scrolls):
+    pane(card_top)
+    page.run("""globalThis.__spot = spotlight; spotlight = () => {}; spotlightCard(__el, { querySelectorAll: () => [] }, "k"); spotlight = __spot;""")
+    assert (page.js("__by") is not None) is scrolls
+
+
+def test_the_pods_a_workload_page_was_opened_for_come_first_and_the_page_stays_at_its_top(page):
+    page.run("""globalThis.__moved = [];  globalThis.__order = ["a", "b", "c", "d"];
+      const tbody = { prepend: (row) => { __order = [row.pod, ...__order.filter((x) => x !== row.pod)]; } };
+      const button = (pod) => { const row = { pod, parentElement: tbody, offsetWidth: 0, classList: { add: (c) => __moved.push([pod, c]), remove() {} } };
+        return { dataset: { pod: JSON.stringify({ pod }) }, closest: () => row, insertAdjacentHTML: (at, html) => __moved.push([pod, html]) }; };
+      const wl = { spotPods: ["c", "d"] };
+      globalThis.__scrolled = false; const was = scrollUnderPinned; scrollUnderPinned = () => { __scrolled = true; };
+      spotPods({ closest: () => wl, querySelectorAll: () => ["a", "b", "c", "d"].map(button) }); __runTimers(); scrollUnderPinned = was;
+      globalThis.__left = wl.spotPods;""")
+    assert page.js("__order") == ["c", "d", "a", "b"] and page.js("__scrolled") is False and page.js("__left") == []
+    marks = page.js("__moved")
+    assert ["c", "came-from"] in marks and any(p == "c" and "followed" in m for p, m in marks) and not any(p == "a" for p, _ in marks)
 
 
 def test_a_group_check_names_another_group_only_on_the_rows_from_it(page):
@@ -1546,6 +1817,109 @@ def test_facts_of_several_kinds_name_each_ones_kind_first(page):
     assert html.count("<th>") == 0 and '<span class="muted">Subscription</span></td><td><span class="fact-label">events / billing</span></td>' in html
     plain = page.call("factsHtml", {"facts": [{"label": "SKU", "value": "Standard", "status": None}]})
     assert "muted" not in plain and plain.count("<td") == 3  # facts without a kind keep their three columns
+
+
+def _exposed(n, **more):
+    items = [{"id": f"/R{i}", "name": f"r{i}", "status": "warning", "detail": "open"} for i in range(min(n, 100))]
+    return {"key": "public_access", "title": "Exposed", "description": "", "items": items, "status": "warning", "found": n, "more": False,
+            "counts": {"critical": 0, "warning": n}, **more}
+
+
+def test_a_card_a_tab_lists_in_full_keeps_five_rows_and_links_there(page):
+    html = page.call("renderCard", _exposed(240))
+    assert html.count("<li ") == 5 and "Show all" not in html and "are listed" not in html
+    assert 'data-card-page="public_access">See the full list in Security ›' in html
+    assert '<span class="count">240</span>' in html and 'data-critical="0" data-warning="240"' in html
+    few = page.call("renderCard", _exposed(2))
+    assert few.count("<li ") == 2 and "See the full list in Security" in few and "data-warning" not in few
+    assert "data-card-page" not in page.call("renderCard", _exposed(0, status=None))
+
+
+def test_a_new_row_is_among_the_five_a_linked_card_shows(page):
+    html = page.js(f"""renderCard({json.dumps(_exposed(20))}, {{ since: "9:00", worse: () => false, isNew: (c, i) => i.name === "r17" }})""")
+    assert html.index("<strong>r17</strong>") < html.index("<strong>r0</strong>") and "1 new" in html and html.count("<li ") == 5
+
+
+def test_a_card_no_tab_has_lists_100_and_says_how_many_there_are(page):
+    card = {**_exposed(240), "key": "alerts"}
+    html = page.call("renderCard", card)
+    assert html.count("<li ") == 100 and "data-card-page" not in html and "Show all 100" in html
+    assert "The first 100 of 240" in " ".join(html.split()) and '<span class="count">240</span>' in html
+    assert "of 1,000+" in " ".join(page.call("renderCard", {**card, "found": 1000, "more": True}).split())
+    exact = page.call("renderCard", {**_exposed(100), "key": "alerts"})
+    assert '<span class="count">100</span>' in exact and "are listed" not in exact  # exactly 100 isn't "100+"
+
+
+def test_a_tile_counts_what_its_card_stands_for_not_the_rows_it_lists(page):
+    page.run("""globalThis.__c = document.createElement("div"); __c.classList.add("card"); __c.classList.add("critical");
+      Object.assign(__c.dataset, { card: "alerts", critical: "3", warning: "237" });
+      __c.querySelector = (q) => (q === "h3 .count" ? { textContent: "240" } : q === "h3" ? { childNodes: [{ nodeType: 3, textContent: "Fired" }] } : null);""")
+    tile = page.js("readTriageCard(__c)")
+    assert (tile["count"], tile["critical"], tile["warning"], tile["cut"]) == ("240", 3, 237, True)
+    assert "See details ›" in page.call("triageTileHtml", _tile(count="240", cut=True)) and "3 critical, 237 warning" in page.call("triageTileHtml", tile)
+
+
+@pytest.mark.parametrize("key, view", [("public_access", "security"), ("subnets", "network"), ("sn-incidents", "servicenow"),
+                                       ("sn-changes", "servicenow"), ("tool-newrelic", "tool-newrelic")])
+def test_a_cards_link_opens_its_tab_with_a_way_back(page, key, view):
+    page.run(f"""state.selected = {{ newrelic: "nr" }}; state.connections = {{ newrelic: [] }}; state.view = "triage"; state.triagePart = {json.dumps(key)};
+      history.replaceState({{ hash: "#/triage?part=x", route: {{ view: "triage" }}, title: {{ view: "Triage" }} }}, "");
+      globalThis.__left = []; const replace = history.replaceState.bind(history);
+      history.replaceState = (s, ...rest) => {{ if (s && s.leftTo && !__left.includes(s.leftTo)) __left.push(s.leftTo); replace(s, ...rest); }};
+      __fire(document, "[data-card-page]", {{ cardPage: {json.dumps(key)} }});""")
+    slot = "monitors" if view.startswith("tool-") else view
+    assert page.js("state.view") == view and "← Back to Triage" in page.js(f'$("{slot}-back").innerHTML')
+    assert page.js("__left") == [key]  # Back outlines the card it was opened from
+    page.run('showView("cost");')
+    assert page.js(f'$("{slot}-back").innerHTML') == ""
+
+
+def test_a_card_s_own_total_isn_t_taken_for_what_it_found(page):
+    """AI model retirements sends `total`: every account read, not the ones retiring."""
+    card = {**_exposed(2), "key": "ai_models", "total": 40, "found": None}
+    html = page.call("renderCard", card)
+    assert '<span class="count">2</span>' in html and "are listed" not in html
+
+
+def _late_card(page, call, answer):
+    page.run(f"""const real = document.createElement.bind(document); document.createElement = (t) => (globalThis.__holder = real(t));
+      api = async () => ({json.dumps(answer)}); state.triageToken = 1; state.snEnabled = true; state.selected = {{ newrelic: "nr" }};""")
+    page.wait(call)
+    return page.js("__holder.outerHTML")
+
+
+def test_servicenow_and_tool_cards_keep_five_rows_count_them_all_and_link_to_their_tab(page):
+    match = [{"id": "/R", "name": "r", "display_type": "App Service", "resource_group": "g", "confidence": "exact", "subscription_id": "s"}]
+    record = {"title": "t", "url": "https://x.example", "group": "", "matches": match, "start": ""}
+    data = {"available": True, "name": "n", "incidents": [{**record, "number": f"INC{i}", "priority": 1 if i < 2 else 3} for i in range(9)],
+            "changes": [{**record, "number": f"CHG{i}", "window": "past its window"} for i in range(7)]}
+    incidents, changes = _late_card(page, "loadServiceNowCards({})", data).split('id="card-sn-changes"')
+    for html, count, tones, key in ((incidents, 9, 'data-critical="2" data-warning="7"', "sn-incidents"),
+                                    (changes, 7, 'data-critical="0" data-warning="7"', "sn-changes")):
+        assert html.count('<li class="static"') == 5 and f'<span class="count">{count}</span>' in html
+        assert tones in html and f'data-card-page="{key}">See the full list in ServiceNow ›' in html
+
+
+def test_a_tool_card_keeps_five_rows_and_links_to_its_tab(page):
+    match = [{"id": "/R", "name": "r", "display_type": "App Service", "resource_group": "g", "confidence": "exact", "subscription_id": "s"}]
+    mon = {"available": True, "name": "nr", "label": "New Relic", "entities": [{"name": f"e{i}", "type": "APM", "url": "https://x.example",
+           "severity": "critical" if i < 3 else "warning", "matches": match} for i in range(20)]}
+    html = _late_card(page, "loadToolCard(\"newrelic\", {})", mon)
+    assert html.count('<li class="static"') == 5 and '<span class="count">20</span>' in html and 'data-critical="3" data-warning="17"' in html
+    assert 'data-card-page="tool-newrelic">See the full list in New Relic ›' in html and "more in the" not in html
+
+
+def test_the_exposure_link_opens_security_on_the_warnings_it_counted(page):
+    page.run("""state.secSub = "audit"; state.secCategories = new Set(["keys"]); state.secSeverities = new Set(["info", "restricted"]);
+      openCardPage("public_access");""")
+    assert page.js("[state.secSub, [...state.secCategories], [...state.secSeverities]]") == ["config", ["exposure"], ["warning"]]
+
+
+def test_a_link_draws_a_tab_already_read_and_leaves_one_that_is_loading(page):
+    page.run("""globalThis.__drawn = 0; state.networkLoaded = true; openRead("network", "networkToken", () => { __drawn += 1; });""")
+    assert page.js("__drawn") == 1
+    page.run("""state.networkLoaded = false; openRead("network", "networkToken", () => { __drawn += 1; });""")
+    assert page.js("__drawn") == 1  # it reads again: the old scope's list isn't drawn over "Reading…"
 
 
 def test_show_all_opens_a_card_on_any_page_not_only_triage(page):
@@ -1707,3 +2081,65 @@ def test_browse_rows_are_keyboard_buttons_not_a_tree_without_arrow_keys(page):
     assert 'role="button" tabindex="0" aria-expanded="true" data-type-toggle="Disk"' in html
     template = (STATIC.parent / "templates" / "index.html").read_text()
     assert '<nav id="rgs" class="list tree" aria-label="Resource groups and resources">' in template
+
+
+# ------------------------------------------------------------------ sign out
+
+def signed_out(address, answer):
+    page = Page(before=f"history.replaceState(null, '', {address!r}); globalThis.__reloads = 0; location.reload = () => {{ __reloads++; }};"
+                       f"__answers['POST /api/signout'] = {json.dumps(answer)};")
+    page.wait("signOut('me@example.com')")
+    return page
+
+
+@pytest.mark.parametrize("address", ["/#/triage", "/?tenant=t1#/triage"])
+def test_signing_out_reloads_the_page_without_the_tenant_it_left(address):
+    """The same address with a #page is only a jump: without a real reload the old account's data stays on screen."""
+    page = signed_out(address, {"ok": True})
+    assert page.js("__reloads") == 1
+    assert "tenant=" not in page.js("location.href") and page.js("location.hash") == "#/triage"
+
+
+def test_a_sign_out_that_failed_says_so_and_stays():
+    page = signed_out("/#/triage", {"__status": 400, "body": {"error": "No such account"}})
+    assert page.js("__reloads") == 0 and "No such account" in json.dumps(page.element("message"))
+
+
+def recovered_host():
+    event = {**HOST_EVENT, "title": "Redeploying due to host failure", "deadline": None}
+    return {"available": True, "days": 30, "read": 2, "failed": 0, "nodes": {"n1": {"gone": False, "recovered": True, "events": [event]}}}
+
+
+def test_a_node_that_recovered_is_told_plainly_and_isnt_one_to_look_at(page):
+    page.at("2026-12-04T12:00:00Z")
+    host = recovered_host()
+    row = {**host_row("n1", host["nodes"]["n1"]["events"]), "hostRecovered": True}
+    assert page.call("nodeAttention", row) is False and page.call("nodeRank", row) == 2
+    assert page.call("nodeAttention", {**row, "hostRecovered": False}) is True
+    line = page.call("hostStateHtml", row)
+    assert "healthy now" in line and 'class="muted"' in line and "warning" not in line
+    tab, note = page.call("hostSummaryHtml", host, [row, host_row("n2")]), page.call("clusterNotesHtml", {"available": True, "source": "kubernetes"}, host)
+    under = page.call("runsOnEventsHtml", host)
+    for html in (tab, note, under):
+        assert "warning" not in html and "critical" not in html
+    assert "healthy again now" in tab and ">n1</button>" in tab and page.call("hostFindings", host) == []
+    assert "1 node Azure had a problem with, healthy now" in note and "all over now" in under
+    host["nodes"]["n1"]["recovered"] = False
+    assert page.call("hostFindings", host)[0]["status"] == "warning" and "pill warning" in page.call("runsOnEventsHtml", host)
+
+
+@pytest.mark.parametrize("recovered, amber", [(True, False), (False, True)])
+def test_an_instance_s_azure_events_are_amber_only_while_the_problem_lasts(page, recovered, amber):
+    page.at("2026-12-04T12:00:00Z")
+    data = {**scale_set_data(), "now": None}
+    data["instances"] = [{**data["instances"][0], "azure": [HOST_EVENT], "recovered": recovered}]
+    top = page.call("scaleSetHealthHtml", data, SCALE_SET).split("<h4>Day by day")[0]
+    assert ("pill warning" in top, "txt-warning" in top) == (amber, amber) and ("(healthy now)" in top) == recovered
+
+
+def test_the_nodes_tab_takes_recovered_from_the_read(page):
+    page.run(f"""globalThis.__rows = [{json.dumps(host_row("N1"))}]; state.exploreNode = {{ id: "/c" }};
+      exploreGet = () => Promise.resolve({json.dumps(recovered_host())});
+      joinHostEvents({{ node: {{ id: "/c" }}, rows: __rows, data: {{}}, page: "all", draw() {{}} }});""")
+    page.wait("Promise.resolve().then(() => 0).then(() => 0)")
+    assert page.js("[__rows[0].host.length, __rows[0].hostRecovered]") == [1, True]

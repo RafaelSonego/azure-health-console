@@ -114,6 +114,7 @@ def overview(client, subscriptions, group_keys, warn_pct, crit_pct):
                         if any(n.version == sp.version and n.subnet_of(sp) for sp in spaces))
         ranked = sorted((s for s in subnets if s["percent"] is not None), key=lambda s: -s["percent"])
         statuses = [s["status"] for s in subnets]
+        problems = sum(1 for s in statuses if s in (CRITICAL, WARNING))
         status = red_or_yellow(statuses, HEALTHY if subnets else INFO)
         out.append({
             "id": vnet["id"], "name": vnet["name"], "resource_group": vnet["resourceGroup"],
@@ -121,8 +122,8 @@ def overview(client, subscriptions, group_keys, warn_pct, crit_pct):
             "spaces": [str(n) for n in spaces], "subnets": len(subnets), "status": status,
             "allocated_percent": round(100 * allocated / total, 1) if total else None,
             "fullest": [{"name": s["name"], "percent": s["percent"], "used": s["used"], "usable": s["usable"],
-                         "status": s["status"]} for s in ranked[:3]],
-            "problem_subnets": sum(1 for s in statuses if s in (CRITICAL, WARNING)),
+                         "status": s["status"]} for s in ranked[:max(3, problems)]],  # every one Triage counts
+            "problem_subnets": problems,
         })
     out.sort(key=lambda v: (_ORDER.get(v["status"], 5), -(v["allocated_percent"] or 0), v["name"]))
     return {"vnets": out, "warn_percent": warn_pct, "critical_percent": crit_pct, "usage_reported": reported}

@@ -48,13 +48,14 @@ top with nothing outlined: on Overview, or on the tab the row is about (a vulner
 Back to it from another resource, or to a tab from its own page (Nodes › a pool), outlines the link you followed, and Back to the view
 outlines the row you opened it from. A link to another tab (**Open the timeline**, **see them in Details ›**) is a
 step too: Back returns to the tab it was on, with the link outlined. On a node's page, a pod's workload opens the
-workload's page on Workloads (its pods outlined and kept under the pinned header as the page fills in, like a
-Workloads row naming pods), and its **← back** returns to the node.
+workload's page on Workloads, at its top, with the pods you came from first in its list and marked *✓ followed* (like a
+Workloads row naming pods), and its **← back** returns to the node, its list of pods open again. A tab opens at its top too, even when
+you had scrolled down the one before.
 
 ```mermaid
 flowchart LR
   T[Triage, search, a list] -->|Open| O[Cluster · Overview]
-  O -->|a count in The cluster now| N[Nodes]
+  O -->|a line in Needs attention| N[Nodes]
   O -->|What it runs on| S[Scale set · Instances]
   N -->|a pool's nodes| P[Pool page]
   N -->|a node to look at| D[Node page]
@@ -72,30 +73,36 @@ In order (a red count means something is open there):
 
 ### Overview
 
-On a cluster it opens with **The cluster now**, where to start, ordered by impact: *1 Nodes* (not
-ready, under pressure, cordoned, with warning events) with *Node VMs* under it (what Azure itself raised about the
-node virtual machines over `aks.host_events_days`: a node Azure will move off a failing server and by when, nodes
-with other Azure events, nodes replaced after them; read from Azure after the strip shows, so it's there without
-the Kubernetes API too), *2 Pods* (not ready and on how many nodes, Pending,
-crash-looping or unable to start, workloads with pods at their CPU or memory limit (red), workloads with a pod far
-busier than the rest that their HPA won't act on (yellow); *Needs attention* names the pods), *3 Capacity* (pools over the reserve threshold or at the autoscaler's maximum,
-workloads using more memory than they reserve, and where HPAs are). Counts only, each opening the tab that explains it with a way back; it shares the Nodes tab's read
-from the Kubernetes API. Then, on every resource,
-**Needs attention** lists only what's critical or warning, each saying what it is: for a fired
+**Needs attention**, alone across the top, lists only what's critical or warning, each saying what it is: for a fired
 alert, its severity, how often it fired and when, what fired in words ("Average CapacityUnits was 92.3, alert when
 > 80 (over 5 min)"), and links to the alert, its rule and (log alerts) the query results in the portal, plus
 **Is this alert right?** (see [below](alerts.md#is-this-alert-right)). What ServiceNow or a monitoring tool has open on the
 resource is listed here too, whatever its priority (P1–P2 critical, the rest warning), so the page never says
-"nothing needs attention" while another tool has something open; on a cluster, so are The cluster now's critical
-counts (nodes or pods not ready, Pending, crash-looping, a node Azure will move off a failing server), each "N of total", and in yellow the
-pods an HPA won't help, by name (it then says *Azure's own signals: none
-past its threshold*). Azure's diagnostics (detectors) aren't in it: they look back 24 hours and mix problems with best
+"nothing needs attention" while another tool has something open (it then says *Azure's own signals: none
+past its threshold*). Red comes first, wherever it was read from. Azure's diagnostics (detectors) aren't in it: they look back 24 hours and mix problems with best
 practices, so they're one folded line under it, *Azure's diagnostics found N things*, which says how many happened
 (with the latest time) and how many have no time (settings, best practices). Under it,
 its **Activity log** (Azure's alerts, changes, operations and Resource Health history; with ServiceNow and a monitoring
 tool's items when they're connected, as its heading says) from the last 24 hours with their day and time (role
 assignment and PIM operations fold into one line, each one on the Timeline), leaving out
 the alerts already listed. A cluster's Kubernetes events are on Workloads → *Pods & events*.
+
+**On a cluster**, *Needs attention* also says what's wrong inside it, each thing once, from the Kubernetes API. Red first,
+then by impact: nodes (a bad one takes every pod on it), pods, capacity, then what the other tabs found.
+
+| About | Red | Yellow |
+|---|---|---|
+| Nodes | not ready; one Azure will move off a failing server, with the date | under memory, disk or process pressure; cordoned; with warning events; other problems Azure reported with their virtual machines |
+| Pods | not ready, of how many, with how many are crash-looping or Pending and the nodes they're on; at their CPU or memory limit, by name | one far busier than the rest that its HPA won't act on, by name |
+| Capacity | | pools over the reserve threshold that can't grow; workloads using more memory than they reserve |
+
+Each line opens the tab that explains it, with a way back. One line above the list says what's fine (*✓ 41 nodes ready · ✓ 9
+pools with room for new pods*), only for what was read. Under the list, in plain text: nodes healthy again after a problem Azure
+had, nodes replaced since, and what couldn't be read. "Nothing needs attention" shows only once everything was read and is fine.
+Azure's events about the nodes' virtual machines (over `aks.host_events_days`) are read after the rest shows, and don't need the
+Kubernetes API. The Nodes tab's badge counts its *Nodes to look at* (red when one isn't ready or Azure will move it), and
+Workloads' its workloads with problems.
+
 **What the tabs found** joins Needs attention too, read after the page shows (*Checking Details and Network for
 problems…*): every red or yellow on its **Details** and **Network** tabs, red first, five per tab and then *N more on
 Network ›*, each saying which tab and section it's on and opening that tab. Those tabs then carry a red or yellow
@@ -105,10 +112,9 @@ route that could change where calls leave), NSG rules and ports (the Security ca
 (its own card below) and a state the signals already list. Scaling's red and yellow are already signals. The
 resource's pill next to its name takes the worst of its signals and these findings, its tooltip naming the one that
 set it (*Details: Runtime: NODE|14-lts reached end of life…*); Browse's list and Triage keep the signals' colour,
-since they read no tab. Then
-*Your access here*, what's open in ServiceNow and monitoring tools, and every signal (folded when all are fine,
-with how many were checked). On a cluster, *Azure's view of the cluster* checks power and provisioning state and,
-on request, Azure's detectors. If you can't read it, the
+since they read no tab. Then what
+it runs on, and every signal (folded when all are fine, with how many were checked). What isn't an error is at the end of the
+page: *Your access here*, *Security* and *Open elsewhere* (ServiceNow and monitoring tools). If you can't read it, the
 roles you could activate through PIM are listed with a link. If it was deleted (Resource Graph keeps listing a deleted
 resource for a while, so a search or a card can still lead to it), Overview and its tabs say it no longer exists,
 not that you lack access.
@@ -117,7 +123,7 @@ manages for it (found by the group's `managedBy`: an AKS node resource group, a 
 hosting its own settings name (a web app's plan, a VM's disks), each with Resource Health now, problems first.
 Alert rules, identities and other resources it doesn't run on are left out. One that's unavailable or degraded
 joins Needs attention, so a broken scale set shows on its cluster. Where it runs on virtual machines or scale sets
-(not a cluster, whose are in *Node VMs*), **Azure's own events about its virtual machines** follow over
+(not a cluster, whose are already in *Needs attention*), **Azure's own events about its virtual machines** follow over
 `aks.host_events_days`, as on Nodes: one Azure will move off a failing server and by when (in Needs attention too),
 others with events, ones replaced since, and each scale set's day by day. A click opens what's underneath, a scale
 set on its Instances tab. Nothing underneath: the card doesn't show.
@@ -146,6 +152,10 @@ sets) are left out of *All namespaces*. Picking one in the namespace picker show
 system* shows everything; either reads the cluster again with them in.
 
 ### Network
+
+**Problems come first:** the parts of the path with something red are at the top, then yellow, then the rest in their usual
+order, and so are the rows inside each. Security rules and routes keep their own order, because it decides which one
+applies; yellow about how something is set up (open ports, for example) moves nothing. *Changes on the path* and the commands stay last.
 
 On anything with a network path: a network resource itself, a resource with private endpoints or a firewall, or one
 whose settings name a subnet, network interface or other network resource (a VM, a scale set, an AKS cluster, an App
@@ -305,24 +315,28 @@ piece links to the Azure portal (↗).
 
 ### Nodes (AKS)
 
-In pages. **The tab:** how the nodes are (*every node Ready*, pods on them not ready, cordoned),
-**Azure's own events about the nodes' virtual machines** (Resource Health, cause *platform*, over
+In pages. **The tab:** how the nodes are (*every node Ready*, pods on them not ready, cordoned), then
+**the nodes to look at** first (its own state, a pod on it not ready, warning events, or Azure's), with **All N
+nodes ›** for every node with a filter. Below them, **Azure's own events about the nodes' virtual machines** (Resource Health, cause *platform*, over
 `aks.host_events_days`, 30: a failing physical server, a redeploy, host maintenance; when Azure gives a date to move
 off a degraded server by, that node is red and first: by then Azure moves the VM itself and the node restarts with
-every pod on it), the nodes the pool has replaced since with what Azure said about them, and **each pool's
+every pod on it; once Azure says a VM is healthy again, with no date ahead, its node goes back to plain and is only named, with when),
+the nodes the pool has replaced since with what Azure said about them, and **each pool's
 health** (its scale set's health events; a click opens the scale set's **Instances** view). Then **Node pools**: each
 pool's size and autoscaler range, CPU and memory reserved (the pods' requests) and used now against what its nodes
-give pods, what's free to reserve and whether it can grow (amber past `aks.pool_requests_percent`, 80; the same
-table as Workloads → Capacity, linked for why a pool is flagged; *What Reserved and Used mean* folded above it).
-Then only **the nodes to look at** (its own state, a pod on it not ready, warning events, or Azure's), and **All N
-nodes ›** for every node with a filter. **A pool's page** (its nodes' count opens it): the pool and its nodes.
-**A node's page** (click its row, or its name on Workloads or in *The cluster now*): its row (pool, VM size, zone,
+give pods, what's free to reserve and whether it can grow (amber past `aks.pool_requests_percent`, 80, only when it can't; the same
+table as Workloads → Capacity, linked for what fills a pool). *To look at* counts each pool's *Nodes to look at*, in their colour and by
+name when it's one, and those pools come first (Capacity counts only nodes not ready; *What Reserved and Used mean* folded above it).
+**A pool's page** (its nodes' count opens it): the pool and its nodes. When
+most of the pool's room is reserved, it says so first, yellow only if it can't grow: how much its pods have reserved (and the lowest and highest node), what they use
+now, that the nodes themselves are healthy when they are, and whether the pool can still grow for a new pod.
+**A node's page** (click its row, or its name on Workloads or in *Needs attention*): its row (pool, VM size, zone,
 Ready or NotReady with the reason, pressure, cordoned and taints, CPU and memory reserved and used now, pods placed,
 kubelet, node image and its age), then what runs on it: its pods, those not ready listed and the ready ones folded,
 each opening like on Workloads (events, logs, YAML); the warning events about the node and its pods, newest first;
 Azure's events about its virtual machine; its conditions, OS, kernel and runtime. A node's Reserved isn't amber:
-the scheduler fills nodes on purpose, so the rule is the pool's; *Used now* past it is. A healthy node with pods on
-it not ready says so under its state. Azure's events are read after the page shows (one Activity Log read per
+the scheduler fills nodes on purpose, so the rule is the pool's; *Used now* past it is. Its label is the worst
+of everything on its row (its own conditions, pods on it not ready, warning events, Azure's events), so it's never green beside a problem. Azure's events are read after the page shows (one Activity Log read per
 pool's scale set, ~5 s for 40 nodes), so neither Nodes nor the cluster's Overview waits for them; nodes that
 couldn't be read are said, never shown as clear. Without the Kubernetes API (a private cluster off VPN, a missing
 role), it falls back to Container Insights' node inventory (readiness, pool, versions) and says so.
@@ -331,7 +345,7 @@ role), it falls back to Container Insights' node inventory (readiness, pool, ver
 
 For virtual machine scale sets, AKS node pools included: first its health now, from Resource Health
 (**Unavailable now · since 12 min ago** and Azure's message), then **Instances now** (each VM with its node name,
-power, health now, its health events and Azure's own), **Removed since**, folded to one line (instances replaced in
+power, health now, its health events and Azure's own, yellow until Azure says it's healthy again), **Removed since**, folded to one line (instances replaced in
 `aks.host_events_days`, 30, one row each with what Azure raised about them: a degraded host, its redeploy date, the
 host failure), and **Day by day**: its health over those days in one line, then each day with a change, its health events (the count the
 portal's Health history shows), the worst state and Resource Health's message, opening to which instance and what
@@ -347,9 +361,11 @@ can't read is named with the role it needs. Each section folds (ones with proble
 in this browser; empty ones are one grey line). A toolbar that stays at the top holds one filter over every
 section, a **namespace** picker (namespaces with problems first, with their counts; kept while you stay on the cluster, so
 opening it again starts on *All namespaces*), **Go to
-workload** (type part of a name; its page opens), **Look back** (1 hour to 30 days, for restarts, OOMKilled and warning events; the workspace keeps 30 days
-by default) and **Expand all / Collapse all**, with a *Showing:* line (and Reset) and a
-jump bar to each section with its count. **logs** opens under the row you clicked, one at a time (✕, Esc), JSON
+workload** (with a namespace picked, click it to list that namespace's workloads; or type part of any name; its page opens), **Look back** (1 hour to 30 days, for restarts, OOMKilled and warning events; the workspace keeps 30 days
+by default) and **More**: *Expand all*, *Collapse all* and *Export all workloads* (Markdown, PDF, CSV). Under it, a
+*Showing:* line (and Reset), and on a page with more than one section a jump bar to each with its count. The tab's own
+count is the workloads with problems: the ones Overview's light read finds, then What's wrong now's number once
+Workloads has been read; Overview says that number too when it's higher than its own. **logs** opens under the row you clicked, one at a time (✕, Esc), JSON
 lines as time · level · message, with a filter, errors-and-warnings only, wrap and copy. **OOMKilled** lists each kill (Container Insights over the look-back; the Kubernetes API's record of each container's
 last stop, so without either a tool or Container Insights the kills What's wrong now counts are still listed) with its pod, node and time, and whether the container hit its own memory
 limit or the node ran out (the kernel's message on the node, else memory just before), with the killed instance's
@@ -359,14 +375,17 @@ both saw is one row with both): every kill in the look-back is counted (in the s
 now), the tool's newest 200 are listed and its newest 25 get memory readings. **Warning events** (BackOff,
 FailedMount, a node's OOMKilling…) come from Container Insights over the look-back; without it, from the cluster
 itself (what Kubernetes still keeps, about an hour); the monitoring tool's join the same list, with *Seen by*.
-**Capacity** holds the node pools (reserved against what they hold, used now) with **Why pools are flagged** folded
+**All workloads** is one row each, those with a problem first: *Ready* is red when pods are short, *What's wrong now*
+is the same verdict as that page (the worst line, the rest on hover), and *Setup advice* counts what Setup risks says
+about it. **Capacity** starts with the problems across the cluster now (a Pending count names its pods, each opening its events), then holds the node pools (reserved against what they hold, used now) with **What fills the pools** folded
 under them: each pool over `aks.pool_requests_percent` says why in words ("pods reserve 93% of its CPU, over the 80%
 rule") with the workloads reserving most of it, what each reserves and uses now, then one list of the workloads
 using more memory than they reserve, each once with the pools it runs in (the first evicted or OOM-killed when a
-node fills); then cluster-wide problems now (a Pending count names its pods, each opening its events), and **Top
+node fills); then **Top
 consumers**: the workloads using the most CPU or memory now, against what they reserve, and the share of the
-cluster they reserve and use; one using less of its CPU reservation than *CPU unused below* is amber. A read that reaches a tool's own limit says so. The views
-(*Workloads ›* What's wrong now, All workloads, Memory & scaling, Capacity, Setup risks, Pods & events) and the kind
+cluster they reserve and use; one using more memory than it reserves is amber, and one using
+less of its CPU reservation than *CPU unused below* says so in plain text. A read that reaches a tool's own limit says so. The views
+(*Workloads ›* What's wrong now, What changed, All workloads, Memory & scaling, Capacity, Setup risks, Pods & events) and the kind
 buttons count what the namespace and the filter leave. **Pods** (a kind in All workloads) and a workload's own pods
 show the CPU and memory each pod uses now, with its share of what it reserves and of its limit; sort by either to find
 the one that stands out, since an HPA scales on the average over the pods and one hot pod can hide in it. "–" means no
@@ -378,17 +397,26 @@ pods over 85% of it", their names, and why no pod is added for it: the workload 
 at its maximum, or the average is under its target. An HPA never looks at limits. When the HPAs can't be read, no reason is given. A view's count is red when something behind it is critical,
 amber for warnings. On *Pods & events*, **OOM kills** are one line per workload (how many, the last, on how many
 nodes, its page one click away) with each kill folded under it.
-**A workload's details** open in tabs (the one last picked opens next time): *Overview* (state, checks, HPA,
+**A workload's details** open in tabs. Another workload opens on *Overview*; the same one keeps the tab you
+were on (*Open where I left off* in Settings keeps it for every workload): *Overview* (state, checks, HPA,
 containers), *Pods & events*, *What happened* and *Memory & history* (read when opened), *YAML & changes* and *Dependencies*. *YAML &
 changes* is read when opened and shows one thing at a time, picked from chips: the workload, **changes between
 versions** (its pod template against any older revision Kubernetes keeps, only the changed lines; an env value
-that changed reads `‹hidden: changed›`, never the value), its HPA and PodDisruptionBudget, a running pod, the
+that changed reads `‹hidden: changed›`, never the value), its HPA and PodDisruptionBudget, a running pod (the first
+one's YAML opens; pick another by name), the
 ConfigMaps and ServiceAccount it uses (Secrets by name only), the Services that select it with the pods behind
 each (ready or not), the NetworkPolicies that apply to it, and the namespace's LimitRanges (with what a container
 gets when it sets no request or limit) and ResourceQuotas. Each has Find, Copy, its `kubectl` command, and Show
 values for env and ConfigMap values and for secret-looking arguments and annotations (`--password x`,
 `-Dspring.datasource.password=…`, an annotation key with *token*), which are hidden until asked; JVM flags such as
 `-Xmx` stay visible. A pod's details have *Overview* and *YAML* tabs.
+Its *Containers* say what each one has **reserved** (its request) and may use **at most** (its limit; *no limit* when none is set), what it
+uses now, and why it last stopped. Red, as in *What's wrong now*: a container that can't start (a crash loop, an image that can't be pulled) and
+one killed for memory within the look-back for OOM kills (Settings → AKS); an older kill is plain text.
+**Where the numbers came from** is the first line of *What happened*, *What changed*, *Memory & history* and *Memory & scaling*: the source
+(Container Insights, App Insights or the monitoring tool picked in the Scope bar), a link that opens it, and **Queries sent**, to copy
+and run there. Requests, the HPA's history and an app's runtime memory have their own line, since they can come from another source.
+
 **What happened** looks at 1, 3, 6 or 24 hours, up to now or ending at a time you pick, pod by pod: a chart of each
 pod's CPU and one of its memory (its highest reading in each step, 1 to 15 minutes, its containers added up), with the
 average over the pods, a pod's limit, the average at which the HPA adds pods, restarts (▲) and OOM kills (✕). Above each
@@ -399,6 +427,19 @@ run (a pod that's gone says so). The readings come from Container Insights, else
 and HPA target are today's. Requests per pod come from Application Insights: up to 8 components in the cluster's
 subscription are asked, those named like the workload first, and only requests that carry the pods' own names count;
 else the monitoring tool's (New Relic's APM agents). Without either, it says so.
+**Compared with** another time: the same hours a week earlier (picked at first), a day earlier, the hours just before, a
+time you pick, or nothing. The table at the top has both times side by side: requests a minute (all pods, a pod's
+average, the busiest pod's highest), failed requests, average time, pods running, CPU and memory (a pod's average and the
+highest pod), restarts and OOM kills, with what moved most in words above it. Every rollout replaces the pods, so the
+workload is compared; the page says how many pods ran in both times, and those show their earlier peaks in *The pods side
+by side*. Nothing in the table is coloured: more isn't always worse. The charts add the other time's average (dotted) and
+the last rollout when it was in the hours shown. How far back it goes is how long the workspace or the tool keeps the data;
+when there is none, the page says so and still shows the time you asked for. With more than 60 pods, requests are of the
+60 busiest and no total is given.
+**Requests a minute, pod by pod** is a chart above CPU and memory: a pod that slows down or runs out of memory above a
+certain rate shows it here. Under *Pods running*, **what the HPA did**: how long it was at its maximum, how long it asked
+for more pods than were running, and when its minimum or maximum was changed. Only a monitoring tool keeps that history
+(New Relic today); without one the page says so.
 **Export Markdown / PDF** next to the tabs reads the workload again and saves every tab's numbers (overview,
 checks, HPA, containers, pods, CPU and memory over 7 and 30 days, the requests its HPA targets need, runtime memory,
 the pods' memory week, *What happened* over the hours picked there, else the last one) with the queries sent, times in UTC, to compare with the monitoring tool. Without the
@@ -432,6 +473,24 @@ and the last rollout, the 40 most recent pods drawn and every pod in a table wit
 its peak, **growth** (MiB per hour since it started) and its restarts and OOM kills; and, for a Deployment, the 24
 hours before its last rollout against the 24 after (memory per pod, pods running, restarts). From Container Insights,
 else the monitoring tool; facts only, the console doesn't call anything a leak.
+
+#### What changed (a Workloads sub-tab)
+
+Every workload in the cluster in two times, what moved first: a first look when something broke and you don't know where.
+The time bar is *What happened*'s, and a time picked on one is still there on the other; a workload's name opens *What
+happened* over the same hours. Each row says what changed in words, then restarts (how many of its pods, and from when to
+when: every pod within minutes of the others points at something they share), pods killed for memory, pods seen, a pod's
+average CPU and the highest pod's memory, with what each was.
+
+- **What counts:** any difference in restarts or pods killed for memory; pods, CPU and memory at 200% of what they were or
+  more, or as far below (`health.baseline_change_percent`); and workloads that are new or gone. CPU under 50m and memory
+  under 64 MiB in both times isn't counted. The rest is folded under *about the same*.
+- **Order:** more pods killed for memory, more restarts, new and gone, then the biggest moves.
+- **From** Container Insights when it has both times, else the monitoring tool for both: one tool's numbers are never
+  compared with another's. Jobs aren't listed. It works without the Kubernetes API.
+- **Pods seen** counts every pod that ran in those hours, so a rollout raises it.
+- **Nothing kept for the other time** (a cluster younger than a week, say): **Compare with the hours just before** does it in
+  one click.
 
 #### Memory & scaling (a Workloads sub-tab)
 
@@ -490,7 +549,7 @@ quality of service, the nodes' list price).
 
 **The form** (both): namespace, node pool (the first User pool if blank), *Pods at the busy hour* if you know it, a
 fixed replica count or an HPA's minimum, maximum and CPU target, each container's requests and limits, the rollout's
-max surge and max unavailable, and the containers the namespace's pods get as they start (a mesh's proxy), counted
+max surge and max unavailable (a percentage rounds as Kubernetes does: surge up, unavailable down), and the containers the namespace's pods get as they start (a mesh's proxy), counted
 unless you untick them. **The answer**: whether the pods fit on the nodes running now in each case, how many new nodes
 they need and whether the autoscaler can add them, with where each pod goes; **Suggestions for these values** (a
 missing request, no memory limit or one far above the request, a tight CPU limit, a single pod (or fewer than the
@@ -524,7 +583,9 @@ availability tests, and the queries sent. On an app it says which component it u
 
 ### Details
 
-Type-specific facts, e.g. Key Vault expiry (names only), a SQL database's limits. Every section folds by its
+Type-specific facts, e.g. Key Vault expiry (names only), a SQL database's limits. **Problems come first**, as on Network:
+sections with something red, then yellow, then the rest in their usual order, and the same for the rows inside. A section that
+says who failed and why stays under the problem it explains. Every section folds by its
 heading (click it again to open it). One you fold stays folded on the next resource of the same type, unless it shows
 red or yellow there; *Open where I left off* in Settings decides whether that's kept between visits. A jump to a folded
 section opens it. Click any table's header to sort by it; a table over 15 rows scrolls in its own box under a filter

@@ -229,21 +229,20 @@ def _node_vm_events(client, cluster_id, row):
         if due:
             when = datetime.fromisoformat(due.replace("Z", "+00:00")).strftime("%b %d, %Y %H:%M UTC")
             row["problems"].append((CRITICAL, f"Azure moves node {name} off a failing server by {when}"))
-    other = sum(1 for v in here.values() if not any(e.get("deadline") and not e.get("deadline_passed") for e in v["events"]))
+    past = sum(1 for v in here.values() if v.get("recovered"))
+    other = sum(1 for v in here.values() if not any(e.get("deadline") and not e.get("deadline_passed") for e in v["events"])) - past
+    if past:
+        row["problems"].append((INFO, f"{past} node{'' if past == 1 else 's'} Azure had a problem with, healthy now"))
     if other:
         row["problems"].append((WARNING, f"{other} node{'' if other == 1 else 's'} Azure reported problems with, last {host.get('days', 30)} days"))
 
 
-def aks_fleet(client, subscriptions, group_keys=None, with_detectors=False, progress=None, only_id=None, leftover_hours=24,
-              kube_settings=None):
+def aks_fleet(client, subscriptions, group_keys=None, with_detectors=False, progress=None, leftover_hours=24, kube_settings=None):
     """Every cluster: power, provisioning, version, pools at max, its pods (not ready, from the Kubernetes API, else by
-    phase from Azure's metric), Azure's own events about its node VMs, optionally detectors. `only_id` checks just
-    that cluster (a cluster's own page)."""
+    phase from Azure's metric), Azure's own events about its node VMs, optionally detectors."""
     report = progress or (lambda message: None)
     report("Listing AKS clusters")
     clusters = _resources(client, "microsoft.containerservice/managedclusters", subscriptions, group_keys)
-    if only_id:
-        clusters = [c for c in clusters if c["id"].lower() == only_id.lower()]
 
     def check(cluster):
         props = cluster.get("properties") or {}

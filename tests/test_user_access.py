@@ -193,30 +193,6 @@ def test_my_access_here(monkeypatch):
     assert out["roles"][0]["pim_until"] == held_end
 
 
-def test_single_cluster_check_only_checks_that_cluster(monkeypatch):
-    from healthconsole.core import checks
-    from healthconsole.web import create_blueprint
-
-    seen = {}
-
-    def fleet(client, subscriptions, groups=None, with_detectors=False, progress=None, only_id=None, leftover_hours=24, kube_settings=None):
-        seen.update(subscriptions=subscriptions, groups=groups, only_id=only_id, detectors=with_detectors)
-        return {"clusters": 1, "rows": [], "counts": {}}
-
-    monkeypatch.setattr(checks, "aks_fleet", fleet)
-    app = Flask("test")
-    app.register_blueprint(create_blueprint(lambda tenant: FakeClient(), config.load("/nonexistent"), authorize=lambda: None))
-    http = app.test_client()
-    cluster = f"/subscriptions/{SUB_A}/resourceGroups/app-rg/providers/Microsoft.ContainerService/managedClusters/shop"
-    job = http.post("/api/checks", json={"check": "aks", "id": cluster, "detectors": True}).get_json()["job_id"]
-    for _ in range(100):
-        if http.get(f"/api/checks/{job}").get_json()["status"] != "running":
-            break
-        time.sleep(0.02)
-    assert seen == {"subscriptions": [SUB_A], "groups": [f"{SUB_A}/app-rg"], "only_id": cluster, "detectors": True}
-    assert http.post("/api/checks", json={"check": "aks", "id": "/nonsense"}).status_code == 400
-
-
 @pytest.mark.parametrize("permissions, expected", [
     ([{"actions": ["*"], "notActions": []}], {"read": "all", "change": "all", "manage_access": True}),
     ([{"actions": ["*"], "notActions": ["Microsoft.Authorization/*/Write", "Microsoft.Authorization/*/Delete"]}],

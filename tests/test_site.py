@@ -174,3 +174,56 @@ def test_links_off_the_page_open_in_a_new_tab(built):
     assert [a for a in external if 'target="_blank" rel="noopener"' not in a] == []
     css = (out / "style.css").read_text()
     assert 'a[target="_blank"]::after' in css and '" ↗" / " (opens in a new tab)"' in css, "new-tab links are marked"
+
+
+COUNTS = """Object.assign(__answers, { "/pypi/dd/azure-health-console.json": { value: "26/day" },
+  "/pypi/dw/azure-health-console.json": { value: "559/week" }, "/pypi/dm/azure-health-console.json": { value: "2.3k/month" } });
+document.getElementById("downloads").hidden = true;"""
+
+
+def downloads(page):
+    page.wait("Promise.resolve(1)")
+    return page.js("[document.getElementById('downloads').hidden, document.getElementById('downloads').innerHTML]")
+
+
+def test_the_download_counts_are_read_as_the_page_opens():
+    hidden, text = downloads(site_page(COUNTS))
+    assert not hidden
+    assert re.findall(r"<dt>(.+?)</dt><dd>(.+?)</dd>", text) == [("Last day", "26"), ("Last week", "559"), ("Last month", "2.3k")]
+
+
+def test_the_total_joins_the_live_counts_and_shows_even_without_them():
+    total = 'Object.assign(document.getElementById("downloads").dataset, { label: "Total", total: "3.2k+" });'
+    _, text = downloads(site_page(COUNTS + total))
+    assert re.findall(r"<dt>(.+?)</dt><dd>(.+?)</dd>", text)[2:] == [("Last month", "2.3k"), ("Total", "3.2k+")]
+    hidden, text = downloads(site_page('document.getElementById("downloads").hidden = true;' + total))
+    assert not hidden and text.count("<dd>") == 1
+
+
+@pytest.mark.parametrize("first, count, shown", [("2026-11-17", 3299, ("Total", "3.2k+")), ("2026-11-17", 3010, ("Total", "3k+")),
+                                                 ("2026-11-17", 940, ("Total", "940")), ("2027-01-05", 9000, ("Last 6 months", "9k+"))])
+def test_the_total_leaves_mirrors_out_and_is_never_more_than_the_truth(first, count, shown):
+    days = [{"category": "without_mirrors", "date": first, "downloads": count - 1}, {"category": "without_mirrors", "date": "2027-02-01", "downloads": 1},
+            {"category": "with_mirrors", "date": first, "downloads": 50000}]
+    assert build_site.total_downloads(days) == shown
+
+
+def test_the_page_is_built_without_a_total_when_pypistats_does_not_answer(monkeypatch, tmp_path):
+    def down(*a, **k):
+        raise OSError("no network")
+    monkeypatch.setattr(build_site.urllib.request, "urlopen", down)
+    page = (build_site.build(tmp_path / "s", total=build_site.read_total()) / "index.html").read_text()
+    assert 'data-total=""' in page and "@TOTAL" not in page
+    assert 'data-label="Total" data-total="3.2k+"' in (build_site.build(tmp_path / "s", total=("Total", "3.2k+")) / "index.html").read_text()
+
+
+def test_a_download_count_that_did_not_come_is_left_out_and_never_shown_as_text_from_outside():
+    odd = COUNTS + """__answers["/pypi/dd/azure-health-console.json"] = { value: "<img src=x>/day" };
+      __answers["/pypi/dw/azure-health-console.json"] = { __status: 503, body: { value: "1/week" } };"""
+    hidden, text = downloads(site_page(odd))
+    assert not hidden and "<dd>2.3k</dd>" in text
+    assert "<img" not in text and "Last week" not in text
+
+
+def test_without_any_download_count_the_box_stays_hidden():
+    assert downloads(site_page('document.getElementById("downloads").hidden = true;'))[0] is True

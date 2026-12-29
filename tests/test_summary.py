@@ -113,7 +113,7 @@ def test_the_month_is_projected_from_the_store_and_last_month_included():
     days.update({date(2026, 11, 1) + timedelta(days=i): 20 for i in range(14)})  # through the 14th
     month = cost._month(entry(days), today)
     assert month["month_to_date"] == 280 and month["last_month"] == 310 and month["projected"] == 600
-    assert month["last_month_same_days"] == 140 and month["same_days_to"] == "2026-10-14" and month["booked"] == 0
+    assert month["last_month_same_days"] == 130 and month["same_days_to"] == "2026-10-13" and month["booked"] == 0
 
 
 def test_purchases_count_once_and_last_months_later_ones_are_expected_again():
@@ -127,7 +127,7 @@ def test_purchases_count_once_and_last_months_later_ones_are_expected_again():
     assert month["booked"] == 500 and month["booked_days"] == [{"date": "2026-11-04", "cost": 500}]
     assert month["booked_expected"] == 300  # Oct 20's purchase hasn't come round yet this month
     assert month["projected"] == 500 + 300 + 10 * 30  # usage at its rate, purchases once each
-    assert month["month_to_date"] == 640 and month["last_month_same_days"] == 640  # both months paid on the 4th
+    assert month["month_to_date"] == 640 and month["month_same_days"] == month["last_month_same_days"] == 630  # both months paid on the 4th
 
 
 def test_budgets_are_read_per_subscription_and_a_refusal_is_a_note():

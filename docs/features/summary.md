@@ -12,7 +12,7 @@ for an email or a chat.
 - **New and resolved:** new or worse and resolved items since the summary from at least a day ago, per card. Each summary
   of a scope is kept on this machine (`cache_dir`, readable only by you); the first comparison is ready a day after the
   first one. **Clear cached data** removes them.
-- **Cost:** this month, where it's heading at its rate so far against last month, the last 7 days against the 7 before,
+- **Cost:** this month, where it's heading at the rate of its fully billed days against last month, the last 7 days against the 7 before,
   30 days by day, the top subscriptions and every budget on them (spent and forecast; one read per subscription,
   16 at once). When the 7-day change includes
   the 1st of the month and that day stands out, the card says so: reservations, Marketplace and similar monthly

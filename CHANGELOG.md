@@ -4,6 +4,99 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-28
+
+### Added
+
+- **What happened, against another time (AKS)**: a workload's *What happened* now compares the hours shown with the same
+  hours a week or a day earlier, the hours just before, or a time you pick. One table has both: requests a minute per
+  pod, failures, response time, pods, CPU, memory, restarts and OOM kills, with what moved most said first. The charts
+  draw the other time's average, and mark the last rollout.
+- **Requests a minute, pod by pod (AKS)**: a new chart above CPU and memory, with the busiest pod and when.
+- **What the HPA did (AKS)**: how long it was at its maximum, how long it asked for more pods than were running, and when
+  its minimum or maximum was changed. From the monitoring tool: Kubernetes and Container Insights don't keep it.
+- **What changed, a new page under Workloads (AKS)**: every workload in the cluster between two times, what moved first:
+  pods killed for memory, restarts (how many of its pods, and between which times), pods, CPU, memory, and workloads
+  that are new or gone. A workload's name opens *What happened* over the same hours.
+- A workload's export has the comparison and the HPA's changes too.
+- **Where the numbers came from (AKS)**: *What happened*, *What changed*, *Memory & history* and *Memory & scaling* start with their source
+  (Container Insights, App Insights or your monitoring tool), a link that opens it, and the queries sent, to copy.
+
+### Changed
+
+- **The page the console opens on is the first tab**: Triage now comes before Summary. With *View as* → Manager, Summary is
+  still first, and with Security, Security is.
+- **Triage opens on a dashboard**: one tile per check that needs attention, red first, with how many resources, the worst one and
+  why. Click a tile and its list opens under it, the other tiles still there; **Show all** has every card on one page as before. Checks that found nothing wrong are one row, and
+  the AKS tile has **Check pods now**. Back and a bookmark return to the check you had open.
+- **Triage's cards link to the full list**: when a tab has the same list (Security, Network, ServiceNow, your monitoring tool), the card shows
+  its worst five and *See the full list in Security ›* opens that tab, with a way back. The other cards list up to 100, worst first.
+  Every card now says how many there really are (240, not 100+).
+- **Network names every subnet running low** in a VNet, not only its three fullest.
+- **Workloads shows the answer sooner (AKS)**: the toolbar is one row, with *Expand all*, *Collapse all* and the exports
+  under **More**; the *Showing* line is shorter, and a page with one section no longer repeats its name as a button.
+- **Go to workload is a dropdown (AKS)**: pick a namespace, then click the box to list its workloads. Typing still finds any.
+- **The Workloads tab's count matches What's wrong now (AKS)**: both count workloads. Overview counts the ones it can see
+  without the full read; once Workloads has been read, the tab and Overview show the full number.
+- **One list on a cluster's Overview (AKS)**: *The cluster now* is gone; everything it found is in *Needs attention*, each problem
+  once, red first, then nodes, pods and capacity. One line above the list says what's fine, and problems that are over are
+  told in plain text under it. On every resource, red now comes first in *Needs attention*,
+  which has the full width; *Your access here*, *Security* and *Open elsewhere* are at the end of the page.
+- **All workloads has one colour a row (AKS)**: broken workloads come first, with *What's wrong now* in words. *Ready* turns
+  red when pods are short, and advice about the setup is a plain number, so it no longer looks like an incident. The
+  export has the same columns.
+- **Yellow only when something needs attention (AKS)**: a node pool with most of its room reserved is yellow only when it can't
+  grow, and its page says why. No longer yellow: nodes Azure had a problem with that are healthy again
+  (you're still told, with when) or already replaced, completed pods, stopped pools, CPU reserved and
+  unused, CPU above what's reserved, and a few restarts in 7 days (under *Restarts turn yellow from*).
+- **Another workload opens on Overview (AKS)**, not on the tab you had open for the last one. *Open where I left off* in
+  Settings keeps the tab.
+- **"Azure's view of the cluster" is gone from a cluster's Overview (AKS)**: everything it checked is already in *Needs attention*,
+  *Details* and *Diagnostics*. Triage's AKS card still checks every cluster at once.
+- **Problems first on every resource**: on Details and Network, the sections and rows with something red come first, then yellow, then
+  the rest in their usual order. Workloads › Capacity starts with the problems across the cluster (AKS).
+- **The Nodes tab starts with the nodes to look at (AKS)**, above Azure's events and the pools. A pool now says in red or
+  yellow how many of its nodes need a look, such as one Azure will move; before, it only counted nodes not ready.
+  A node's label is the worst of everything on its row, no longer *Healthy* beside a problem.
+- **A pod's containers in plain words (AKS)**: *Request and limit* says "64 MiB reserved, 128 MiB at most" and "no limit" instead of
+  "64 MiB / –", here and on the workload's *Overview*. A crash loop and a recent kill for memory are red, as in *What's wrong now*, and
+  the last exit says "Killed for memory" with the container's limit.
+- **The Nodes tab has a count (AKS)**: the nodes to look at, so Overview no longer names a node problem while the tab shows none.
+- **Cost is quiet about pennies**: a real cost under half a cent says *less than 0.01* instead of 0.00, amounts under 1.00 get
+  no percentage, and a change is yellow or green only when it's at least 1.00.
+- **Small windows**: the account button, Settings and the connection pickers stay on their rows on a 1024-pixel-wide window.
+
+### Fixed
+
+- **A Triage card with exactly 100 items said 100+**, and one cut at 100 didn't always keep the worst.
+- **Triage showed a check it couldn't read as green**: when Azure, ServiceNow or a monitoring tool refused, the card looked like one
+  that found nothing. It's now grey, says why, and Triage doesn't say all clear.
+- **Summary's line under the chips** ran a list of costs together with dashes; it now reads as a sentence.
+- **The Nodes tab's list of nodes to look at** had a yellow edge when a node in it was critical (AKS).
+- **This month could look cheaper than last month when it wasn't**: today's half-billed day was compared with a whole day of
+  last month. Cost, Summary and a subscription's or group's Cost card now compare only fully billed days, and say which
+  ("vs Nov 1–27"). The export has both sides. *Where this month is heading* uses the same full days, so it no longer reads low.
+- **Pages opened scrolled down, or with their title hidden**, so you had to scroll up to see where you were. In the Panes layout
+  this was a node's or pool's page, any tab clicked while scrolled down the last one, the shortcuts at the top of *Details* and *Network*,
+  and some of Summary's chips. In both layouts, a workload opened from a node or from a row naming pods jumped far down its list (AKS):
+  it now opens at its top, those pods first and marked *✓ followed*. Back to a node opens its list of pods again, at the one you left.
+- **Upgrading right after a release (pipx, pip):** `azure-health-console upgrade`, the install line and the README's
+  commands could stop with "conflicting dependencies" for a few minutes, because pip kept an older list of the versions
+  on PyPI. They now always read the current one. Upgrading *to* 2.3.0 still runs the old command: if it stops there,
+  run `PIP_NO_CACHE_DIR=1 azure-health-console upgrade`, or wait 10 minutes.
+- **Pods killed for memory, from New Relic (AKS)**: most kills were missed, because a killed pod has usually restarted by the
+  time New Relic looks. They're now counted from why each container last ended: in *What happened*, *What changed*, *Memory &
+  history* and *Memory & scaling*. Two kills in the same step count as two.
+- **A running pod's YAML (AKS)**: picking a pod under *YAML & changes* did nothing. The first pod's YAML now opens, and
+  picking another shows it.
+- **Capacity planning, max unavailable (AKS)**: a percentage was rounded up; Kubernetes rounds it down. 25% of 25 pods is 6
+  down at once, not 7.
+- **A saved scope kept saying "(changed)" and Revert did nothing** when a connection was in use that the scope doesn't hold.
+  It now says "Prod (+ New Relic)" and offers only **Update**; "(changed)" is only for what **Revert** puts back.
+- **The README's *Remove everything* left the console's logs behind.** It now deletes them too.
+- **Sign out looked like it did nothing:** the account was signed out of the Azure CLI, but the page kept showing its data
+  until you reloaded it. It now reloads by itself, to the sign-in screen or the account that's left.
+
 ## [2.2.0] - 2026-12-26
 
 ### Added

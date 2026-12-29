@@ -719,6 +719,8 @@ def test_settings_know_what_each_tool_answers():
                                                                         "app names, to match a workload to its app",
                                                                         "a workload's CPU and memory over 30 days, and its pods over time",
                                                                         "a cluster's restarts, OOM kills, memory and HPA time at max over 7 days",
+                                                                        "every workload's restarts, OOM kills, CPU and memory over any few hours, to compare two times",
+                                                                        "an HPA's pods, minimum and maximum over time",
                                                                         "an app's heap and process memory"]}
     assert caps["grafana"]["connected"] is False
 

@@ -1,9 +1,11 @@
-# Publishes the project page (site/) to GitHub Pages when a release lands on main.
+# Publishes the project page (site/) to GitHub Pages when a release lands on main, and daily for its total downloads.
 name: Project page
 
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:

@@ -1,12 +1,14 @@
 import json
+from datetime import datetime, timezone
 
 import pytest
 from flask import Flask
 
 from tests.conftest import FakeClient
 from healthconsole.core import config
-from healthconsole.core.explore import aks, kube_yaml, pod_detail
+from healthconsole.core.explore import aks, kube_yaml, pod_detail, workload_detail
 from healthconsole.web import create_blueprint
+from tests.page import Page
 
 AKS = "/subscriptions/s/resourceGroups/r/providers/Microsoft.ContainerService/managedClusters/c"
 SECRET = "Server=db;Password=hunter2"
@@ -96,6 +98,7 @@ def test_pod_details_from_the_api(api):
     app = roles["app"]
     assert (app["state"], app["reason"], app["restarts"]) == ("waiting", "CrashLoopBackOff", 4)
     assert app["last_exit"]["reason"] == "OOMKilled" and app["last_exit"]["code"] == 137
+    assert app["last_exit"]["oom"] and not app["last_exit"]["recent"]  # weeks ago: history, not red
     assert app["probes"]["readiness"]["how"] == "HTTP /ready" and app["memory"]["limit"] == 256
     assert d["events"][0]["reason"] == "BackOff"
     assert ("/api/v1/namespaces/shop/events", {"fieldSelector": "involvedObject.name=web-5d8f9c7b8d-abcde"}) in api.calls
@@ -135,3 +138,51 @@ def test_routes_check_their_inputs(api):
     assert "hunter2" not in page["yaml"]
     assert "hunter2" in http.get(f"/api/kube/yaml?cluster={AKS}&namespace=shop&kind=Pod&name=web-5d8f9c7b8d-abcde&values=1").get_json()["yaml"]
     assert http.get(f"/api/kube/yaml?cluster={AKS}&namespace=shop&kind=Secret&name=x").status_code == 400
+
+
+def test_a_kill_is_recent_only_in_the_window_what_s_wrong_now_counts():
+    now = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+    row = lambda at, reason="OOMKilled": {"last_exit": {"reason": reason, "at": at}}  # noqa: E731
+    rows = [row("2026-11-24T10:05:00Z"), row("2026-11-24T01:00:00Z"), row("2026-11-24T10:05:00Z", "Error"), row(None), {"last_exit": None}]
+    workload_detail.mark_kills(rows, {"oom_look_back_hours": 6}, now)
+    assert [(r["last_exit"]["oom"], r["last_exit"]["recent"]) for r in rows[:4]] == [(True, True), (True, False), (False, True), (True, False)]
+
+
+def container(**over):
+    return {"name": "app", "role": "app", "state": "waiting", "reason": "CrashLoopBackOff", "ready": False, "restarts": 131,
+            "detail": "back-off 5m0s restarting failed container=app pod=x", "cpu": {"request": 10, "limit": None, "used": 4}, "memory": {"request": 64, "limit": 128},
+            "last_exit": {"reason": "OOMKilled", "code": 137, "at": "2026-11-24T10:05:00Z", "oom": True, "recent": True}, **over}
+
+
+def containers_html(page, **over):
+    html = page.call("podDetailHtml", {"missing": [], "summary": {"name": "p", "namespace": "shop", "phase": "Running"}, "events": [], "volumes": [], "scheduling": None,
+                                       "conditions": [], "containers": [container(**over)]}, "c")
+    return html.split("<h5>Containers</h5>")[1].split("<h5>Events")[0]
+
+
+def test_a_pod_s_containers_say_reserved_and_at_most_and_why_it_stopped():
+    page = Page()
+    html = containers_html(page)
+    assert "CPU: 10m reserved, no limit" in html and "(uses 4m now)" in html and "Memory: 64 MiB reserved, 128 MiB at most" in html and " / " not in html
+    assert '<span class="worse">Killed for memory</span>' in html and "OOMKilled, exit 137" in html and "Its memory limit is 128 MiB." in html
+    assert "waits 5 min before each new try" in html and 'title="back-off 5m0s' in html
+    assert html.count("pill critical") == 2 and "pill warning" not in html  # red as What's wrong now: a crash loop isn't a warning
+    calm = containers_html(page, state="running", reason="", ready=True, detail="", memory={"request": None, "limit": None},
+                           last_exit={"reason": "OOMKilled", "code": 137, "at": None, "oom": True, "recent": False})
+    assert "worse" not in calm and "pill critical" not in calm and "It has no memory limit." in calm and "Memory: nothing reserved, no limit" in calm
+    starting = containers_html(page, reason="ContainerCreating", detail="", last_exit={"reason": "Error", "code": 1, "at": None, "oom": False, "recent": True})
+    assert starting.count("pill warning") == 2 and "worse" not in starting and "Error" in starting
+    assert "waits 1 min 20 s" in page.call("stateDetailHtml", "back-off 1m20s restarting failed container=app") and "waits 40 s" in page.call("stateDetailHtml", "back-off 40s restarting failed container=app")
+    assert "Back-off pulling" in page.call("stateDetailHtml", 'Back-off pulling image "x"')  # any other message stays whole
+
+
+def test_a_workload_s_containers_say_reserved_and_at_most_too():
+    probes = {"startup": None, "readiness": None, "liveness": None}
+    html = Page().call("workloadContainersHtml", {"containers": [container(probes=probes, runtime_cap=None)]})
+    assert "10m reserved, no limit" in html and "64 MiB reserved, 128 MiB at most" in html
+
+
+def test_a_workload_s_pods_use_the_same_colours_and_words():
+    pod = {"pod": "p", "node": "n", "pool": "web", "ready": 0, "containers": 1, "waiting": "CrashLoopBackOff", "restarts": 3, "last_exit": container()["last_exit"]}
+    html = Page().call("workloadPodsHtml", {"overview": {"namespace": "shop"}, "pods": [pod]})
+    assert "pill critical" in html and "pill warning" not in html and '<span class="worse">Killed for memory</span>' in html and "memory limit" not in html

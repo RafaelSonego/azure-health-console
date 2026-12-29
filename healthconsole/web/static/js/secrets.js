@@ -19,7 +19,6 @@ const secretsWhich = (r, which = $("secrets-which").value) => !isAppRow(r) || wh
   || (which === "role" ? r.role_in_scope !== false : !!r.owned);
 const tenantPicked = () => state.secretsView === "apps" && $("secrets-which").value === "all";
 const SECRETS_SHOWN = 500;  // the tenant can have tens of thousands of credentials: filter, or export them all
-const SECRET_BUCKETS = ["expired", "critical", "warning", "healthy", "info"];
 
 function secretBucket(r) {
   if (r.status === "critical") return r.days_left != null && r.days_left < 0 ? "expired" : "critical";

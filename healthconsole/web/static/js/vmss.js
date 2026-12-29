@@ -26,7 +26,7 @@ function scaleSetHealthHtml(data, id) {
   const days = data.days || 30, history = data.history || [], instances = data.instances || [], gone = data.gone || [];
   const azure = [...instances, ...gone].filter((r) => (r.azure || []).length);
   return `${noticesHtml(data.errors)}${data.partial ? noticeHtml("The Activity Log had more events than were read: the oldest days may miss some instances' events.") : ""}
-    <p>${scaleSetNowHtml(data.now)}${azure.length ? `<br>${pill("warning")} Azure raised events itself about ${azure.map((r) => `<strong>${esc(r.name)}</strong>${gone.includes(r) ? " (removed since)" : ""}`).join(", ")}` : ""}</p>
+    <p>${scaleSetNowHtml(data.now)}${azure.length ? `<br>${pill(azure.some((r) => !gone.includes(r) && !r.recovered) ? "warning" : "info")} Azure raised events itself about ${azure.map((r) => `<strong>${esc(r.name)}</strong>${gone.includes(r) ? " (removed since)" : r.recovered ? " (healthy now)" : ""}`).join(", ")}` : ""}</p>
     <h4>Instances now</h4>${instancesTable(instances, days)}
     ${gone.length ? removedHtml(gone, days) : ""}
     <h4>Day by day <span class="muted">(last ${fmt(days)} days)</span></h4>${scaleSetHistoryHtml(history, days, id)}`;
@@ -45,14 +45,14 @@ function removedHtml(gone, days) {
   const azure = gone.filter((g) => (g.azure || []).length).length;
   return `<h4 data-fold>Removed since <span class="muted">(${fmt(gone.length)} instance${gone.length === 1 ? "" : "s"} replaced in ${fmt(days)} days${azure ? `, ${fmt(azure)} after Azure's own events` : ""})</span></h4>
     ${table(["Instance (node)", `Health events, ${days} days`, "Raised by Azure"], gone.map((g) => [markup(`<strong>${esc(g.name)}</strong>`),
-      markup(fmt(g.events || 0)), markup(azureCell(g.azure))]), "scale-set-removed")}`;
+      markup(fmt(g.events || 0)), markup(azureCell(g.azure, true))]), "scale-set-removed")}`;
 }
 
 function scaleSetHistoryHtml(history, days, id) {
   const bad = history.filter((d) => d.worst === "critical" || d.worst === "warning");
   const events = history.reduce((n, d) => n + d.count, 0);
   const head = bad.length
-    ? `${pill(bad.some((d) => d.worst === "critical") ? "critical" : "warning")} <strong>Its health changed on ${fmt(bad.length)} of the last ${fmt(days)} days</strong>
+    ? `${pill("info")} <strong>Its health changed on ${fmt(bad.length)} of the last ${fmt(days)} days</strong>
       <span class="muted">· ${fmt(events)} health event${events === 1 ? "" : "s"}</span>`
     : `<span class="ok">✓ No health problem in the last ${fmt(days)} days</span>`;
   return `<p>${head} ${kubeHowButton("scale-set", scaleSetHow(id))}
@@ -61,7 +61,7 @@ function scaleSetHistoryHtml(history, days, id) {
       ${history.map(dayHtml).join("")}` : `<p class="muted">Nothing in the last ${fmt(days)} days.</p>`}`;
 }
 
-const azureCell = (azure) => ((azure || []).length ? `<details><summary class="txt-warning">${esc(azure[0].title)}${azure.length > 1 ? ` +${azure.length - 1}` : ""}</summary>${azureEventsTable(azure)}</details>`
+const azureCell = (azure, over) => ((azure || []).length ? `<details><summary class="${over ? "" : "txt-warning"}">${esc(azure[0].title)}${azure.length > 1 ? ` +${azure.length - 1}` : ""}</summary>${azureEventsTable(azure)}</details>`
   : '<span class="muted">nothing</span>');
 
 function instancesTable(rows, days) {
@@ -70,7 +70,7 @@ function instancesTable(rows, days) {
     markup(r.power === "running" ? esc(r.power) : `<span class="txt-warning">${esc(r.power || "unknown")}</span>`),
     markup(r.health ? `<span class="${r.health === "Available" ? "ok" : "txt-critical"}" title="${esc(r.health_summary || "")}">${esc(r.health)}</span>` : '<span class="muted">–</span>'),
     markup(fmt(r.events || 0)),
-    markup(azureCell(r.azure))]),
+    markup(azureCell(r.azure, r.recovered))]),
   "scale-set-instances");
 }
 
@@ -91,7 +91,7 @@ function poolHealthHtml(sets, days) {
   const ranked = [...sets].sort((a, b) => (b.azure || 0) - (a.azure || 0) || (b.events || 0) - (a.events || 0));
   return `<div class="scale-sets"><p><strong>Each pool's health, last ${fmt(days)} days</strong> <span class="muted">(its virtual machine scale set: instances and health day by day)</span><br>
     ${ranked.map((s) => `<button type="button" class="link" data-scale-set="${esc(s.id)}" aria-expanded="false">${esc(s.pool || s.name)}</button>
-      <span class="${s.azure ? "txt-warning" : "muted"}">${s.events === undefined ? "not read" : `${fmt(s.events)} event${s.events === 1 ? "" : "s"}${s.azure ? `, ${fmt(s.azure)} from Azure` : ""}`}</span>`).join(" · ")}</p>
+      <span class="muted">${s.events === undefined ? "not read" : `${fmt(s.events)} event${s.events === 1 ? "" : "s"}${s.azure ? `, ${fmt(s.azure)} from Azure` : ""}`}</span>`).join(" · ")}</p>
     <div class="scale-set-slot"></div></div>`;
 }
 

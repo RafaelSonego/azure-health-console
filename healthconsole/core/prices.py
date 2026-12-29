@@ -8,7 +8,7 @@ import requests
 
 from .cache import TtlCache
 from .clouds import ACTIVE, DEFAULT as DEFAULT_CLOUD
-from .guarded import GuardedClient, ServiceError, WriteBlocked
+from .guarded import GuardedClient, ServiceError, WriteBlocked, capped_body
 
 HOST = "prices.azure.com"
 URL = f"https://{HOST}/api/retail/prices"
@@ -52,12 +52,7 @@ def _fetch(region, vm_size):
              " and priceType eq 'Consumption'")
     try:
         response = _PRICES.send(requests.Session(), "GET", URL, TIMEOUT, params={"$filter": query}, stream=True)
-        if response.status_code != 200:
-            raise ServiceError(f"{HOST} answered {response.status_code}.", "other")
-        body = response.raw.read(MAX_BYTES + 1, decode_content=True)
-        if len(body) > MAX_BYTES:
-            raise ServiceError(f"{HOST} sent more than {MAX_BYTES // 1000} KB; not read.", "other")
-        found = pick((json.loads(body) or {}).get("Items") or [])
+        found = pick((json.loads(capped_body(response, HOST, MAX_BYTES)) or {}).get("Items") or [])
         return found or {"error": f"No Linux pay-as-you-go price for {vm_size} in {region}."}
     except (ServiceError, WriteBlocked, ValueError) as error:
         return {"error": str(error).splitlines()[0][:200], "failed": True}

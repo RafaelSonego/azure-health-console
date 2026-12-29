@@ -25,20 +25,14 @@ def register(blueprint, shared):
     @blueprint.post("/api/checks")
     def start_check():
         body = request.get_json(silent=True) or {}
-        only_id = str(body.get("id") or "")
-        if only_id:  # one cluster, from its own page: its resource group is the scope
-            parts = only_id.lower().split("/")
-            if len(parts) < 9 or parts[1] != "subscriptions":
-                abort(400, "id must be an AKS cluster's resource ID")
-            body = {**body, "subscriptions": [parts[2]], "groups": [f"{parts[2]}/{parts[4]}"], "filtered": True}
         subscriptions, groups = required_scope(body)
         arm_client = client()
         if body.get("check") != "aks":
             abort(400, "check must be 'aks' (Key Vault expiry is the Secrets tab: /api/secrets)")
         work = lambda bound, progress, publish: checks.aks_fleet(  # noqa: E731
-            bound, subscriptions, groups, bool(body.get("detectors")), progress, only_id or None,
+            bound, subscriptions, groups, bool(body.get("detectors")), progress,
             settings["aks"]["leftover_hours"], settings["aks"])
-        return jsonify(job_id=start_job(arm_client, work, kind="aks-one" if only_id else "aks", replace=True)), 202
+        return jsonify(job_id=start_job(arm_client, work, kind="aks", replace=True)), 202
 
     @blueprint.get("/api/checks/<job_id>")
     def check_status(job_id):

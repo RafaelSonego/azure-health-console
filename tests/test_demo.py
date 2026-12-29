@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from demo import apps, fake_azure, kql, network, scenario
-from healthconsole.core import inventory
+from demo import apps, costs, fake_azure, kql, network, scenario
+from healthconsole.core import cost, inventory
 from healthconsole.core.arm import ArmClient
-from healthconsole.core.explore import aks, details
+from healthconsole.core.explore import aks, details, vmss
 
 
 @pytest.fixture
@@ -39,8 +39,8 @@ def test_pools_and_node_vms_match_the_kind_cluster(client, tmp_path):
     assert set(pools) == set(scenario.POOLS) | {scenario.KIND_POOL}  # the kind worker's pool too
     assert pools["web"] == {"autoscale": True, "min": 5, "max": 22, "count": 10, "vm_size": "Standard_D32ds_v5",
                             "mode": "User", "stopped": False}
-    vms = aks.node_vms(client, scenario.CLUSTER_ID)
-    assert set(vms) == {name for _pool, name in scenario.node_names()} | {scenario.KIND_NODE}
+    _sets, listed, plain = aks._node_inventory(client, scenario.CLUSTER_ID)
+    assert {vmss.computer_name_of(vm) for vm in [*sum(listed.values(), []), *plain]} - {""} == {name for _pool, name in scenario.node_names()} | {scenario.KIND_NODE}
     assert unknown(tmp_path) == []
 
 
@@ -48,7 +48,8 @@ def test_one_node_is_on_a_degraded_host_with_a_redeploy_date_ahead(client):
     found = aks.host_events(client, scenario.CLUSTER_ID)
     assert found["available"] and found["read"] == 40 and found["failed"] == 0
     here = {n: e for n, e in found["nodes"].items() if not e["gone"]}
-    (entry,) = here.values()
+    entry, was = sorted(here.values(), key=lambda e: e["recovered"])
+    assert was["recovered"] and was["health"] == "Available" and entry["health"] == "Available" and not entry["recovered"]  # its date is ahead
     (event,) = entry["events"]
     assert event["title"] == "Degraded performance detected" and event["count"] == 4
     assert event["deadline"] and not event["deadline_passed"]
@@ -57,7 +58,6 @@ def test_one_node_is_on_a_degraded_host_with_a_redeploy_date_ahead(client):
 
 
 def test_the_degraded_nodes_scale_set_shows_its_health_day_by_day(client):
-    from healthconsole.core.explore import vmss
     node = [v for vs in scenario.NODE_INSTANCES.values() for v in vs][scenario.DEGRADED_NODE_INDEX]
     out = vmss.health(client, node["id"].rsplit("/virtualMachines/", 1)[0])
     assert out["errors"] == [] and all(r["power"] == "running" and r["health"] == "Available" for r in out["instances"])
@@ -871,3 +871,28 @@ def test_the_old_webhook_you_own_has_no_azure_role_but_can_read_every_user(clien
     assert [(r["permission"], r["api"], r["kind"]) for r in rows] == [("User.Read.All", "Microsoft Graph", "application")]
     assert notes == [] and unknown(tmp_path) == []
     graph.forget()
+
+
+def test_costs_add_up_the_same_for_the_subscription_its_groups_and_a_resource(client, tmp_path):
+    store = cost.store_for(client, tmp_path)
+    whole = cost.summary(client, scenario.SUB, store)
+    groups = [cost.summary(client, f"{scenario.SUB}/resourceGroups/{g}", store) for g in (scenario.RG, scenario.NODE_RG)]
+    assert whole["error"] is None and whole["month_to_date"] > 0 and whole["last_month"] > 0
+    assert sum(g["month_to_date"] for g in groups) == pytest.approx(whole["month_to_date"], abs=0.1)
+    logs = cost.for_resource(client, scenario.WORKSPACE_ID)
+    assert logs["month_to_date"] == pytest.approx(next(t["cost"] for t in groups[0]["top"] if t["id"] == scenario.WORKSPACE_ID.lower()), abs=0.1)
+    assert {m["name"] for m in logs["meters"]} == {"Pay-as-you-go Data Ingestion", "Data Retention"}
+    assert unknown(tmp_path) == []
+
+
+def test_every_made_up_cost_is_a_resource_of_the_demo_and_every_node_pool_has_one():
+    priced = {item[0]["name"] for item in costs.items(scenario.RESOURCES)}
+    assert set(costs.DAILY) <= priced
+    assert {s["name"] for s in scenario.NODE_SETS} <= priced
+
+
+@pytest.mark.parametrize("today", ["2026-12-28", "2027-01-01", "2027-02-03", "2028-02-29"])
+def test_the_budget_is_on_course_to_be_passed_on_any_day(today):
+    from datetime import date
+    budget = costs.budgets(scenario.SUB, scenario.RESOURCES, date.fromisoformat(today))["value"][0]["properties"]
+    assert budget["forecastSpend"]["amount"] > budget["amount"] > 0

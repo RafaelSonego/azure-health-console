@@ -8,9 +8,8 @@ FACTOR = 2.0
 MAX_MOVERS = 25
 
 
-def _move(signal, factor=FACTOR):
-    """(direction, ratio) when a metric moved by `factor` or more either way (2: doubled or halved); None otherwise."""
-    value, base = signal.value, signal.baseline
+def move(value, base, factor=FACTOR):
+    """(direction, ratio) when a number moved by `factor` or more either way (2: doubled or halved); None otherwise."""
     if value is None or base is None or (value == 0 and base == 0):
         return None
     if base == 0:
@@ -34,7 +33,7 @@ def compare(nodes, window_minutes, factor=FACTOR):
             continue
         compared += 1
         for signal in pairs:
-            moved = _move(signal, factor)
+            moved = move(signal.value, signal.baseline, factor)
             if not moved:
                 continue
             direction, ratio = moved

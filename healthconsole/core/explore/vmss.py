@@ -103,6 +103,38 @@ def platform_host_events(events, now=None):
     return sorted(rows, key=lambda r: not (r["deadline"] and not r["deadline_passed"]))  # a date still ahead first
 
 
+_IN_SET = re.compile(r"(/virtualMachineScaleSets/[^/]+/virtualMachines/).*", re.I)
+
+
+def health_of(client, prefixes):
+    """{VM ID, lower case: Resource Health now} for every VM whose ID starts with one of `prefixes`, in one Resource
+    Graph query; {} when it can't be read."""
+    if not prefixes:
+        return {}
+    where = " or ".join(f"tolower(id) startswith {json.dumps(p.lower())}" for p in prefixes)
+    try:
+        rows = client.query("HealthResources | where type =~ 'microsoft.resourcehealth/availabilitystatuses'"
+                            f" | where {where}"
+                            " | project id, state=tostring(properties.availabilityState),"
+                            " summary=tostring(properties.summary), since=tostring(properties.occurredTime)",
+                            subscriptions=sorted({p.split("/")[2] for p in prefixes}))
+    except ArmError:
+        return {}
+    return {(r.get("id") or "").lower().split("/providers/microsoft.resourcehealth/")[0]: r for r in rows}
+
+
+def last_reported(events):
+    """The health Azure's latest Resource Health event about a VM left it in, whoever caused it; '' without one."""
+    found = [e for e in events if (e.get("category") or {}).get("value") == "ResourceHealth"]
+    latest = max(found, key=lambda e: e.get("eventTimestamp") or "", default={})
+    return (latest.get("properties") or {}).get("currentHealthStatus") or ""
+
+
+def recovered(state, rows):
+    """Azure had a problem with this VM and says it's healthy now, with no move still to come: worth telling, not a warning."""
+    return bool(rows) and state == "Available" and not any(r["deadline"] and not r["deadline_passed"] for r in rows)
+
+
 def azure_events(client, sets, listed, plain, days=30, now=None):
     """Azure's own events about VMs over `days`: per scale set one Activity Log read, which names each instance,
     removed ones included (marked gone); per plain VM one read. `listed` maps a scale set's ID to its instances.
@@ -128,7 +160,8 @@ def azure_events(client, sets, listed, plain, days=30, now=None):
             rows = platform_host_events(found_events, now) if instance else []
             if rows:
                 name = names.get(instance) or computer_name(name_prefix(scale_set), instance).lower()
-                found[name] = {"vm_id": f"{set_id}/virtualMachines/{instance}", "events": rows, "gone": instance not in names}
+                found[name] = {"vm_id": f"{set_id}/virtualMachines/{instance}", "events": rows, "gone": instance not in names,
+                               "health": last_reported(found_events)}
         summary.update(events=len(events), azure=sum(1 for e in events if (e.get("properties") or {}).get("cause") == "PlatformInitiated"))
         return summary, found, 0, more, None
 
@@ -142,7 +175,8 @@ def azure_events(client, sets, listed, plain, days=30, now=None):
         except ArmError as error:
             return {"id": vm["id"], "name": name}, {}, 1, False, str(error).splitlines()[0]
         rows = platform_host_events(found, now)
-        return {"id": vm["id"], "name": name}, ({name: {"vm_id": vm["id"], "events": rows, "gone": False}} if rows else {}), 0, more, None
+        node = {"vm_id": vm["id"], "events": rows, "gone": False, "health": last_reported(found)}
+        return {"id": vm["id"], "name": name}, ({name: node} if rows else {}), 0, more, None
 
     jobs = [(read_set, s) for s in sets] + [(read_vm, vm) for vm in plain]
     with ThreadPoolExecutor(max_workers=EVENT_WORKERS) as pool:
@@ -150,6 +184,11 @@ def azure_events(client, sets, listed, plain, days=30, now=None):
     nodes = {}
     for _summary, found, *_rest in results:
         nodes.update(found)
+    present = [n["vm_id"] for n in nodes.values() if not n["gone"]]
+    live = health_of(client, sorted({_IN_SET.sub(r"\1", vm) for vm in present}))  # a set's instances share one prefix
+    for n in nodes.values():  # Azure's state now, else the one its last event left
+        n["health"] = "" if n["gone"] else (live.get(n["vm_id"].lower()) or {}).get("state") or n["health"]
+        n["recovered"] = recovered(n["health"], n["events"])
     errors = sorted({e for *_rest, e in results if e})
     return {"available": True, "days": days, "read": sum(len(listed.get(s["id"], [])) for s in sets) + len(plain),
             "nodes": dict(sorted(nodes.items())),
@@ -169,16 +208,7 @@ def instances(client, vmss_id):
     """Each instance now: its computer name (an AKS node's name), power and provisioning state, and Resource Health's
     current state from Resource Graph (one query for all). Raises ArmError when the list is unreadable."""
     vms = client.get_paged(f"{vmss_id}/virtualMachines", COMPUTE_API_VERSION, params={"$expand": "instanceView"})
-    health = {}
-    try:
-        rows = client.query("HealthResources | where type =~ 'microsoft.resourcehealth/availabilitystatuses'"
-                            f" | where tolower(id) startswith {json.dumps(vmss_id.lower() + '/virtualmachines/')}"
-                            " | project id, state=tostring(properties.availabilityState),"
-                            " summary=tostring(properties.summary), since=tostring(properties.occurredTime)",
-                            subscriptions=[vmss_id.split("/")[2]])
-        health = {instance_of(r.get("id")): r for r in rows}
-    except ArmError:
-        pass  # the list still shows, without the health column
+    health = {instance_of(vm): r for vm, r in health_of(client, [f"{vmss_id}/virtualMachines/"]).items()}
     out = []
     for vm in vms:
         props = vm.get("properties") or {}
@@ -290,6 +320,7 @@ def health(client, vmss_id, days=30, now=None):
     for row in out["instances"]:
         row["azure"] = platform_host_events(per_instance.get(row["instance"], []), now)
         row["events"] = len(per_instance.get(row["instance"], []))
+        row["recovered"] = recovered(row["health"] or last_reported(per_instance.get(row["instance"], [])), row["azure"])
     out["gone"] = [{"instance": i, "name": names[i], "events": len(evts), "azure": platform_host_events(evts, now)}
                    for i, evts in sorted(per_instance.items()) if i and i not in current]
     return out

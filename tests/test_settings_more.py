@@ -50,11 +50,32 @@ def test_a_container_insights_list_says_when_it_was_cut(monkeypatch):
     assert len(out["restarts"]) == 200 and out["truncated"] == {"restarts": 200}
 
 
-def test_a_triage_card_says_when_it_was_cut(monkeypatch):
-    many = [{"id": f"/r/{i}", "name": f"r{i}", "status": "warning"} for i in range(triage.MAX_ITEMS + 1)]
+@pytest.mark.parametrize("found, listed, more", [(3, 3, False), (100, 100, False), (101, 100, False), (1000, 100, True)])
+def test_a_triage_card_lists_the_worst_100_and_counts_them_all(monkeypatch, found, listed, more):
+    many = [{"id": f"/r/{i}", "name": f"r{i}", "status": "warning"} for i in range(found - 1)]
+    many.append({"id": "/r/last", "name": "last", "status": "critical"})  # found last, listed first
     monkeypatch.setattr(triage, "CARDS", [("failed", "Failed deployments", "", lambda *a: many)])
     card = triage.triage(None, ["s"], {}, cards={"failed"})["cards"][0]
-    assert len(card["items"]) == triage.MAX_ITEMS and "there are more" in (card.get("note") or "")
+    assert len(card["items"]) == listed and card["items"][0]["name"] == "last" and card["items"][1]["name"] == "r0"
+    assert (card["found"], card["more"], card["counts"]) == (found, more, {"critical": 1, "warning": found - 1})
+
+
+def test_a_triage_card_with_many_new_revisions_reads_100_and_says_how_many_it_didn_t():
+    apps = [{"id": f"/subscriptions/s/r{i}", "name": f"r{i}", "type": "microsoft.app/containerapps", "properties": {}, "newest": "v2"} for i in range(130)]
+    read = []
+
+    class Client:
+        def query(self, kql, subscriptions=None):
+            return apps
+
+        def api_version(self, _):
+            return "x"
+
+        def get(self, path, *a, **k):
+            read.append(path)
+            return {}
+    _, note = triage._failed_revisions(Client(), ["s"], "", set())
+    assert len(read) == triage.MAX_ITEMS and note.startswith("30 container app(s)")
 
 
 def test_risky_ports_are_a_setting():

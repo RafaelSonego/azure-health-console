@@ -8,8 +8,8 @@ The bar under the tabs says **what every page looks at**. Each control is labell
 
 - **Using ▾:** a saved scope, which sets everything to its right in one pick ("None picked (8 saved)" until you pick
   one, "None saved yet" before your first). After you change anything it says "Prod (changed)" and offers **Update "Prod"** (save the bar over it) and
-  **Revert**. A ServiceNow or monitoring connection picked in the bar that the saved scope doesn't hold counts as a
-  change too: alert rules use only what the saved scope holds, so **Update** it to have them watch that connection.
+  **Revert**. A ServiceNow or monitoring connection in use that the saved scope doesn't hold isn't a change: it
+  says "Prod (+ New Relic)". Alert rules use only what the saved scope holds, so **Update** it to have them watch that connection.
 - **Subscriptions ▾:** a searchable checklist with **All** and **Clear**.
 - **Tags (+ filter by tag):** narrow resource groups by any tag (keys and values are discovered from your resource groups).
   Filters stack; remove one with ×. While one is on, the bar says how many groups it hides ("12 hidden by tag"), and
@@ -32,7 +32,7 @@ with its services and regions when opened. It is Azure's, not about the resource
 is applied and every 15 minutes while the page is open; **✕** closes it until Azure posts an event it hasn't shown.
 
 **Big scope** sits there too when the scope in use has more than 30 subscriptions or 5,000 resources ("Big scope:
-143 subscriptions · 42,239 resources"): Triage lists the first 100 on each card, costs not saved yet wait for you to
+120 subscriptions · 30,000 resources"): Triage lists up to 100 on each card, worst first, costs not saved yet wait for you to
 press **Read costs** (on Summary's Cost card and Cost → Spend), secrets take longer the first time, and picking fewer
 subscriptions shows only what's yours. Nothing is cut. The resources
 are counted once each time a scope is applied; **✕** closes it until the scope changes. Both sizes are in Settings →
@@ -45,7 +45,7 @@ Tenant menu, or opened from a link with `?tenant=`, stays put instead.
 
 ## The tabs
 
-**Summary · Triage · Browse · Investigate · Readiness · Security · Cost · Sweeps ▾** (Secrets & certificates, Network) **· Tools ▾** (ServiceNow and each
+**Triage · Summary · Investigate · Readiness · Security · Cost · Browse · Sweeps ▾** (Secrets & certificates, Network) **· Tools ▾** (ServiceNow and each
 monitoring tool, when connected) **· Watchlist · Access**, and **Settings** on the right; your account menu (your name, top right) holds **Refresh access**, **Switch account or tenant**, **Sign out**, the ☀ ◐ ☾ theme switch (light, system, the default, or dark) and the **Layout** switch (**Classic**: the whole page scrolls; **Panes**: the bars stay put and each part of the window scrolls once, nothing scrolling inside it, like the Azure portal; windows 700 px wide or less stay classic). **About**, its own button next to your name (just the ⓘ on a narrow window), says what the console is, its version, its PyPI numbers (latest release and downloads from pypistats.org without mirrors, read when it opens and kept 6 hours), where your files are, and that it is an independent project, not affiliated with or endorsed by Microsoft. A menu shows which of its
 pages is open ("Tools: New Relic"); Sweeps carries the Secrets badge, and Access shows how many PIM roles are
 active. Which views lead the band depends on your persona (below); the rest are under **More ▾**. On a resource,
@@ -60,15 +60,17 @@ To open with the same persona at every start, set **Settings → General → Per
 config file); empty keeps the first-run question and then this browser's last pick, and **View as** still switches it for
 the session.
 
-| Persona | Opens on | Leads the menu | Triage cards first | A resource opens on |
+The page a persona opens on is its first tab.
+
+| Persona | Opens on | In the menu | Triage cards first | A resource opens on |
 |---|---|---|---|---|
-| **Manager / lead** | Summary | Summary, Triage, Cost, Readiness, Security | alerts, Service Health, failed deployments, exposure | Overview, then Cost |
-| **SRE / on-call** | Triage | Triage, Investigate, Browse, Watchlist, Tools | alerts, App Insights failing now, Service Health, failed deployments, AKS | Overview, Timeline, Application Insights |
-| **DevOps / platform** | Triage | Triage, Browse, Investigate, Readiness, Network, Secrets, Cost | failed deployments, autoscale, subnets, AKS | Overview, Details, Scaling, Diagnostics |
-| **Security** | Security | Security, Access, Browse, Secrets, Triage | exposure, private endpoints, failed deployments | Security, Vulnerabilities, Details |
+| **Manager / lead** | Summary | Summary, Triage, Readiness, Security, Cost | alerts, Service Health, failed deployments, exposure | Overview, then Cost |
+| **SRE / on-call** | Triage | Triage, Investigate, Browse, Tools, Watchlist | alerts, App Insights failing now, Service Health, failed deployments, AKS | Overview, Timeline, Application Insights |
+| **DevOps / platform** | Triage | Triage, Investigate, Readiness, Cost, Browse, Secrets, Network | failed deployments, autoscale, subnets, AKS | Overview, Details, Scaling, Diagnostics |
+| **Security** | Security | Security, Triage, Browse, Secrets, Access | exposure, private endpoints, failed deployments | Security, Vulnerabilities, Details |
 | **Everything** | Triage | every view | Triage's own order | Overview |
 
-Manager shows summaries: Triage cards list their first three items (**Show N more** for the rest) and queries are
+Manager shows summaries: Triage's *Show all* lists each card's first three items (**Show all N** for the rest) and queries are
 folded away. A team can change a built-in persona or add its own in the config file (`personas:`, see
 [The settings file](settings.md#only-in-the-file)); the console checks the names and says what's wrong.
 
@@ -83,7 +85,7 @@ scope** to search just the scope (remembered in this browser). Still one Resourc
 ## Links, Back and Forward
 
 **Every page has an address**, and the address bar shows it: `#/triage`, `#/cost`, a view's sub-tab
-(`#/security?part=audit`, `#/cost?part=waste`, `#/access?part=needs`);
+(`#/triage?part=alerts`, `#/security?part=audit`, `#/cost?part=waste`, `#/access?part=needs`);
 `#/resource?id=<resource-id>&tab=nodes&pool=web` (a resource, its tab and the tab's own page, a workload's page with
 its view); `#/group?rg=<subscription-id>/<resource-group>` (a group's check); `#/resource-group?rg=…` and
 `#/subscription?id=…` (their pages in Browse); `#/investigate?app=…` with the step you're on (the operation, the

@@ -167,6 +167,7 @@ def test_the_aks_sweep_counts_pods_not_ready_from_kubernetes_as_the_cluster_s_pa
     monkeypatch.setattr(aks, "host_events", lambda client, cluster_id: {"available": True, "days": 30, "nodes": {
         "node-1": {"gone": False, "events": [{"deadline": "2026-12-16T18:31:00Z", "deadline_passed": False}]},
         "node-2": {"gone": False, "events": [{"deadline": None, "deadline_passed": False}]},
+        "node-3": {"gone": False, "recovered": True, "events": [{"deadline": None, "deadline_passed": False}]},
         "node-0": {"gone": True, "events": [{"deadline": None, "deadline_passed": False}]}}})
     cluster = {"id": CLUSTER, "name": "shop", "resourceGroup": "rg", "properties": {
         "powerState": {"code": "Running"}, "provisioningState": "Succeeded"}}
@@ -174,4 +175,12 @@ def test_the_aks_sweep_counts_pods_not_ready_from_kubernetes_as_the_cluster_s_pa
     row = checks.aks_fleet(client, ["s"])["rows"][0]
     assert row["status"] == "critical"
     assert row["problems"] == ["1 pod not ready: shop (1)", "Azure moves node node-1 off a failing server by Dec 16, 2026 18:31 UTC",
-                               "1 node Azure reported problems with, last 30 days"]
+                               "1 node Azure reported problems with, last 30 days", "1 node Azure had a problem with, healthy now"]
+
+
+def test_a_cluster_whose_nodes_all_recovered_is_healthy_and_says_so(monkeypatch):
+    monkeypatch.setattr(aks, "host_events", lambda client, cluster_id: {"available": True, "days": 30, "nodes": {
+        "n1": {"gone": False, "recovered": True, "events": [{"deadline": None, "deadline_passed": False}]}}})
+    row = {"problems": []}
+    checks._node_vm_events(None, CLUSTER, row)
+    assert row["problems"] == [("info", "1 node Azure had a problem with, healthy now")]

@@ -11,12 +11,16 @@ WORKLOADS = "kubernetes workloads"
 REQUESTS = "app requests"
 WORKLOAD_USAGE, RUNTIME_MEMORY = "workload usage", "runtime memory"
 CLUSTER_WEEK = "cluster week"
+CLUSTER_SPAN = "cluster span"
+HPA_HISTORY = "hpa history"
 WARNING_EVENTS = "warning events"
 CAPABILITY_LABELS = {ALERTS: "alerts", ENTITIES: "entities", LOGS: "logs", ALERT_HISTORY: "alert history",
                      OOM_KILLS: "Kubernetes OOM kills", WORKLOADS: "Kubernetes workloads by namespace",
                      REQUESTS: "app names, to match a workload to its app",
                      WORKLOAD_USAGE: "a workload's CPU and memory over 30 days, and its pods over time",
                      CLUSTER_WEEK: "a cluster's restarts, OOM kills, memory and HPA time at max over 7 days",
+                     CLUSTER_SPAN: "every workload's restarts, OOM kills, CPU and memory over any few hours, to compare two times",
+                     HPA_HISTORY: "an HPA's pods, minimum and maximum over time",
                      RUNTIME_MEMORY: "an app's heap and process memory",
                      WARNING_EVENTS: "Kubernetes warning events"}
 LOG_WINDOWS = (15, 30, 60, 360, 1440, 10080)  # minutes, up to 7 days; the tool's own retention still applies
@@ -36,6 +40,20 @@ def sent(label, queries):
     """A provider's queries as the page's "Queries sent" lists them: who sent them, the text, and its language."""
     return [{"label": f"{label}, account {q['account']}" if q.get("account") not in (None, "") else label, "query": q["query"],
              "language": q.get("language", ""), "timespan": ""} for q in queries or []]
+
+
+def pod_served(rows, step):
+    """{pod: {requests, failed, ms, series: [[iso, requests a minute]]}} from (pod, iso, requests, failed, average ms) per
+    `step` minutes, whichever tool gave them; `ms` is the average over every request, not over the steps."""
+    pods = {}
+    for pod, at, requests, failed, ms in sorted(rows, key=lambda r: (r[0], r[1])):
+        p = pods.setdefault(pod, {"requests": 0, "failed": 0, "ms": None, "series": []})
+        if requests and ms is not None:
+            p["ms"] = ((p["ms"] or 0) * p["requests"] + ms * requests) / (p["requests"] + requests)
+        p["requests"] += int(requests or 0)
+        p["failed"] += int(failed or 0)
+        p["series"].append([at, round((requests or 0) / step, 1)])
+    return pods
 
 
 class ProviderError(ServiceError):
@@ -154,7 +172,8 @@ class Provider(AlertHistory):
 
     def workload_memory(self, cluster_name, namespace, kind, name):
         """{"found", "pods": {pod: {"points": [[iso, bytes]], "restarts": [[iso, n]], "oom": [iso]}}, "queries"}: each pod's
-        working-set memory per hour over 7 days (its containers added up), with its restarts and OOM kills per hour."""
+        working-set memory per hour over 7 days (its containers added up), with its restarts and OOM kills per hour (`oom`
+        has a time for each kill, so two in an hour are there twice)."""
         raise ProviderError(f"{self.label or 'This tool'} can't give a workload's memory hour by hour here yet.")
 
     def workload_incident(self, cluster_name, namespace, kind, name, start, end, step):
@@ -162,8 +181,8 @@ class Provider(AlertHistory):
         bytes]], "restarts", "oom"} per pod, the highest reading in each step (its containers added up)."""
         raise ProviderError(f"{self.label or 'This tool'} can't give a workload's pods over a few hours here yet.")
 
-    def pod_requests(self, pods, start, end):
-        """(REQUESTS) {"found", "pods": {pod: {requests, failed, ms}}, "queries"}: what each pod served over start–end."""
+    def pod_requests(self, pods, start, end, step):
+        """(REQUESTS) {"found", "pods": `pod_served`'s answer, "queries"}: what each pod served over start–end."""
         raise ProviderError(f"{self.label or 'This tool'} can't give the requests each pod served here yet.")
 
     # Workloads → Memory & scaling (CLUSTER_WEEK): the week of every workload in a cluster.
@@ -171,6 +190,17 @@ class Provider(AlertHistory):
         """{"found", "workloads": [{namespace, workload, restarts, oom_pods, max_of_limit, avg_of_request}],
         "hpas": [{namespace, hpa, at_max_percent}], "queries"} over the last 7 days."""
         raise ProviderError(f"{self.label or 'This tool'} can't give a cluster's week here yet.")
+
+    # Workloads → What changed (CLUSTER_SPAN): every workload over any few hours, read twice to compare two times.
+    def cluster_span(self, cluster_name, start, end):
+        """{"found", "workloads": [{namespace, kind, workload, pods, cpu, memory, restarts, restarted_pods, oom_pods,
+        first_restart, last_restart}], "queries"}: pods seen, a pod's average CPU (cores) and highest memory (bytes)."""
+        raise ProviderError(f"{self.label or 'This tool'} can't compare a cluster's workloads here yet.")
+
+    # What happened (HPA_HISTORY): Kubernetes keeps only an HPA's current numbers.
+    def hpa_history(self, cluster_name, namespace, hpa, start, end, step):
+        """{"found", "points": [[iso, pods, pods asked for, minimum, maximum]], "queries"}, a point every `step` minutes."""
+        raise ProviderError(f"{self.label or 'This tool'} can't give an HPA's history here yet.")
 
     # Workload details (RUNTIME_MEMORY): what the app's runtime holds, against what the pod's memory shows.
     def runtime_memory(self, app):

@@ -1011,7 +1011,8 @@ def analyze(objs, pods, replicasets, jobs, hpas, pdbs, nodes, pod_metrics, node_
         worst = min((SEVERITIES.index(x["severity"]) for x in own), default=None)
         workload_rows.append({"namespace": w["ns"], "workload": label, "kind": w["kind"], "desired": w["desired"], "ready": w["ready"],
                               "hpa": bool(hpa), "severity": SEVERITIES[worst] if worst is not None else None,
-                              "findings": len(own), "memory_of_request": memory_of_request(containers, usage, w),
+                              "findings": len(own), "setup": sum(x["kind"] == CONFIG and x["severity"] != "INFO" for x in own),
+                              "memory_of_request": memory_of_request(containers, usage, w),
                               "runtime_caps": runtime_caps.workload_caps(containers)})
         findings += own
 
@@ -1022,7 +1023,7 @@ def analyze(objs, pods, replicasets, jobs, hpas, pdbs, nodes, pod_metrics, node_
     counts_by_kind = {kind: {s: sum(1 for x in findings if x["kind"] == kind and x["severity"] == s) for s in SEVERITIES}
                       for kind in (NOW, CONFIG)}
     return {"findings": findings, "counts": counts, "counts_by_kind": counts_by_kind, "workloads": workload_rows, "hpas": hpa_rows,
-            "pools": pool_rows, "pool_requests_warn": cfg.pool_requests, "usage_available": bool(pod_metrics),
+            "pools": pool_rows, "pool_requests_warn": cfg.pool_requests, "restarts_warn": cfg.restarts_warning, "usage_available": bool(pod_metrics),
             "not_running": not_running(pods, in_scope), "pod_rows": pod_rows(pods, pod_owner, in_scope, pod_metrics),
             "job_rows": job_rows(jobs, in_scope),
             "top": {**top_consumers(pods, pod_metrics, pod_owner, in_scope, node_pool={n["metadata"]["name"]: _pool_of(n) for n in nodes}),

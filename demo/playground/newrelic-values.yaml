@@ -1,0 +1,19 @@
+# nri-bundle settings for the playground; the guide explains each one (demo/GUIDE.md, part 4).
+global:
+  cluster: demo-shop-aks  # the console looks its cluster up in New Relic by this name
+  customSecretName: newrelic-license
+  customSecretLicenseKey: licenseKey
+  region: US  # where your account is, US or EU; only the logs part needs to be told
+  lowDataMode: true
+  # The one real worker. On a fake (KWOK) node a pod "runs" without doing anything.
+  nodeSelector: &real_worker {kubernetes.azure.com/agentpool: apps}
+
+newrelic-infrastructure:
+  privileged: false
+  controlPlane: {enabled: false}
+kube-state-metrics:
+  enabled: true
+  nodeSelector: *real_worker
+nri-kube-events: {enabled: true}
+nri-metadata-injection: {enabled: true}
+newrelic-logging: {enabled: false}
