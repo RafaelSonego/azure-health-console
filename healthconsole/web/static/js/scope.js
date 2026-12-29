@@ -202,7 +202,7 @@ function scopeSizeHtml(size) {
   if (!size || !size.big) return "";
   const count = (n, one) => `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
   return `<span><b>Big scope:</b> ${count(size.subscriptions, "subscription")} · ${count(size.resources, "resource")}.
-    Triage lists the first ${esc(size.per_card)} on each card, costs not saved yet wait for you to press Read costs, and
+    Triage lists up to ${esc(size.per_card)} on each card, worst first, costs not saved yet wait for you to press Read costs, and
     secrets take longer the first time.
     To see only what's yours, pick fewer subscriptions in the scope bar.</span>
     <button type="button" class="strip-close" data-scope-size-close aria-label="Close this notice" title="Close">×</button>`;
@@ -360,6 +360,9 @@ $("crumbs").addEventListener("click", (event) => {
 function sameSet(a, b) {
   return a.size === b.size && [...a].every((x) => b.has(x));
 }
+
+// "3 nodes", "1 node".
+const plural = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
 
 // "a, b +3": the first few names of a list, for a button or a summary.
 function namesText(names, max = 2) {

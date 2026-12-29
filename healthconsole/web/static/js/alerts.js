@@ -212,7 +212,6 @@ function editableRule(r) {
 function ruleResult(r) {
   const x = r.result;
   if (!x) return "";
-  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const head = x.first ? "Starting point recorded" : x.new ? `<strong>${plural(x.new, "new alert")}</strong>` : "nothing new";
   const known = [x.critical && `${x.critical} red`, x.warning && `${x.warning} yellow`].filter(Boolean).join(", ");
   const parts = [known ? `tracking ${known}` : r.kind === "watchlist" ? `${plural(x.items, "item")} all clear` : "nothing red or yellow"];

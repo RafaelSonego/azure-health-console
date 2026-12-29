@@ -241,11 +241,11 @@ function cardChipsHtml(chips) {
     <span class="dot ${esc(tone)}" aria-hidden="true"></span>${esc(title)}${count ? ` <span class="chip-n">${esc(count)}</span>` : ""}</button>`).join("");
 }
 
-// A chip's card: scrolled to unless its heading is in view below the bar, outlined a moment, its chip marked.
+// A chip's card: scrolled to unless its heading is in view below the pinned bars, outlined a moment, its chip marked.
 function spotlightCard(card, bar, key) {
   if (!card) return;
   const top = card.getBoundingClientRect().top;
-  if (top < Math.max(0, bar.getBoundingClientRect().bottom) || top > window.innerHeight * 0.6) card.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (top < coveredAbove(card).covered || top > window.innerHeight * 0.6) scrollUnderPinned(card);
   spotlight(card);
   for (const chip of bar.querySelectorAll("[data-card-jump]")) chip.setAttribute("aria-pressed", String(chip.dataset.cardJump === key));
 }

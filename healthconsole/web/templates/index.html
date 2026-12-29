@@ -31,8 +31,8 @@
   <label class="search-scope muted" title="Search every subscription you can read (in-scope results first), or only the scope in use">
     <input id="search-only-scope" type="checkbox"> only in scope</label>
   <span class="spacer"></span>
-  <label>Tenant <select id="tenant"></select></label>
-  <label class="persona-pick" title="How the console is laid out for you: home page, menu, card order and detail. It never changes what you can read: your Azure roles decide that.">View as
+  <label title="Tenant"><span class="label-word">Tenant</span> <select id="tenant" aria-label="Tenant"></select></label>
+  <label class="persona-pick" title="How the console is laid out for you: home page, menu, card order and detail. It never changes what you can read: your Azure roles decide that."><span class="label-word">View as</span>
     <select id="persona" aria-label="View as persona"></select></label>
   <button id="about-open" type="button" class="about-open" title="What this console is, its version, where your files are, and that it isn't Microsoft's"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg><span>About</span></button>
   <div class="dropdown account">
@@ -67,8 +67,8 @@
 
 <nav class="viewbar">
   <div class="views">
-    <button data-view="summary" title="Problems now, costs, security and readiness in a few lines">Summary</button>
     <button data-view="triage">Triage</button>
+    <button data-view="summary" title="Problems now, costs, security and readiness in a few lines">Summary</button>
     <button data-view="investigate" title="One failing request end to end, down to its pod">Investigate</button>
     <button data-view="readiness">Readiness</button>
     <button data-view="security" title="Exposure, keys, transport and deletion protection across the scope, and Defender's vulnerabilities">Security</button>
@@ -107,7 +107,7 @@
       <button id="saved-button" type="button" aria-haspopup="true" title="Named scopes: subscriptions, filters and connections in one pick">Saved scopes</button>
       <div id="saved-panel" class="panel hidden">
         <div id="saved-changed" class="panel-tools saved-changed hidden">
-          <span class="muted">The scope differs from this saved scope.</span>
+          <span class="muted" id="saved-changed-text"></span>
           <button type="button" id="saved-update">Update</button>
           <button type="button" id="saved-revert" class="link">Revert</button>
         </div>
@@ -173,9 +173,14 @@
     <button id="triage-refresh" type="button">Refresh</button>
   </div>
   <div id="triage-notice"></div>
-  <p id="triage-summary" class="summary-line"></p>
-  <nav id="triage-chips" class="summary-status card-chips" aria-label="Go to a card"></nav>
-  <div id="triage-cards" class="cards packed"></div>
+  <div class="tri-top"><p id="triage-summary" class="summary-line" role="status"></p>
+    <button id="triage-all" type="button" class="hidden" title="Every check with its full list, on one page">Show all</button></div>
+  <nav id="triage-chips" class="summary-status card-chips" aria-label="Go to a check"></nav>
+  <div class="tri-board">
+    <div id="triage-tiles"></div>
+    <div id="triage-gone"></div>
+    <div id="triage-cards" class="cards packed"></div>
+  </div>
 </section>
 
 <section id="view-summary" class="view hidden">
@@ -332,6 +337,7 @@
 
 <section id="view-security" class="view hidden">
   <div class="view-head">
+    <span id="security-back"></span>
     <h2>Security</h2>
     <span class="muted">Across the scope in use, with your own access. Read-only.</span>
   </div>
@@ -580,6 +586,7 @@
 
 <section id="view-network" class="view hidden">
   <div class="view-head">
+    <span id="network-back"></span>
     <h2>Network: address space and subnet IPs</h2>
     <span id="network-meta" class="muted"></span>
     <span class="spacer"></span>
@@ -592,6 +599,7 @@
 
 <section id="view-servicenow" class="view hidden">
   <div class="view-head">
+    <span id="servicenow-back"></span>
     <h2>ServiceNow</h2>
     <span id="sn-meta" class="muted"></span>
     <span class="spacer"></span>
@@ -609,12 +617,13 @@
 
 <section id="view-monitors" class="view hidden">
   <div class="view-head">
+    <span id="monitors-back"></span>
     <h2 id="mon-title">Monitoring</h2>
     <span id="mon-meta" class="muted"></span>
     <span class="spacer"></span>
     <button id="mon-refresh" type="button">Refresh</button>
   </div>
-  <nav class="subtabs" id="mon-subtabs" aria-label="New Relic views">
+  <nav class="subtabs" id="mon-subtabs" aria-label="Monitoring views">
     <button type="button" data-mon-sub="alerts" class="active">Alerts <span id="mon-alert-count" class="badge hidden"></span></button>
     <button type="button" data-mon-sub="query">Query</button>
   </nav>

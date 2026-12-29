@@ -151,7 +151,7 @@
         Push-Location $release
         try {
             Invoke-Pipx upgrade-shared *> $null
-            Invoke-Pipx install --force --python $python "$Package==$version" "--pip-args=--require-hashes -c constraints.txt"
+            Invoke-Pipx install --force --python $python "$Package==$version" "--pip-args=--require-hashes --no-cache-dir -c constraints.txt"
             if ($LASTEXITCODE -ne 0) { throw "pipx couldn't install it: the output above says why." }
         }
         finally { Pop-Location }

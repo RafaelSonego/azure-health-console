@@ -1,6 +1,7 @@
 """What a resource's tabs found wrong now, as Overview's Needs attention rows and tab badges: the page's collector
 (tab-findings.js) run on what the server really returns, so a colour added to a tab can't go missing from Overview."""
 import json
+import re
 
 import pytest
 
@@ -177,3 +178,67 @@ def test_a_details_row_repeating_a_red_or_yellow_metric_signal_is_listed_once(pa
     quiet = [t for _, t, _ in found(page, "details", data, [{**signal, "status": "healthy"}])]
     assert "web (via https): 1 of 3 unhealthy" in quiet
     assert not [t for t in texts if t.startswith(("Policy", "Lowest TLS"))]  # how it's set up
+
+
+# ---- problems first, on every resource's Details and Network
+
+def test_problem_sections_and_rows_come_first_and_the_rest_keep_their_order(page):
+    fact = lambda label, status=None, **kw: {"label": label, "value": "v", "status": status, **kw}  # noqa: E731
+    sections = [{"title": "Overview", "facts": [fact("Location")]}, {"title": "Requests", "facts": [fact("Total"), fact("Slow", "warning"), fact("Failed", "critical")]},
+                {"title": "TLS", "facts": [fact("Old", "warning", setting=True)]}, {"title": "Why it failed", "explains": True, "table": {"columns": [], "rows": []}},
+                {"title": "Certificates", "facts": [fact("pay", "warning")]}, {"title": "Disks", "facts": [fact("full", "critical")]}]
+    got = page.call("sectionsWorstFirst", sections)
+    # The setting (TLS) doesn't move up, and what explains a problem goes with it.
+    assert [s["title"] for s in got] == ["Requests", "Why it failed", "Disks", "Certificates", "Overview", "TLS"]
+    html = page.call("detailsSectionHtml", sections[1], {"type": "x"})
+    assert html.index("Failed") < html.index("Slow") < html.index("Total")
+    calm = [{**s, "facts": [fact("a")]} for s in sections]
+    assert page.call("sectionsWorstFirst", calm) == calm
+
+
+def test_a_log_section_says_it_explains_the_problem_above_it():
+    from healthconsole.core.explore.details_parts import log_section
+    for rows in (([], None), ([1], None), (None, {"label": "Logs"})):
+        assert log_section("Why", rows, {}, lambda r: {"table": {}})["explains"] is True
+
+
+def test_details_and_network_open_on_the_problem(page, demo_network):
+    data = demo_network(network.STORAGE_ID)
+    html = page.call("networkPartsHtml", data)
+    heads = re.findall(r"<h4>(.*?)</h4>", html)
+    assert heads[0] == "Private endpoints" and "pill critical" in html[:html.index("</table>")]  # its private name answers a wrong address
+    ranks = page.js(f"(({{ facts, sections, endpoints, zones, subnets }}) => [endpoints, zones, facts].map(findingRank))({json.dumps(data)})")
+    assert ranks[0] == 0 and heads.index("Private endpoints") < heads.index("Private DNS zones")
+
+
+def test_a_part_of_the_path_with_a_problem_is_drawn_before_a_healthy_one(page):
+    part = lambda title, status: {"kind": "x", "title": title, "columns": ["Name"], "rows": [{"cells": [title], "status": status, "note": ""}]}  # noqa: E731
+    data = {"facts": [{"label": "Subnet", "value": "a"}], "sections": [part("Listeners", None), part("Peerings", "warning"), part("Backends", "critical")],
+            "endpoints": [], "zones": [], "subnets": [], "firewall": None}
+    assert re.findall(r"<h4>(.*?)</h4>", page.call("networkPartsHtml", data)) == ["Backends", "Peerings", "Its network settings", "Listeners"]
+
+
+def test_the_details_tab_draws_its_problem_first(page):
+    data = {"errors": [], "sections": [{"title": "Overview", "facts": [{"label": "Location", "value": "x"}]},
+                                       {"title": "Certificates", "facts": [{"label": "pay", "value": "expired", "status": "critical"}]}]}
+    page.run(f"""state.exploreNode = {{ id: "/r", signals: [] }}; globalThis.__body = {{ innerHTML: "" }};
+      exploreGet = (view) => Promise.resolve(view === "details" ? {json.dumps(data)} : {{ identities: [], roles: [], notes: [] }});
+      globalThis.__done = tabDetails({{ id: "/r", type: "x", signals: [] }}, __body);""")
+    page.wait("__done")
+    html = page.js("__body.innerHTML")
+    assert html.index(">Certificates</h4>") < html.index(">Overview</h4>")
+
+
+def test_rules_and_routes_keep_the_order_they_are_read_in(page):
+    rows = [{"cells": ["1"]}, {"cells": ["2"], "status": "critical"}]
+    order = lambda **s: [r["cells"][0] for r in page.call("networkRows", {"kind": "x", "columns": ["Name"], "rows": rows, **s})]  # noqa: E731
+    assert order() == ["2", "1"] and order(kind="routes") == ["1", "2"] == order(columns=["Priority", "Name"])
+
+
+def test_capacity_starts_with_what_is_wrong_across_the_cluster(page):
+    k = {"available": True, "pools": [], "pool_workloads": {}, "pool_requests_warn": 0.8, "usage_available": True, "top": {"available": False}}
+    page.run('topConsumersHtml = () => "";')
+    html = page.call("wlCapacitySubHtml", k, [{"problem": "3 pods are Pending", "severity": "HIGH", "namespace": "", "workload": "", "why": ""}])
+    assert html.index("3 pods are Pending") < html.index("Node pools")
+    assert "✓ No Pending pods" in page.call("wlCapacitySubHtml", k, [])
+    assert "✓" not in page.call("wlCapacitySubHtml", {**k, "available": False, "reason": "off VPN"}, []).split("Node pools")[0]

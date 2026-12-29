@@ -489,7 +489,7 @@ async function loadInvEndpoints() {
       markup(fmt(r.total)), markup(pctText(r.failed_pct, r.failed)), markup(codes(r.codes)), markup(backendCell(r)), markup(seen(r.last_seen)),
       markup(`<button type="button" class="link" data-inv-op="${esc(JSON.stringify({ operation: r.operation, role: r.role }))}">Samples</button>`)]), "inv-ops")
     : invNoneHtml(data, "failed requests")}
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data, "Query sent")}`;
   loadEndpointDetails(out, data.rows.map((r) => ({ operation: r.operation || "", role: r.role || "", code: "" })));
 }
 
@@ -551,7 +551,7 @@ async function loadInvCodes() {
       ${r.trace_id ? `<p><button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.last_seen }))}">Follow one</button> <span class="muted">a request that failed with ${esc(codeOf(r.code))}, end to end</span></p>` : ""}
     </details>`;
   }).join("") : invNoneHtml(data, "failed requests")}
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data, "Query sent")}`;
   out.querySelectorAll("details.code-group").forEach((group, i) => group.addEventListener("toggle", () => {
     if (!group.open || group.dataset.detailsRead) return;  // read when first opened: over 30 days it takes ~30 s
     group.dataset.detailsRead = "1";
@@ -576,7 +576,7 @@ async function loadInvExceptions() {
       markup(`<span class="worse">${fmt(r.total)}</span>`), markup(seen(r.last_seen)),
       markup(r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.last_seen, instance: r.instance }))}">Follow</button>` : "")]), "inv-exc")
     : invNoneHtml(data, "exceptions")}
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data, "Query sent")}`;
 }
 
 async function loadInvDependencies() {
@@ -595,7 +595,7 @@ async function loadInvDependencies() {
       markup(pctText(r.failed_pct, r.failed)), markup(codes(r.codes)), markup(msText(r.p95_ms)), markup(seen(r.last_seen)),
       markup(r.trace_id ? `<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id }))}">Follow</button>` : "")]), "inv-dep")
     : invNoneHtml(data, "failed dependency calls")}
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data, "Query sent")}`;
 }
 
 // The component, the apps that report to it and the gateways that log to it.
@@ -626,7 +626,7 @@ async function loadInvChanges(c) {
         (${esc(new Date(before.at).toLocaleString())}) on ${esc(before.name)}: ${changeFieldsText(before) || esc(before.change)}.`
         : " None in the 14 days Azure keeps either."}</p>`}
     ${data.capped ? '<p class="muted">Changes go back 14 days at most: Azure keeps no older change history.</p>' : ""}
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock({ queries: [{ label: "Resource Graph", query: data.query }] })}</details>`;
+    ${queriesSentHtml({ queries: [{ label: "Resource Graph", query: data.query }] }, "Query sent")}`;
 }
 
 async function loadInvSamples(op, all = false) {
@@ -649,7 +649,7 @@ async function loadInvSamples(op, all = false) {
       markup(invTime(r.time)), markup(String(r.success).toLowerCase() === "true" ? esc(r.code) : `<span class="worse">${esc(r.code)}</span>`),
       markup(msText(r.duration_ms)), r.instance || "", markup(`<span class="ai-msg">${esc(r.url || "")}</span>`),
       markup(`${(inv.followedTraces || new Set()).has(r.trace_id) ? FOLLOWED_HTML : ""}<button type="button" class="link" data-inv-follow="${esc(JSON.stringify({ trace: r.trace_id, at: r.time, instance: r.instance, url: r.url }))}">Follow</button>`)]), "inv-samples")}
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data, "Query sent")}`;
   $("inv-all").addEventListener("change", (event) => loadInvSamples(op, event.target.checked));
 }
 
@@ -733,7 +733,7 @@ async function loadInvRequest(req) {
       ${at ? gateways.map((g) => `<button type="button" data-inv-gwlogs="${esc(JSON.stringify({ id: g.id, name: g.name, at, path, dedicated: g.dedicated }))}"
         title="Its gateway logs share no ID with the request: rows within 2 minutes whose URL contains ${esc(path || "anything")}">Gateway logs: ${esc(g.name)}</button>`).join(" ") : ""}</div>
     <div id="inv-gw-out"></div>
-    <details class="mon-query"><summary>Queries sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data)}`;
 }
 
 async function loadInvGatewayLogs(g) {
@@ -752,7 +752,7 @@ async function loadInvGatewayLogs(g) {
       r.BackendResponseCode ?? "", markup(msText(r.TotalTime)), markup(msText(r.BackendTime)),
       markup(`<span class="ai-msg">${esc([r.LastErrorReason, r.LastErrorMessage].filter(Boolean).join(": "))}</span>`)]), "inv-gw")
       : '<p class="muted">No gateway log rows matched.</p>'}
-    <details class="mon-query"><summary>Queries sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data)}`;
 }
 
 async function loadInvPod(p) {
@@ -778,7 +778,7 @@ async function loadInvPod(p) {
       : `<p class="notice">No cluster's Container Insights knows a pod named ${esc(p.instance)} around then. If it ran on one of these, pick it and its namespace.</p>`}
     ${data.clusters.length ? picker : '<p class="muted">No AKS cluster in scope.</p>'}
     <div id="inv-pod-out"></div>
-    <details class="mon-query"><summary>Query sent</summary>${queryBlock({ label: "Container Insights", queries: [{ label: "each cluster", query: data.query, timespan: data.timespan }] })}</details>`;
+    ${queriesSentHtml({ label: "Container Insights", queries: [{ label: "each cluster", query: data.query, timespan: data.timespan }] }, "Query sent")}`;
   const owner = f ? podWorkload(f.controller_kind, f.controller) : null;
   const read = () => loadInvPodDetail({ ...p, cluster: $("inv-cluster").value, namespace: $("inv-ns").value.trim(), owner });
   if ($("inv-pod-read")) $("inv-pod-read").addEventListener("click", read);

@@ -51,6 +51,13 @@ def test_every_page_of_the_console_has_its_doc():
     assert sorted(v for v in views if not (DOCS / f"{v}.md").is_file()) == []
 
 
+def test_the_tabs_doc_lists_the_menu_in_its_order():
+    page = (ROOT / "healthconsole/web/templates/index.html").read_text()
+    menu = page[page.index('<div class="views">'):page.index('id="menu-sweeps"')]
+    tabs = re.findall(r'data-view="[\w-]+"[^>]*>(\w+)</button>', menu)
+    assert tabs[0] == "Triage" and f"**{' · '.join(tabs)} · Sweeps ▾**" in (DOCS / "getting-around.md").read_text()
+
+
 def test_every_resource_tab_has_its_section_in_the_resource_doc():
     explore = (ROOT / "healthconsole/web/static/js/explore.js").read_text()
     lists = explore[explore.index("const TABS = ["):explore.index("const allTabs")]
@@ -80,9 +87,9 @@ def test_the_settings_file_section_names_every_key_and_value_the_file_takes():
         assert set(values) <= set(re.findall(r"`([^`]+)`", listed)), f"personas' {field}"
 
 
-def test_every_link_between_the_readme_and_the_docs_reaches_its_file_and_heading():
+def test_every_link_in_our_docs_reaches_its_file_and_heading():
     broken = []
-    for page in [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]:
+    for page in [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *(ROOT / "demo").rglob("*.md")]:
         for target, anchor in re.findall(r"\]\(([\w./-]*\.(?:md|yaml|txt|py|sh|ps1))?(?:#([\w-]+))?\)", page.read_text()):
             dest = (page.parent / target) if target else page
             if not dest.is_file():

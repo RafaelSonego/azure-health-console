@@ -1,0 +1,6 @@
+{
+  "name": "tickets-api",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {"newrelic": "14.16.0"}
+}

@@ -106,11 +106,11 @@ def workspace_rows(reads, categories, query, not_sent, resources=None):
 
 def log_section(title, found, empty, build):
     """A section from workspace logs: `found` is workspace_rows' answer. Why there are none, else `empty` (a fact) when
-    nothing matched, else {"title": title, **build(rows)}."""
+    nothing matched, else {"title": title, **build(rows)}. `explains`: the page keeps it with the problem it explains."""
     rows, why = found
     if why or not rows:
-        return {"title": title, "facts": [why or empty]}
-    return {"title": title, **build(rows)}
+        return {"title": title, "explains": True, "facts": [why or empty]}
+    return {"title": title, "explains": True, **build(rows)}
 
 
 def directory_objects(client, object_ids):

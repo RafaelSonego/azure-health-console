@@ -13,7 +13,7 @@ from ..arm import ArmError
 from ..cache import TtlCache
 from ..config import LOOK_BACK_HOURS
 from ..health import METRICS_API_VERSION
-from ..times import iso_z
+from ..times import from_iso, iso_z
 from . import aks_checks, kube, vmss, workload_problems
 
 LOGS_API_VERSION = "2018-03-01-preview"
@@ -357,8 +357,8 @@ def api_warning_events(items, hours, now=None):
         if e.get("type") != "Warning":
             continue
         obj, series = e.get("involvedObject") or {}, e.get("series") or {}
-        last = workload_problems._parse(e.get("lastTimestamp") or series.get("lastObservedTime") or e.get("eventTime")
-                                        or (e.get("metadata") or {}).get("creationTimestamp"))
+        last = from_iso(e.get("lastTimestamp") or series.get("lastObservedTime") or e.get("eventTime")
+                        or (e.get("metadata") or {}).get("creationTimestamp"))
         if last is None or last < since:
             continue
         key = (e.get("reason") or "Warning", obj.get("namespace") or "", obj.get("name") or "", obj.get("kind") or "")
@@ -744,16 +744,9 @@ def _node_inventory(client, cluster_id):
     return sets, {s["id"]: vms for s, vms in zip(sets, listed)}, client.get_paged(f"{group}/virtualMachines", COMPUTE_API_VERSION)
 
 
-def node_vms(client, cluster_id):
-    """{node name: VM resource ID} for the cluster's nodes, from its node resource group: scale-set instances and
-    plain VMs, matched by the computer name, which is the Kubernetes node name. Raises ArmError when unreadable."""
-    _sets, listed, plain = _node_inventory(client, cluster_id)
-    return {vmss.computer_name_of(vm): vm["id"] for vm in [v for vms in listed.values() for v in vms] + plain if vmss.computer_name_of(vm)}
-
-
 def host_events(client, cluster_id, days=30, now=None):
     """Azure's own events about each node's VM over `days` (the Activity Log keeps 90): a failing physical host, a
-    redeploy, planned host maintenance; nodes the pool replaced since included. Only when asked (Nodes, The cluster now)."""
+    redeploy, planned host maintenance; nodes the pool replaced since included. Only when asked (Nodes, a cluster's Overview)."""
     try:
         sets, listed, plain = _node_inventory(client, cluster_id)
     except ArmError as error:

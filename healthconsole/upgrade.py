@@ -83,8 +83,9 @@ def commands(method, version, windows=None, suffix=""):
         python = getattr(sys, "_base_executable", "") or sys.executable  # not this venv's: pipx replaces it
         return [[pipx, "upgrade-shared"],
                 [pipx, "install", "--force", *([f"--suffix={suffix}"] if suffix else []), "--python", python, spec,
-                 "--pip-args=--require-hashes -c constraints.txt"]], ""
-    return [[sys.executable, "-m", "pip", "install", "--require-hashes", "-c", "constraints.txt", spec]], ""
+                 # no cache: pip keeps PyPI's version list for 10 minutes, and wouldn't find a release newer than that
+                 "--pip-args=--require-hashes --no-cache-dir -c constraints.txt"]], ""
+    return [[sys.executable, "-m", "pip", "install", "--require-hashes", "--no-cache-dir", "-c", "constraints.txt", spec]], ""
 
 
 def run(version=None, dry_run=False, out=print, method=None, session=None, runner=subprocess.run):

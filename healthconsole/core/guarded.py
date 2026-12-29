@@ -79,6 +79,16 @@ class NotLocalAdapter(HTTPAdapter):
         self.poolmanager.pool_classes_by_scheme = {**self.poolmanager.pool_classes_by_scheme, "https": _NotLocalPool}
 
 
+def capped_body(response, host, limit):
+    """A streamed answer's body, refused when it isn't 200 or is larger than `limit` bytes."""
+    if response.status_code != 200:
+        raise ServiceError(f"{host} answered {response.status_code}.", "other")
+    body = response.raw.read(limit + 1, decode_content=True)
+    if len(body) > limit:
+        raise ServiceError(f"{host} sent more than {limit // 1000} KB; not read.", "other")
+    return body
+
+
 class GuardedClient(ABC):
     label = "HTTP"  # the log line's first word: ARM, GRAPH, ACR, K8S, SERVICENOW, NEWRELIC
 

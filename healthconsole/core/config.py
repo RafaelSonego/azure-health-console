@@ -255,7 +255,7 @@ SCHEMA = [
     ("aks", "hpa_overshoot_percent", "int", "An HPA metric at this share of its target or more means the request is too low (150 = 1.5×); a "
      "pod over it while the average is under the target is named too (yellow)."),
     ("aks", "pool_requests_percent", "int", "A node pool whose pods request this share of its allocatable CPU or memory has little room "
-     "left: it and its nodes turn yellow, and it's a finding when the pool can't grow."),
+     "left. It turns yellow, and is a finding, only when the pool can't grow; one the autoscaler can still add nodes to stays plain."),
     ("aks", "plan_headroom_percent", "int", "Capacity planning's suggestions leave this much room above what a workload uses now, or "
      "above the limit its pods were killed at."),
     ("aks", "restarts_warning", "int", "Container restarts from this many on are a warning; fewer are only shown."),
@@ -293,7 +293,8 @@ SCHEMA = [
     ("page", "remember_views", "bool",
      "Open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security "
      "pages, kept in this browser. Off: each opens on its first view (What's wrong now, Overview, problems open), and a "
-     "place is kept only while you stay on that resource. Your theme, layout, sorting and time windows are kept either way."),
+     "place is kept only while you stay on that resource (a workload's tab, on that workload). "
+     "Your theme, layout, sorting and time windows are kept either way."),
     ("updates", "check", "bool",
      "Ask PyPI, once every 6 hours while the page is open, whether a newer version is out, and say so in the account "
      "menu, with About giving the upgrade command for how it was installed (pip, pipx, Homebrew); never from a "

@@ -151,6 +151,9 @@ def test_history_gives_the_request_each_hpa_target_needs_at_the_30_day_peak():
 class Tool:
     label = "Tool"
 
+    def console_url(self):
+        return "https://tool.example"
+
     def workload_usage(self, cluster, namespace, kind, name):
         assert cluster == "shop-aks"
         return {"found": True, "containers": [{"container": "api", "cpu": {"max_30d": 1.0}, "memory": {"max_30d": 2 * GIB}}],
@@ -167,6 +170,9 @@ def test_history_falls_back_to_the_tool_and_finds_the_app_by_its_words():
     link = {"cluster_id": CLUSTER, "namespace": "shop", "kind": "Deployment", "name": "orders"}
     apps = ["orders-prod", "orders-worker-prod", "cart-prod", "search-prod", "users-prod"]  # -prod: the convention
     out = wd.history(client, link, {"memory": 50}, Tool(), ("workload usage", "runtime memory"), lambda: apps)
+    assert out["usage"]["source_link"] == out["runtime"]["source_link"] == {"url": "https://tool.example", "label": "Open Tool"}
+    page = Page().call("workloadHistoryHtml", out, {})
+    assert page.count("Source: Tool") == 2  # its CPU and memory, and its runtime's
     assert out["usage"]["source"] == "Tool" and out["needed"]["memory"]["need"] == 4 * GIB
     assert out["runtime"]["app"] == "orders-prod" and out["runtime"]["heap_used"] == 975 and out["notes"]
     assert wd.runtime_app(["orders-prod", "cart", "search", "users"], "orders") == ("", "")  # prod isn't common here

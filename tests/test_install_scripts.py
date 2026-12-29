@@ -27,7 +27,7 @@ def test_both_scripts_carry_the_package_s_release_key():
 def test_both_scripts_install_only_by_hash_from_the_checked_constraints():
     for script in (SH, PS1):
         installs = [line for line in script.splitlines() if re.search(r"pipx\b.*install --force", line, re.I)]
-        assert len(installs) == 1 and "--pip-args=--require-hashes -c constraints.txt" in installs[0].replace('"', "")
+        assert len(installs) == 1 and "--pip-args=--require-hashes --no-cache-dir -c constraints.txt" in installs[0].replace('"', "")
     assert SH.index('verify "$work/release"') < SH.index("install --force")
     assert PS1.index("Test-Release $release") < PS1.index("install --force")
 
@@ -137,3 +137,12 @@ def test_a_chosen_version_next_to_a_homebrew_copy_stops_with_the_side_by_side_co
     assert "brew install pipx" in result.stderr
     assert 'pipx install --suffix=-rc "ahc-not-installed==9.9.9rc1"' in result.stderr
     assert "Couldn't download" not in result.stderr
+
+
+def test_the_readme_s_remove_everything_covers_every_folder_the_console_writes_to():
+    folders = set(re.findall(r'"(~/[^"]*?/azure-health-console)', (ROOT / "healthconsole/core/config.py").read_text()))
+    steps = (ROOT / "README.md").read_text().split("### Remove everything", 1)[1].split("\n---", 1)[0]
+    assert len(folders) == 3
+    for folder in folders:
+        assert steps.count(folder) == 2, f"{folder} on macOS and Linux"
+        assert folder.replace("~", "$HOME").replace("/", "\\") in steps, f"{folder} on Windows"

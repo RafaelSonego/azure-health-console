@@ -188,8 +188,6 @@ const Q_COLUMNS = { appName: "App", transactionName: "Transaction", name: "Trans
   calls: "Calls", account: "Account" };
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-// The query a read sends (`sent`) or would send, with Copy and the tool's own console: one per account (NRQL) or one
-// per place it's read (KQL, with its time span).
 // ------------------------------------------------------------------ Is this alert right?
 // Any alert whose source gives its rule and history (Azure metric alerts, a monitoring tool's conditions) gets the same
 // arithmetic and documented limits (core/alert_check.py; docs/features/alerts.md → "Is this alert right?"). Only when clicked.
@@ -271,6 +269,8 @@ document.addEventListener("click", (event) => {
   if (copy) copyText(copy.dataset.copyCheck, copy);
 });
 
+// The query a read sends (`sent`) or would send, with Copy and the tool's own console: one per account (NRQL) or one
+// per place it's read (KQL, with its time span).
 function queryBlock(data, sent = true) {
   const queries = (data && data.queries) || [];
   if (!queries.length) return "";
@@ -284,6 +284,18 @@ function queryBlock(data, sent = true) {
       ${data.console ? `<a href="${safeHref(data.console)}" target="_blank" rel="noopener">Open ${esc(data.label)}</a>` : ""}</div>
     ${queries.map((q) => `${queries.length > 1 || q.timespan ? `<div class="muted">${esc([queries.length > 1 ? nameOf(q) : "", q.timespan ? `over ${q.timespan}` : ""]
       .filter(Boolean).join(" · ").replace(/^account/, "Account"))}</div>` : ""}<pre>${esc(textOf(q))}</pre>`).join("")}</div>`;
+}
+// The queries behind what's shown, folded; nothing when none were sent.
+function queriesSentHtml(data, title = "Queries sent") {
+  const block = queryBlock(data);
+  return block ? `<details class="mon-query"><summary>${esc(title)}</summary>${block}</details>` : "";
+}
+// Above numbers read from a source: its name, a link that opens it, and the queries sent. The server gives the link
+// (explore/sources.py), so a new monitoring tool needs nothing here. Nothing found: only the queries.
+function sourceLineHtml(d) {
+  const sent = queriesSentHtml({ queries: d.queries });
+  if (!d.found || !d.source) return sent;
+  return `<div class="src-line"><span><strong>Source: ${esc(d.source)}</strong>${d.source_link ? ` · ${linksHtml([d.source_link])}` : ""}</span>${sent}</div>`;
 }
 
 document.addEventListener("click", (event) => {
@@ -639,7 +651,7 @@ async function loadScanCard(scope, title, waiting, path, noun) {
   try {
     card = await api(path, { params: scopeParams(scope) });
   } catch (error) {
-    if (!error.signedOut && token === state.triageToken) holder.innerHTML = `<h3>${esc(title)}</h3>${noticeHtml(error)}`;
+    if (!error.signedOut && token === state.triageToken) unreadCard(holder, path.split("/").pop(), title, noticeHtml(error));
     return;
   }
   if (token !== state.triageToken) return;
@@ -662,25 +674,25 @@ async function loadToolCard(kind, scope) {
   try {
     c = await api("api/monitors", { params: toolParams(kind, scopeParams(scope)) });
   } catch (error) {
-    if (!error.signedOut) holder.innerHTML = `<h3>${esc(label)}</h3>${noticeHtml(error)}`;
+    if (!error.signedOut) unreadCard(holder, `card-tool-${kind}`, label, noticeHtml(error));
     return;
   }
   if (token !== state.triageToken) return;
   const title = `${esc(label)}: alerting <span class="muted">· ${esc(state.selected[kind] || "")}</span>`;
-  if (!c.available) { holder.outerHTML = `<div class="card warning" id="card-tool-${kind}"><h3>${title}</h3>${snUnavailable(c)}</div>`; return; }
+  if (!c.available) { unreadCard(holder, `card-tool-${kind}`, label, snUnavailable(c)); return; }
   const all = sortEntities(c.entities.filter((e) => e.severity === "critical" || e.severity === "warning"));
   const rows = all.filter(namesResource);
   const others = all.length - rows.length;
-  holder.outerHTML = `<div class="card ${rows.length ? (rows.some((e) => e.severity === "critical") ? "critical" : "warning") : "clear"}" id="card-tool-${kind}">
+  holder.outerHTML = `<div class="card ${rows.length ? (rows.some((e) => e.severity === "critical") ? "critical" : "warning") : "clear"}" id="card-tool-${kind}"${
+    rows.length > CARD_ITEMS ? cardCountAttrs(rows.filter((e) => e.severity === "critical").length, rows.filter((e) => e.severity === "warning").length) : ""}>
     <h3>${title}<span class="count">${rows.length}</span></h3>
     <p class="desc">Entities in critical or warning that match Azure resources in scope (${esc(connTitle(c))})</p>
-    ${rows.length ? cardListHtml(rows.slice(0, 15).map((e) => {
+    ${rows.length ? cardListHtml(rows.slice(0, CARD_ITEMS).map((e) => {
       const diag = diagQuickFor(e.matches);
       return cardRowHtml({ pill: monPill(e.severity), title: `<strong>${esc(e.name)}</strong>`, links: ` ${toolLinkIcon(e.url, label)}`,
         where: `${esc(e.type)} · ${resourceChips(e.matches, 3)}`, actions: [diag.button], after: diag.box });
-    })) : '<p class="ok">✓ Nothing alerting matches a resource in scope</p>'}
-    ${rows.length > 15 ? `<p class="muted">+${rows.length - 15} more in the ${esc(label)} tab.</p>` : ""}
-    ${others ? `<p class="muted">+${others} other alerting entit${others === 1 ? "y doesn't" : "ies don't"} match anything in scope (${esc(label)} tab).</p>` : ""}
+    }), `tool-${kind}`) : '<p class="ok">✓ Nothing alerting matches a resource in scope</p>'}
+    ${others ? `<p class="muted">+${others} other alerting entit${others === 1 ? "y doesn't" : "ies don't"} match anything in scope.</p>${rows.length ? "" : cardPageHtml(`tool-${kind}`)}` : ""}
   </div>`;
 }
 

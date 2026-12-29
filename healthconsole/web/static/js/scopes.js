@@ -4,20 +4,40 @@
 // A named scope per tenant (subscriptions, resource groups, tag filters and the connection of each kind), saved in
 // config.yaml and applied in one pick. Anything changed afterwards marks it "(changed)" until saved again.
 
-function scopeSnapshot(conns = state.connDraft || {}) {
-  return JSON.stringify({ subs: [...state.scope.subs].sort(), groups: [...state.scope.groups].sort(),
-    tags: Object.entries(state.scope.tags).sort(), conns: Object.entries(conns).sort() });
+const scopeSnapshot = () => JSON.stringify({ subs: [...state.scope.subs].sort(), groups: [...state.scope.groups].sort(),
+  tags: Object.entries(state.scope.tags).sort() });
+const connLabel = (kind) => (kind === "servicenow" ? "ServiceNow" : toolLabel(kind));
+
+// The picked saved scope against the bar: `changed` is what Revert puts back; `unsaved` are connections in use that the
+// scope doesn't hold, which no Revert can undo (its alert rules don't use them until Update saves them).
+function activeState() {
+  const active = state.activeScope, saved = active && (state.savedScopes || []).find((s) => s.name === active.name);
+  if (!saved) return { changed: false, unsaved: [] };
+  const held = saved.connections || {}, used = state.connDraft || {};
+  return { changed: active.snapshot !== scopeSnapshot() || Object.keys(held).some((kind) => held[kind] !== used[kind]),
+    unsaved: Object.keys(used).filter((kind) => !(kind in held)).map(connLabel) };
 }
 
 function renderSavedButton() {
-  const active = state.activeScope;
-  const changed = active && active.snapshot !== scopeSnapshot();
+  const active = state.activeScope, { changed, unsaved } = activeState();
   const saved = (state.savedScopes || []).length;
-  $("saved-button").textContent = active ? `${active.name}${changed ? " (changed)" : ""}`
+  $("saved-button").textContent = active ? `${active.name}${changed ? " (changed)" : unsaved.length ? ` (+ ${unsaved.join(", ")})` : ""}`
     : saved ? `None picked (${saved} saved)` : "None saved yet";
   $("saved-button").classList.toggle("active-scope", !!active);
+  renderSavedChange();
 }
 state.markScopeChanged = renderSavedButton;
+
+// The menu's first line: what differs from the picked scope, and what can be done about it.
+function renderSavedChange() {
+  const { changed, unsaved } = activeState();
+  $("saved-changed").classList.toggle("hidden", !changed && !unsaved.length);
+  if (!changed && !unsaved.length) return;
+  $("saved-changed-text").textContent = [changed ? "The scope differs from this saved scope." : "",
+    unsaved.length ? `You use ${unsaved.join(" and ")}, which isn't saved in this scope, so its alert rules don't.` : ""].filter(Boolean).join(" ");
+  $("saved-update").textContent = `Update "${state.activeScope.name}"`;
+  $("saved-revert").classList.toggle("hidden", !changed);
+}
 
 // What a saved scope holds, by name: `max` names per list (the tooltip passes Infinity).
 function scopeSummary(scope, max = 3) {
@@ -28,11 +48,6 @@ function scopeSummary(scope, max = 3) {
   return parts.join(" · ");
 }
 
-function activeChanged() {
-  const active = state.activeScope;
-  return active && active.snapshot !== scopeSnapshot() && (state.savedScopes || []).some((s) => s.name === active.name);
-}
-
 function currentAsSaved(name) {
   return { name, subscriptions: state.subscriptions.filter((s) => state.scope.subs.has(s.id)).map((s) => s.name),
     resource_groups: state.scope.groups.size ? [...new Set(groupsInScope().map((g) => g.name))] : [],
@@ -41,10 +56,7 @@ function currentAsSaved(name) {
 
 function renderSavedScopes() {
   const scopes = state.savedScopes || [];
-  $("saved-changed").classList.toggle("hidden", !activeChanged());
-  if (activeChanged()) {
-    $("saved-update").textContent = `Update "${state.activeScope.name}"`;
-  }
+  renderSavedChange();
   $("saved-list").innerHTML = scopes.length ? scopes.map((s, i) => `<div class="saved-row">
       <button type="button" class="saved-apply" data-saved-apply="${i}" title="${esc(scopeSummary(s, Infinity))}"><strong>${esc(s.name)}</strong>
         <span class="muted">${esc(scopeSummary(s))}</span></button>
@@ -70,8 +82,7 @@ async function applySavedScope(scope) {
     state.scope.groups = new Set(state.groups.filter((g) => globMatch(scope.resource_groups, g.name)).map(groupKey));
   }
   applyScope();  // a saved scope is an explicit choice: no separate Apply
-  // The scope as saved: connections kept from before it was picked show it as changed, so Update can save them.
-  state.activeScope = { name: scope.name, snapshot: scopeSnapshot(scope.connections || {}) };
+  state.activeScope = { name: scope.name, snapshot: scopeSnapshot() };
   renderSavedButton();
 }
 
@@ -178,8 +189,8 @@ function renderConnectionPickers() {
     const list = state.connections[kind];
     const picked = state.connDraft[kind];
     const missing = picked && !list.some((c) => c.name === picked);
-    return `<label class="conn-picker" title="Which ${esc(kind === "servicenow" ? "ServiceNow" : toolLabel(kind))} connection the tabs and Triage use">
-      ${esc(kind === "servicenow" ? "ServiceNow" : toolLabel(kind))}
+    return `<label class="conn-picker" title="Which ${esc(connLabel(kind))} connection the tabs and Triage use">
+      ${esc(connLabel(kind))}
       <select data-conn-kind="${esc(kind)}">${missing ? `<option selected>⚠ ${esc(picked)} isn't available</option>` : ""}
         ${list.map((c) => `<option value="${esc(c.name)}" ${c.name === picked ? "selected" : ""}>${c.ready ? "" : "⚠ "}${esc(c.name)}</option>`).join("")}
       </select></label>`;

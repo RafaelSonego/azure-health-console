@@ -155,14 +155,44 @@ def _incident(i):
     return _section("What happened, pod by pod", ["Pod", "Highest CPU", "Highest memory", "Restarts", "OOM kills"], rows, note=note)
 
 
-def _queries(h, m, i):
+WRITE = {"cpu": _cores, "memory": _mib, "ms": lambda v: f"{v:,.0f} ms", "percent": lambda v: f"{v}%",
+         "number": lambda v: f"{v:,.0f}" if v >= 100 else f"{v:g}"}
+
+
+def _compared(i, served):
+    """What happened against the other time: one row per fact, requests first."""
+    then = i.get("then") if i else None
+    if not then:
+        return []
+    if not then["found"]:
+        return [_section("Compared with another time", ["Fact"], [], note=f"{then['start']} to {then['end']}: {then['reason']}")]
+    write = lambda r, side: "–" if r[side] is None else WRITE[r["unit"]](r[side])  # noqa: E731
+    rows = [[r["label"], write(r, "now"), write(r, "then"), "–" if r["change"] is None else f"{r['change']:+}%"]
+            for r in [*((served or {}).get("rows") or []), *(then.get("rows") or [])]]
+    note = f"{i['start']} to {i['end']}, against {then['start']} to {then['end']}. {then.get('both', 0)} pod(s) ran in both."
+    if (served or {}).get("then_reason"):
+        note += f" Requests not compared: {served['then_reason']}"
+    return [_section("Compared with another time", ["Fact", "This time", "Compared with", "Change"], rows, note=note)]
+
+
+def _scaled(s):
+    if not s or not s["found"]:
+        return []
+    note = (f"From {s['source']}. At its maximum for about {s['at_max_minutes']} minutes; asked for more pods than ran for about "
+            f"{s['waiting_minutes']}.")
+    return [_section("Its HPA over that time: changes", ["When", "What", "From", "To"],
+                     [[c["at"], c["what"], str(c["before"]), str(c["after"])] for c in s["changes"]], note=note)]
+
+
+def _queries(h, m, i, *more):
     sent = [*(((h or {}).get("usage") or {}).get("queries") or []), *(((h or {}).get("runtime") or {}).get("queries") or []),
-            *((m or {}).get("queries") or []), *((i or {}).get("queries") or [])]
+            *((m or {}).get("queries") or []), *((i or {}).get("queries") or []),
+            *(q for part in more for q in (part or {}).get("queries") or [])]
     rows = [[q.get("label") or "", q.get("language") or "", (q.get("query") or "").replace("\n", " "), q.get("timespan") or ""] for q in sent]
     return _section("Queries sent", ["Sent to", "Language", "Query", "Over"], rows)
 
 
-def to_doc(workload, detail, history, memory, incident=None, now=None):
+def to_doc(workload, detail, history, memory, incident=None, now=None, served=None, scaled=None):
     when = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
     if detail.get("available"):
         kube = [_overview(detail), _checks(detail), *_hpa(detail), _containers(detail), _pods(detail)]
@@ -170,6 +200,7 @@ def to_doc(workload, detail, history, memory, incident=None, now=None):
         kube = [_section("Kubernetes API", ["Fact", "Value"], [], note=f"Not read: {detail.get('reason') or 'no reason given'}. The overview, "
                          "checks, HPA, containers and pods need it; what follows comes from Container Insights or the monitoring tool.")]
     sections = [*kube, _history(history), _needed(history), _runtime(history), _memory(memory),
-                *([_incident(incident)] if incident else []), _queries(history, memory, incident)]
+                *([_incident(incident)] if incident else []), *_compared(incident, served), *_scaled(scaled),
+                _queries(history, memory, incident, served, scaled)]
     return {"title": f"{workload['kind']} {workload['namespace']}/{workload['name']}",
             "subtitle": f"Cluster {workload['cluster_id'].rstrip('/').split('/')[-1]} · read {when}", "sections": sections}

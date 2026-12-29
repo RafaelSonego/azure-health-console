@@ -101,9 +101,7 @@ def test_other_thresholds_follow_their_settings():
     assert cost._spike(days, today, 1.0) is not None  # 2.5× the usual day
     assert cost._spike(days, today, 1.0, factor=3.0) is None
 
-    class Signal:
-        value, baseline = 15.0, 10.0
-    assert baseline._move(Signal()) is None and baseline._move(Signal(), factor=1.4) == ("up", 1.5)
+    assert baseline.move(15.0, 10.0) is None and baseline.move(15.0, 10.0, factor=1.4) == ("up", 1.5)
 
 
 @pytest.mark.parametrize("key", ["aks.memory_near_limit_percent", "aks.node_image_warning_days", "cost.spike_percent",

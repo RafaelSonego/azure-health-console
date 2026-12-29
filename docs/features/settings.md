@@ -87,7 +87,7 @@ Each pane, top to bottom, as the page shows it: the name you see, its default, w
 
 | Setting | Default | What it does | Key |
 |---|---|---|---|
-| Open where I left off | off | Open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security pages, kept in this browser. Off: each opens on its first view (What's wrong now, Overview, problems open), and a place is kept only while you stay on that resource. Your theme, layout, sorting and time windows are kept either way. | `page.remember_views` |
+| Open where I left off | off | Open where you left off: the Workloads page and a workload's tab, the sections you folded, the Cost and Security pages, kept in this browser. Off: each opens on its first view (What's wrong now, Overview, problems open), and a place is kept only while you stay on that resource (a workload's tab, on that workload). Your theme, layout, sorting and time windows are kept either way. | `page.remember_views` |
 
 **Updates**
 
@@ -213,7 +213,7 @@ How far a resource's or a group's graph reaches ([Browse](browse.md) has the gra
 | HPA target counts as high above (%) | 85 | An HPA utilization target above this is high: pods are nearly full before it adds more. | `aks.hpa_target_high_percent` |
 | HPA near its maximum at (% of maxReplicas) | 80 | An HPA at this share of its maxReplicas or more has little room left (at the maximum is red). | `aks.hpa_near_max_percent` |
 | HPA metric far over its target at (% of the target) | 150 | An HPA metric at this share of its target or more means the request is too low (150 = 1.5×); a pod over it while the average is under the target is named too (yellow). | `aks.hpa_overshoot_percent` |
-| Node pool nearly full at (% of allocatable requested) | 80 | A node pool whose pods request this share of its allocatable CPU or memory has little room left: it and its nodes turn yellow, and it's a finding when the pool can't grow. | `aks.pool_requests_percent` |
+| Node pool nearly full at (% of allocatable requested) | 80 | A node pool whose pods request this share of its allocatable CPU or memory has little room left. It turns yellow, and is a finding, only when the pool can't grow; one the autoscaler can still add nodes to stays plain. | `aks.pool_requests_percent` |
 | Restarts turn yellow from | 5 | Container restarts from this many on are a warning; fewer are only shown. | `aks.restarts_warning` |
 | Failed pods are left over after (hours) | 24 | A Failed pod older than this many hours is left over (usually already replaced): listed apart on Workloads, and info rather than a warning on Check and the AKS card. | `aks.leftover_hours` |
 | A rollout is recent within (hours) | 24 | A rollout within this many hours shows on its workload as recent. | `aks.rollout_hours` |
@@ -313,7 +313,7 @@ Each tenant's entry holds `open_with`, `saved_scopes`, `integrations` and `alert
 
 - **`personas:`** changes a built-in persona (`manager`, `sre`, `devops`, `security`, `everything`) by giving only
   the fields that differ, or adds your own (`label` and `views` at least). Fields: `label`, `about`, `home` (the
-  view it opens on), `views` (`summary` `triage` `investigate` `readiness` `security` `cost` `browse` `secrets`
+  view it opens on), `views` (`triage` `summary` `investigate` `readiness` `security` `cost` `browse` `secrets`
   `network` `tools` `watchlist` `access`), `cards` (Triage's, in order: `alerts` `appinsights` `service_health`
   `failed` `aks` `autoscale` `private_endpoints` `public_access` `subnets`), `tabs` (a resource's, in order:
   `overview` `timeline` `metrics` `workloads` `nodes` `kubectl` `capacity` `appinsights` `details` `scaling` `diagnostics`

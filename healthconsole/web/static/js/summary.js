@@ -40,6 +40,9 @@ function summaryCard(key, body) {
     ${view ? `<button type="button" class="link" data-show-view="${view}">Open ${esc(viewName(view, title))} →</button>` : ""}</h3>${body}</div>`;
 }
 
+// A card's text for Copy summary can be a list; the page's line under the chips has it in one sentence.
+const oneLine = (text) => text.replace("\n- ", " ").replace(/\n- /g, " · ");
+
 // `tone` colours the card's chip in the status line (critical, warning, healthy, or none); `items` feed New and resolved.
 function setSummary(key, html, text, { tone, items } = {}) {
   const box = document.querySelector(`[data-summary="${key}"]`);
@@ -51,7 +54,7 @@ function setSummary(key, html, text, { tone, items } = {}) {
   state.summaryParts[key] = text;
   if (tone !== undefined) { state.summaryTones[key] = tone; renderSummaryStatus(); }
   if (items !== undefined) summaryRecorded(key, items);
-  $("summary-line").textContent = summaryCardKeys().map((k) => state.summaryParts[k]).filter(Boolean).slice(0, 2).join(" ");
+  $("summary-line").textContent = summaryCardKeys().map((k) => state.summaryParts[k]).filter(Boolean).slice(0, 2).map(oneLine).join(" ");
 }
 
 function summaryStatusText() {
@@ -170,7 +173,6 @@ function renderSummaryCost(data) {
     return;
   }
   const money = (v) => moneyText(v, cur);
-  const pct = (now, before) => (before ? changeText(now, before) : "");
   const month = sum("month_to_date"), week = sum("last_7_days"), before = sum("previous_7_days");
   const months = data.subscriptions.map((s) => s.month).filter(Boolean);
   const whole = months.length === data.subscriptions.length;
@@ -184,9 +186,9 @@ function renderSummaryCost(data) {
   const spikes = data.spikes || [];
   // [label, figure, comparison]: the card's lines, and the same lines as text to copy into a status update
   const lines = [
-    [`This month${upTo ? ` (to ${upTo.slice(5)})` : ""}`, money(month), sameDays && range ? `${pct(month, sameDays)} vs ${range}` : data.done ? "" : "reading last month…"],
-    projected != null ? ["Heading for", `≈ ${money(projected)}`, lastMonth ? `${pct(projected, lastMonth)} vs last month's ${money(lastMonth)}` : ""] : null,
-    before ? ["Last 7 days", money(week), `${pct(week, before)} vs the 7 days before`] : null,
+    [`This month${upTo ? ` (to ${upTo.slice(5)})` : ""}`, money(month), sameDays != null && range ? costVsText(sum("month_same_days"), sameDays, range) : data.done ? "" : "reading last month…"],
+    projected != null ? ["Heading for", `≈ ${money(projected)}`, lastMonth ? costVsText(projected, lastMonth, `last month's ${money(lastMonth)}`) : ""] : null,
+    before ? ["Last 7 days", money(week), costVsText(week, before, "the 7 days before")] : null,
     ["Spikes", String(spikes.length), spikes.length ? `${spikes.slice(0, 2).map((g) => g.name).join(", ")}${spikes.length > 2 ? `, +${spikes.length - 2} more` : ""}` : ""],
   ].filter(Boolean);
   const text = [`Cost, ${covered}${unreadable ? ` (${unreadable} not readable)` : ""}:`,
@@ -398,7 +400,7 @@ $("view-summary").addEventListener("click", (event) => {
   if (jump) { spotlightSummary(jump.dataset.cardJump); return; }
   if (event.target.closest("[data-show-vulns]")) { state.secSub = "vulnerabilities"; showView("security"); return; }
   const area = event.target.closest("[data-sec-category]");
-  if (area) { state.secSub = "config"; state.secCategories = new Set([area.dataset.secCategory]); showView("security"); if (state.security) renderSecurity(); return; }
+  if (area) { openSecurityArea(area.dataset.secCategory); return; }
   const item = event.target.closest("li[data-open]");
   if (!item) return;
   const target = JSON.parse(item.dataset.open);

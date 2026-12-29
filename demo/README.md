@@ -4,7 +4,7 @@ For developing and checking the AKS views (and anything else that needs content)
 console runs unchanged; only its Azure HTTP session and token are replaced, and Kubernetes is a real API server.
 Source checkout only: `demo/` isn't in the installed package, so nobody's install can switch it on.
 
-**Needs:** Docker Desktop, running, with ~1.2 GB of memory free; `kind` and `kubectl` (`brew install kind kubectl`);
+**Needs:** Docker Desktop, running, with ~1.2 GB of memory free (~2.2 GB with the playground); `kind` and `kubectl` (`brew install kind kubectl`);
 Python 3.11+; internet access the first time (`up.sh` downloads KWOK and metrics-server from GitHub). Run every
 command from the repository root.
 
@@ -13,6 +13,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[test]"   # once
 demo/cluster/up.sh                 # ~3 min the first time; safe to re-run
 .venv/bin/python -m demo.run       # http://127.0.0.1:8799, scoped to the demo subscription; --port N for another
 ```
+
+**To learn how it's made and build it yourself, read [GUIDE.md](GUIDE.md).**
 
 Then Browse → `demo-shop-rg` → `demo-shop-aks`. Stop the console with Ctrl+C; the cluster keeps running (and using
 memory) until you delete it.
@@ -83,9 +85,10 @@ usage from KWOK, so *Used now* works.
 | Capacity planning: nine pools with room, DaemonSets, quota, subnet IPs and list prices (fake region quota, VM size list and price list, no real call); **Fix an API** on `cart-service`, always at its HPA maximum (250m request, 900m used, a 30-day busy hour from fake Container Insights), `image-resizer` OOM-killed and `analytics-worker` with a pod waiting for room; *Plan a new API* sized like `cart-service`; try `Standard_D16ds_v5` on a pool | `demo-shop-aks` → Capacity planning (`capacity.py`, `cluster/fake_cluster.py` `HPAS`/`BUSY`, with the kind cluster up) |
 | Scaling: an autoscale setting with a default, a weekday and a Black Friday profile, one rule reading a Service Bus queue; a plan scaling by itself at 18 of 20 workers; the cluster autoscaler's settings; serverless SQL, Event Hubs auto-inflate, a container app's replica rules | `demo-shop-plan`, `demo-shop-events`, `demo-shop-aks`, `reports`, `demo-shop-hub`, `demo-shop-api` → Scaling (`scale.py`) |
 | What runs on it: the plan's two apps, one degraded (also in its Needs attention) | `demo-shop-plan` → Overview |
+| Costs: two months by day, group, service and resource (node pools at list price), and a monthly budget on course to be passed; the same total on every page | Cost, Summary, a resource's Cost tab (`costs.py`) |
 | A fired alert and a failed deployment (Triage) | a Sev1 alert on the cluster (`scenario.ALERTS`), `demo-shop-ingress-ip` Failed |
 
-**Azure** (`fake_azure.py`, `scenario.py`, `network.py`, `scale.py`, `edge.py`, `apps.py`, `gateway.py`, `apim.py`, `containers.py`, `openai.py`, `registry.py`, `factory.py`, `databricks.py`, `monitoring.py`, `base.py`, `kql.py`): tenant *Contoso Demo*, subscription `demo-prod-001`, resource
+**Azure** (`fake_azure.py`, `scenario.py`, `network.py`, `scale.py`, `edge.py`, `apps.py`, `gateway.py`, `apim.py`, `containers.py`, `costs.py`, `openai.py`, `registry.py`, `factory.py`, `databricks.py`, `monitoring.py`, `base.py`, `kql.py`): tenant *Contoso Demo*, subscription `demo-prod-001`, resource
 group `demo-shop-rg` with the cluster, a workspace, registry, Key Vault and identity, the network around them
 (`network.py`: VNet, private endpoint, NSG, route table, NAT gateway, App Service plan with a web and a function app,
 SQL server and database, Traffic Manager, plus a hub firewall and
@@ -98,6 +101,18 @@ times as ISO text with `ago()`, `now()`, `todatetime()` and `24h`-style spans), 
 HealthResources, AlertsManagementResources and ResourceChanges. The demo user is Reader on
 the subscription. The console reads Kubernetes with a read-only ServiceAccount token (`.state/kubeconfig`); your
 `~/.kube/config`, `az login` and real config are never read (`.state/` holds the demo's own config, cache and logs).
+
+**Playground** (`playground/`, optional): `tickets-api`, a real API with an HPA and steady callers, on the real worker, and
+New Relic's collectors for it. The rest of the cluster never changes; this is what makes *What happened*, *What changed*
+and the HPA history show something.
+
+```bash
+demo/playground/up.sh                    # the API and its callers
+demo/playground/scenario.sh              # lists the scenarios: peak, HPA stuck, out of memory, a new version…
+demo/playground/newrelic.sh              # sends the cluster's data to your own New Relic (needs helm); remove stops it
+```
+
+Its numbers, the two New Relic keys and how to connect the console are in [GUIDE.md](GUIDE.md), parts 3 and 4.
 
 ## Link check
 
@@ -121,7 +136,7 @@ only their navigation is checked, not rows real Azure would return.
 Every request the fake can't answer is answered empty and written to `.state/unknown-calls.log` (method, path,
 parameters, the full KQL). Add the answer in `scenario.py` (`arm_get` for ARM paths, a resource in `RESOURCES` for
 Resource Graph, `kql.py` for a KQL feature), and a line in `tests/test_demo.py` when a console read depends on it.
-Not answered today: joins (the access audit, autoscale), cost, an alert's own details, Service Health, metrics and
+Not answered today: joins (the access audit, autoscale), an alert's own details, Service Health, metrics and
 Container Insights (the cluster's tabs fall back to the Kubernetes API, as on a cluster without it).
 
 ## Known differences from AKS

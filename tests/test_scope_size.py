@@ -52,11 +52,11 @@ def test_the_route_uses_the_settings_and_a_failed_count_shows_nothing(tmp_path):
 
 def test_the_notice_names_the_size_what_it_means_and_how_to_narrow_it():
     page = Page()
-    text = page.call("scopeSizeHtml", {"subscriptions": 143, "resources": 42411, "big": True, "per_card": 100})
-    assert "143 subscriptions · 42,411 resources" in text
-    assert "first 100 on each card" in text and "pick fewer subscriptions" in text and "data-scope-size-close" in text
+    text = page.call("scopeSizeHtml", {"subscriptions": 120, "resources": 30000, "big": True, "per_card": 100})
+    assert "120 subscriptions · 30,000 resources" in text
+    assert "up to 100 on each card, worst first" in text and "pick fewer subscriptions" in text and "data-scope-size-close" in text
     assert "1 subscription · " in page.call("scopeSizeHtml", {"subscriptions": 1, "resources": 6000, "big": True})
-    assert page.call("scopeSizeHtml", {"subscriptions": 143, "resources": 42411, "big": False}) == ""
+    assert page.call("scopeSizeHtml", {"subscriptions": 120, "resources": 30000, "big": False}) == ""
     assert page.call("scopeSizeHtml", None) == ""
 
 
@@ -97,7 +97,7 @@ def test_costs_past_the_size_wait_for_read_costs_unless_the_store_holds_them_all
     weekend = Store(outdated=[f"s{i}" for i in range(50)])  # rereads count toward the time, as an upper bound
     assert cost.ask_first(weekend, subs(51), 30) == {"too_many": 51, "unread": 1, "outdated": 50, "limit": 30, "minutes": 3}
     assert cost.ask_first(Store(), subs(25) * 2, 30) is None  # the same subscription twice counts once
-    assert cost.ask_first(Store(), subs(143), 30)["minutes"] == 6
+    assert cost.ask_first(Store(), subs(140), 30)["minutes"] == 6
 
 
 def test_the_cost_route_asks_first_and_reads_when_forced(tmp_path):
@@ -112,15 +112,15 @@ def test_the_cost_route_asks_first_and_reads_when_forced(tmp_path):
 
 def test_read_costs_shows_where_costs_go_and_its_button_reads_them():
     page = Page()
-    ask = {"too_many": 143, "unread": 120, "outdated": 0, "limit": 30, "minutes": 5}
+    ask = {"too_many": 140, "unread": 120, "outdated": 0, "limit": 30, "minutes": 5}
     text = unescape(page.call("costAskHtml", ask))
-    assert "Costs for 120 of 143 subscriptions aren't saved on this machine yet. Azure" in text
+    assert "Costs for 120 of 140 subscriptions aren't saved on this machine yet. Azure" in text
     assert "up to about\n    5 minutes" in text and "data-cost-read" in text and "more than\n    30 subscriptions" in text
-    assert "Costs for all 143 subscriptions aren't saved" in unescape(page.call("costAskHtml", {**ask, "unread": 143}))
+    assert "Costs for all 140 subscriptions aren't saved" in unescape(page.call("costAskHtml", {**ask, "unread": 140}))
     both = unescape(page.call("costAskHtml", {**ask, "unread": 20, "outdated": 100}))
-    assert "Costs for 20 of 143 subscriptions aren't saved on this machine yet, and 100 were saved more than a day ago" in both
-    after_weekend = unescape(page.call("costAskHtml", {**ask, "unread": 0, "outdated": 143}))
-    assert "Costs for all 143 subscriptions were saved more than a day ago and need their last days read again." in after_weekend
+    assert "Costs for 20 of 140 subscriptions aren't saved on this machine yet, and 100 were saved more than a day ago" in both
+    after_weekend = unescape(page.call("costAskHtml", {**ask, "unread": 0, "outdated": 140}))
+    assert "Costs for all 140 subscriptions were saved more than a day ago and need their last days read again." in after_weekend
     assert "aren't saved" not in after_weekend
     page.run('globalThis.forced = []; loadCost = (o) => forced.push(o); state.view = "cost";'
              '__fire(document, "[data-cost-read]");')

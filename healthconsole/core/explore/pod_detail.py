@@ -136,13 +136,19 @@ def from_container_insights(client, cluster_id, namespace, name, why):
             "scheduling": None, "volumes": [], "yaml": None, "missing": CI_MISSING, "why_not_api": why, "unreadable": {}}
 
 
+def _marked(detail, kube_settings):
+    workload_detail.mark_kills(detail.get("containers") or [], kube_settings)
+    return detail
+
+
 def read(client, cluster_id, namespace, name, kube_settings=None):
     if not aks.K8S_NAME.match(name or "") or not aks.NAMESPACE.match(namespace or ""):
         raise ValueError("namespace and pod must be Kubernetes names")
     k, why = aks._connect(client, cluster_id, kube_settings)
     if k is not None:
         try:
-            return from_api(k, namespace, name)
+            return _marked(from_api(k, namespace, name), kube_settings)
         except kube.KubeUnavailable as error:
             why = str(error)
-    return from_container_insights(client, cluster_id, namespace, name, (why or "The Kubernetes API can't be read.").splitlines()[0][:240])
+    why = (why or "The Kubernetes API can't be read.").splitlines()[0][:240]
+    return _marked(from_container_insights(client, cluster_id, namespace, name, why), kube_settings)

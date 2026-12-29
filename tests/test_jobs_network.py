@@ -109,6 +109,15 @@ def test_overview_ranks_vnets_by_their_fullest_subnet():
     assert vnet["fullest"][0]["name"] == "aks" and vnet["allocated_percent"] == round(100 * 352 / 1024, 1)
 
 
+def test_overview_names_every_subnet_triage_counts_not_only_three(monkeypatch):
+    found = [{"vnetId": VNET, "name": f"s{i}", "percent": 95 - i, "used": 1, "usable": 2, "status": WARNING if i < 5 else HEALTHY,
+                "networks": []} for i in range(8)]
+    monkeypatch.setattr(network, "subnet_rows", lambda *a, **k: found)
+    monkeypatch.setattr(network, "subnet_usage", lambda row, *a, **k: row)
+    vnet = network.overview(_vnet_client(), [SUB], None, 80, 90)["vnets"][0]
+    assert [s["name"] for s in vnet["fullest"]] == ["s0", "s1", "s2", "s3", "s4"] and vnet["problem_subnets"] == 5
+
+
 def test_vnet_detail_prefers_azures_usage_list():
     usages = [{"id": f"{VNET}/subnets/apps", "currentValue": 55, "limit": 59}]
     detail = network.vnet_detail(_vnet_client(usages), VNET, 80, 90)

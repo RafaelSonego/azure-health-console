@@ -78,11 +78,3 @@ def forget_access_bound():
     for callback in callbacks:
         callback()
     return [c.name for c in caches if c.access_bound]
-
-
-def forget_all():
-    """Everything (tests, and a fresh start)."""
-    with _registry_lock:
-        caches = list(_caches)
-    for cache in caches:
-        cache.clear()

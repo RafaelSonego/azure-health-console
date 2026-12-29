@@ -399,3 +399,15 @@ def test_a_click_on_why_brings_the_answer_into_view(answer):
     [seen] = page.js("scrolled")  # once, as soon as it starts reading: the answer replaces the message in place
     assert "Reading web" in seen
     assert ("web runs 3 pods, its maximum" if answer["ok"] else "no access") in page.element("cap-dx")["innerHTML"]
+
+
+@pytest.mark.parametrize("surge, down, pods, expected", [
+    ("25%", "25%", 25, (7, 6)), ("25%", "25%", 2, (1, 0)), ("0", "25%", 2, (0, 1)), ("0", "0", 2, (0, 0)), ("1", "0", 4, (1, 0))])
+def test_a_rollout_s_percentages_round_as_kubernetes_does(surge, down, pods, expected):
+    assert capacity_fit.rollout_pods({"max_surge": surge, "max_unavailable": down}, pods) == expected
+
+
+def test_most_pods_down_isn_t_said_to_be_every_pod():
+    model, spec = cluster(), capacity_fit.parse_inputs({"namespace": "shop", "replicas": {"mode": "fixed", "count": 2}, "containers": [
+        {"name": "x", "cpu_request": "500m", "memory_request": "512Mi"}], "rollout": {"max_surge": "1", "max_unavailable": "75%"}})
+    assert "rollout" not in [p["key"] for p in capacity_practices.check(model, spec, capacity_fit.plan(model, spec))]

@@ -369,3 +369,45 @@ $("settings-reload").addEventListener("click", async () => {
   }
 });
 
+// ---------------------------------------------------------------- links to a setting
+// "Change it in Settings": a setting that decides what the page concludes is a link to it on its pane, highlighted.
+// Several names on one pane make one link that outlines them all.
+function settingLink(names, label = "") {
+  const list = [].concat(names), title = list.map((n) => SETTING_LABELS[n] || n).join(", ");
+  return `<button type="button" class="link setting-link" data-open-setting="${esc(list.join(" "))}" title="Open Settings at ${esc(title)}">${esc(label || list[0])}</button>`;
+}
+async function openSetting(names) {
+  if (history.state && history.state.hash) history.replaceState({ ...history.state, leftTo: names }, "");  // Back outlines the link
+  showView("settings");
+  $("settings-back").innerHTML = backLinkHtml();
+  const list = names.split(" "), name = list[0];
+  const find = () => document.querySelector(`.set-row[data-name="${CSS.escape(name)}"]`);
+  for (let i = 0; i < 50 && !find(); i++) await new Promise((r) => setTimeout(r, 100));  // Settings reads its file first
+  const row = find();
+  if (!row) return;
+  showSettingsPane(PANE_OF[name.includes(".") ? name.split(".")[0] : "files"] || "general");
+  row.scrollIntoView({ block: "center" });
+  list.forEach((n) => spotlight(document.querySelector(`.set-row[data-name="${CSS.escape(n)}"]`)));
+}
+// The same for a whole pane ("Settings → Integrations").
+const paneLink = (pane, label) => `<button type="button" class="link setting-link" data-open-pane="${esc(pane)}">${esc(label)}</button>`;
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("[data-open-setting]");
+  if (link) { event.preventDefault(); openSetting(link.dataset.openSetting); }
+  const pane = event.target.closest("[data-open-pane]");
+  if (pane) { event.preventDefault(); showView("settings"); showSettingsPane(pane.dataset.openPane); }
+});
+// Triage cards whose result a setting decides.
+const CARD_SETTINGS = { autoscale: "triage.capacity_near_max_percent", service_health: "triage.resolved_hours",
+  public_access: "security.risky_ports", subnets: "network.subnet_warning_percent", appinsights: "appinsights.failed_min",
+  ai_models: "vulnerabilities.model_retirement_warning_days" };
+
+// What a check rests on (`rule` from the server): Kubernetes' own behaviour, a recommended practice, or the console's
+// threshold, named with its setting so it can be changed; and the official page that explains it.
+const RULE_BASIS = { kubernetes: "Kubernetes rule", practice: "Recommended practice", threshold: "Console's threshold" };
+function ruleHtml(r) {
+  if (!r) return "";
+  const what = r.basis === "threshold" ? `${RULE_BASIS.threshold}: ${esc(r.value)} · ${settingLink(r.setting, "change")}` : RULE_BASIS[r.basis] || "";
+  const doc = r.doc ? ` · <a href="${safeHref(r.doc)}" target="_blank" rel="noopener">docs</a>` : "";
+  return `<div class="rule rule-${esc(r.basis)}">${what}${doc}</div>`;
+}

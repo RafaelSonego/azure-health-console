@@ -85,7 +85,7 @@ def test_a_newer_signed_release_installs_with_pipx_from_the_checked_constraints(
     (shared, _), (install, folder) = runner.calls
     assert shared == ["/bin/pipx", "upgrade-shared"]
     assert install[:3] == ["/bin/pipx", "install", "--force"] and "azure-health-console==1.3.0" in install
-    assert install[-1] == "--pip-args=--require-hashes -c constraints.txt" and "constraints.txt" in folder
+    assert install[-1] == "--pip-args=--require-hashes --no-cache-dir -c constraints.txt" and "constraints.txt" in folder
     assert "Installed 1.3.0" in said[-1]
 
 
@@ -172,7 +172,7 @@ def test_no_pipx_on_path_points_at_the_install_line(key, monkeypatch):
 
 def test_pip_installs_into_its_own_environment_by_hash():
     argv, _ = upgrade.commands("pip", "1.3.0", windows=False)
-    assert argv == [[upgrade.sys.executable, "-m", "pip", "install", "--require-hashes", "-c", "constraints.txt",
+    assert argv == [[upgrade.sys.executable, "-m", "pip", "install", "--require-hashes", "--no-cache-dir", "-c", "constraints.txt",
                      "azure-health-console==1.3.0"]]
 
 

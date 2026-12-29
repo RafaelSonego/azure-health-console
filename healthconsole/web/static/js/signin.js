@@ -107,7 +107,8 @@ async function signOut(account) {
   }
   const url = new URL(location.href);
   url.searchParams.delete("tenant");
-  location.href = url.toString();
+  history.replaceState(null, "", url);  // going to the same address with a #page is a jump, not a load: reload it
+  location.reload();
 }
 
 // Every tenant the Azure CLI is signed in to, any account: added to the tenant picker, labelled with the account

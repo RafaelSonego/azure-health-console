@@ -24,6 +24,21 @@ document.addEventListener("click", (event) => {
   if (!event.target.closest(".dropdown")) for (const id of ["subs-panel", "rgs-panel", "saved-panel", "deps-panel", "export-panel"]) $(id).classList.add("hidden");
 });
 
+// A tab toolbar's More menu (drawn with its tab): opens under its button; any click outside it, or a pick that isn't an
+// export (its button says it's being read), closes it.
+document.addEventListener("click", (event) => {
+  const toggle = event.target.closest("[data-tool-menu]"), keep = event.target.closest(".tool-menu [data-all-export], .tool-menu .tool-label");
+  for (const button of document.querySelectorAll("[data-tool-menu]")) {
+    const panel = button.nextElementSibling, open = button === toggle ? panel.classList.contains("hidden") : !!keep && !panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !open);
+    button.setAttribute("aria-expanded", String(open));
+  }
+});
+document.addEventListener("keydown", (event) => {
+  const menu = event.key === "Escape" && [...document.querySelectorAll("[data-tool-menu]")].find((b) => !b.nextElementSibling.classList.contains("hidden"));
+  if (menu) { menu.click(); menu.focus(); }
+});
+
 // Toolbar menus: Dependencies (its options) and Export (formats and the link). A pick closes the menu.
 for (const [button, panel] of [["deps-menu", "deps-panel"], ["export-menu", "export-panel"]]) {
   $(button).addEventListener("click", () => {

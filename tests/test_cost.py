@@ -96,8 +96,61 @@ def test_month_figures_compare_the_same_days_and_project_the_month():
            [{"date": f"2026-11-{d:02d}", "cost": 20} for d in range(1, 13)] + [{"date": "2026-11-13", "cost": 0}]
     f = cost.month_figures(days, TODAY)
     assert f["month_to_date"] == 240 and f["up_to"] == "2026-11-12"
-    assert f["last_month_same_days"] == 120 and f["last_month"] == 310
+    assert (f["month_same_days"], f["last_month_same_days"]) == (220, 110) and f["last_month"] == 310  # to the 11th
     assert f["projected"] == pytest.approx(240 / 12 * 30)
+
+
+def steady(start, end, amount):
+    return {(start + timedelta(days=i)).isoformat(): amount for i in range((end - start).days + 1)}
+
+
+def both_ways(costs, today):
+    """The month comparison from Browse's card and from the Cost view, which must agree."""
+    card = cost.month_figures([{"date": d, "cost": c} for d, c in sorted(costs.items())], today)
+    rows = [{"UsageDate": d, "ResourceGroupName": "app", "Cost": c} for d, c in costs.items()]
+    view = cost._subscription_result(SUB, rows, today)
+    keys = ("month_same_days", "last_month_same_days", "same_days_to")
+    assert [card[k] for k in keys] == [view[k] for k in keys]
+    assert view["groups"][0]["month_same_days"] == view["month_same_days"]
+    return [card[k] for k in keys]
+
+
+def test_a_day_azure_is_still_billing_never_turns_a_rise_into_a_fall():
+    costs = {**steady(date(2026, 11, 1), date(2026, 11, 30), 100), **steady(date(2026, 12, 1), date(2026, 12, 27), 102),
+             "2026-12-28": 30}
+    now, before, to = both_ways(costs, date(2026, 12, 29))
+    assert (now, before, to) == (27 * 102, 27 * 100, "2026-11-27")  # +2%, not 27 days and a bit against 28
+
+
+def test_months_are_not_compared_before_a_day_is_fully_billed():
+    costs = {**steady(date(2026, 11, 1), date(2026, 12, 1), 100), "2026-12-02": 5}
+    assert both_ways(costs, date(2026, 12, 2)) == [0, 0, None]
+    assert both_ways(costs, date(2026, 12, 3)) == [100, 100, "2026-11-01"]
+
+
+def test_the_month_is_heading_at_the_rate_of_its_full_days_only():
+    def heading(costs, today, booked=None):
+        return cost.month_figures([{"date": d, "cost": c} for d, c in sorted(costs.items())], today,
+                                  [{"date": d, "cost": c} for d, c in (booked or {}).items()])["projected"]
+    december = {**steady(date(2026, 12, 1), date(2026, 12, 27), 100), "2026-12-28": 30}
+    assert heading(december, date(2026, 12, 29)) == 3100  # not pulled down by the day still being billed
+    assert heading({**december, "2026-12-28": 530}, date(2026, 12, 29), {"2026-12-28": 500}) == 3600  # its purchase counts, once
+    assert heading({"2026-12-01": 5}, date(2026, 12, 2)) is None  # no full day yet
+    march = {**steady(date(2027, 3, 1), date(2027, 3, 28), 10), "2027-03-29": 40}
+    assert heading(march, date(2027, 3, 31)) == 320 / 29 * 31  # past February's last day too
+
+
+def test_a_longer_month_is_compared_only_over_the_days_the_shorter_one_has():
+    costs = steady(date(2027, 2, 1), date(2027, 3, 31), 10)
+    assert both_ways(costs, date(2027, 3, 31)) == [280, 280, "2027-02-28"]
+
+
+def test_the_export_has_the_figures_its_comparison_is_made_of(tmp_path, quick_watch):
+    result = cost.overview(FakeClient(posts={"CostManagement/query": azure()}), [SUB], store_at(tmp_path), today=TODAY)
+    for section in cost.to_doc(result)["sections"]:
+        row = dict(zip([c.replace(" (CAD)", "") for c in section["columns"]], section["rows"][0], strict=True))
+        assert float(row["This month, full days"]) == 11 * (21 if "subscription" in section["heading"] else 20)
+        assert float(row["Same days last month"]) == 11 * (11 if "subscription" in section["heading"] else 10)
 
 
 def test_a_subscription_is_read_once_into_the_store_and_served_from_it(tmp_path):
@@ -106,7 +159,7 @@ def test_a_subscription_is_read_once_into_the_store_and_served_from_it(tmp_path)
     store = store_at(tmp_path)
     s = cost.summary(fake, f"/subscriptions/{SUB}", store, TODAY)
     assert s["error"] is None and s["currency"] == "CAD" and s["stored"]
-    assert s["month_to_date"] == 13 * 21 and s["last_month_same_days"] == 13 * 11 and s["last_month"] == 31 * 11
+    assert s["month_to_date"] == 13 * 21 and s["last_month_same_days"] == 11 * 11 and s["last_month"] == 31 * 11
     assert [t["name"] for t in s["top"]] == ["app", cost.SUBSCRIPTION_LEVEL] and s["top"][1]["subscription_level"]
     assert s["top"][0]["services"] == ["Storage", "Key Vault"] and s["services"][0] == {"name": "Storage", "cost": 200}
     assert len(s["trend"]) == 30 and s["trend"][-1] == {"date": "2026-11-13", "cost": 21}
@@ -371,8 +424,8 @@ def test_a_monthly_purchase_is_not_a_spike_or_a_drop_and_months_compare_the_same
     assert (none["last_7_days"], none["previous_7_days"], none["change"]) == (7, 7, 0)  # usage only: no -100%
     assert max(none["trend"]) == 1  # the line is usage too
     sub = result["subscriptions"][0]
-    assert sub["up_to"] == "2026-11-13" and sub["same_days_to"] == "2026-10-13"
-    assert sub["last_month_same_days"] == 13 * 11 + 900 and sub["booked"] == 1500
+    assert sub["up_to"] == "2026-11-13" and sub["same_days_to"] == "2026-10-11"
+    assert sub["last_month_same_days"] == 11 * 11 + 900 and sub["booked"] == 1500
     assert not result["spikes"]
 
 
@@ -431,9 +484,9 @@ def test_last_month_is_none_not_zero_until_the_fill_has_read_it(tmp_path):
     assert early["month"]["projected"] is None and early["month"]["last_month"] is None
     store.read(fake, SUB, cost_store.EARLIER)  # then the rest of last month
     later = cost.from_store(store, [SUB], TODAY)["subscriptions"][0]
-    assert later["last_month_same_days"] == 13 * 11 and later["last_month"] == 31 * 11 and "last_month_pending" not in later
+    assert later["last_month_same_days"] == 11 * 11 and later["last_month"] == 31 * 11 and "last_month_pending" not in later
     app = next(g for g in later["groups"] if g["name"] == "app")
-    assert (app["last_month"], app["last_month_same_days"]) == (31 * 10, 13 * 10)  # all of October, and its first 13 days
+    assert (app["last_month"], app["last_month_same_days"]) == (31 * 10, 11 * 10)  # all of October, and its first 11 days
 
 
 def test_the_overview_is_done_only_once_last_month_is_in_too(tmp_path, quick_watch):
@@ -445,7 +498,7 @@ def test_the_overview_is_done_only_once_last_month_is_in_too(tmp_path, quick_wat
         return fast(body)
     result = cost.overview(FakeClient(posts={"CostManagement/query": slow_last_month}), [SUB], store_at(tmp_path), today=TODAY)
     sub = result["subscriptions"][0]
-    assert result["done"] and sub["last_month_same_days"] == 13 * 11 and sub["month"]["last_month"] == 31 * 11
+    assert result["done"] and sub["last_month_same_days"] == 11 * 11 and sub["month"]["last_month"] == 31 * 11
 
 
 def test_a_scope_without_a_subscription_is_refused_with_its_reason(tmp_path):

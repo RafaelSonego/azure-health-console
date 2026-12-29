@@ -317,3 +317,46 @@ def test_host_events_days_must_be_within_what_azure_keeps():
     for bad in (0, 91):
         with pytest.raises(config.ConfigError, match="host_events_days must be 1 to 90"):
             config.from_data({"aks": {"host_events_days": bad}})
+
+
+class HealthNow(HostClient):
+    """HostClient that also answers Resource Health now for its VMs (`states`), or refuses to."""
+    states = {}
+
+    def query(self, kql, subscriptions=None, limit=None):
+        if not kql.startswith("HealthResources"):
+            return super().query(kql, subscriptions, limit)
+        self.asked = kql
+        if self.states is None:
+            raise aks.ArmError("no access")
+        return [{"id": f"{vm.upper()}/providers/Microsoft.ResourceHealth/availabilityStatuses/current", "state": s} for vm, s in self.states.items()]
+
+
+THREE, PLAIN = f"{SET}/virtualMachines/3", f"{NODE_RG}/virtualMachines/aks-sys-0"
+FAILED_THEN_FINE = [health("2026-11-20T00:00:00Z", "Redeploying due to host failure", state="Unavailable"),
+                    health("2026-11-20T00:20:00Z", "Available", cause="Unknown", state="Available")]
+
+
+def vm_states(states, events=FAILED_THEN_FINE, now=datetime(2026, 11, 29, tzinfo=timezone.utc)):
+    client = HealthNow({SET: [on(THREE, e, i) for i, e in enumerate(events)], PLAIN: events})
+    client.states = states
+    nodes = aks.host_events(client, CLUSTER, now=now)["nodes"]
+    return client, [(nodes[n]["health"], nodes[n]["recovered"]) for n in ("aks-user-1-vmss000003", "aks-sys-0")]
+
+
+def test_a_vm_azure_says_is_healthy_now_has_recovered_and_its_events_stay():
+    client, found = vm_states({THREE: "Available", PLAIN: "Degraded"})
+    assert found == [("Available", True), ("Degraded", False)]  # its state now wins over what the last event said
+    assert f"{SET}/virtualMachines/".lower() in client.asked and THREE.lower() not in client.asked  # one prefix a set
+
+
+def test_without_the_state_now_the_latest_event_decides():
+    assert vm_states(None)[1] == [("Available", True)] * 2 and vm_states({})[1] == [("Available", True)] * 2
+    assert vm_states({}, FAILED_THEN_FINE[:1])[1] == [("Unavailable", False)] * 2  # Azure never said it's fine: still open
+
+
+def test_a_move_still_to_come_isnt_over_even_if_the_vm_is_healthy():
+    dated = [health("2026-11-28T00:00:00Z", "Degraded performance detected", details=DEGRADED)]
+    assert vm_states({THREE: "Available", PLAIN: "Available"}, dated)[1] == [("Available", False)] * 2
+    after = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    assert vm_states({THREE: "Available", PLAIN: "Available"}, dated, after)[1] == [("Available", True)] * 2

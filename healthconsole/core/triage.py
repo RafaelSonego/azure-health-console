@@ -13,9 +13,11 @@ from .arm import ArmError, kql_list, rg_clause
 from .model import CRITICAL, INFO, WARNING
 from .clouds import ACTIVE, DEFAULT as DEFAULT_CLOUD
 
-MAX_ITEMS = 100  # per card; each reads one more, so a cut card says so
+MAX_ITEMS = 100  # listed on a card, worst first
+COUNT_ITEMS = 1000  # read to say how many there are; past it, "1,000+"
 CHANGE_IDS = 500  # problem resources whose changes are read, in one query
 NEAR_MAX = 0.8
+WORST_FIRST = {CRITICAL: 0, WARNING: 1}
 AKS_CLUSTERS_READ = 1000  # every cluster is read to count them; problem ones are listed
 
 
@@ -40,7 +42,7 @@ def _alerts(client, scope, rg_clause, options):
         f"{rg_clause}"
         " | summarize alerts=count(), worst=min(sev), lastFired=max(tostring(e.startDateTime)),"
         " names=make_set(name, 3) by id, type, resourceGroup, subscriptionId"
-        f" | order by worst asc, alerts desc | take {MAX_ITEMS + 1}", subscriptions=scope)
+        f" | order by worst asc, alerts desc | take {COUNT_ITEMS}", subscriptions=scope)
     return [_item(r, CRITICAL if r["worst"] <= crit else WARNING,
                   f"{r['alerts']} alert{'' if r['alerts'] == 1 else 's'} · worst Sev{r['worst']}"
                   f" · latest {alert_detail.when(r['lastFired'])}",
@@ -52,7 +54,7 @@ def _failed(client, scope, rg_clause, options):
     rows = client.query(
         "Resources | extend state = tostring(properties.provisioningState)"
         f" | where state in~ ('Failed', 'Canceled') and {_noise_clause()}{rg_clause}"
-        f" | project id, name, type, kind, resourceGroup, subscriptionId, state | take {MAX_ITEMS + 1}", subscriptions=scope)
+        f" | project id, name, type, kind, resourceGroup, subscriptionId, state | take {COUNT_ITEMS}", subscriptions=scope)
     items = [_item(r, CRITICAL, f"provisioningState {r['state']}") for r in rows]
     revisions, note = _failed_revisions(client, scope, rg_clause, {r["id"].lower() for r in rows})
     return sorted(items + revisions, key=lambda i: i["status"] != CRITICAL), note
@@ -65,10 +67,10 @@ def _failed_revisions(client, scope, rg_clause, listed):
         "Resources | where type =~ 'microsoft.app/containerapps'"
         " | extend newest = tostring(properties.latestRevisionName), readyOne = tostring(properties.latestReadyRevisionName)"
         f" | where isnotempty(newest) and newest != readyOne{rg_clause}"  # "latest" is a reserved word there
-        f" | project id, name, type, kind, resourceGroup, subscriptionId, properties, newest | take {MAX_ITEMS + 1}",
+        f" | project id, name, type, kind, resourceGroup, subscriptionId, properties, newest | take {COUNT_ITEMS}",
         subscriptions=scope)
-    items, unread = [], 0
-    for r in (r for r in rows if r["id"].lower() not in listed):
+    items, unread = [], max(0, len(rows) - MAX_ITEMS)  # one read each: past MAX_ITEMS they're only counted as not read
+    for r in (r for r in rows[:MAX_ITEMS] if r["id"].lower() not in listed):
         try:
             revision = client.get(f"{r['id']}/revisions/{r['newest']}", client.api_version(r["id"]), tolerate=(404,)) or {}
         except ArmError:
@@ -111,7 +113,7 @@ def _workspace_cap(client, scope, rg_clause, options):
         " | extend status = tolower(tostring(properties.workspaceCapping.dataIngestionStatus))"
         f" | where status in ('approachingquota', 'overquota', 'forceoff', 'subscriptionsuspended'){rg_clause}"
         " | project id, name, type, kind, resourceGroup, subscriptionId, capping = properties.workspaceCapping"
-        f" | take {MAX_ITEMS + 1}", subscriptions=scope)
+        f" | take {COUNT_ITEMS}", subscriptions=scope)
     items = [_item(r, found["status"], found["value"]) for r in rows
              for found in [monitoring_details.arriving(r["capping"])] if found["status"] in (CRITICAL, WARNING)]
     return sorted(items, key=lambda i: (i["status"] != CRITICAL, i["name"].lower()))
@@ -185,7 +187,7 @@ def _autoscale(client, scope, rg_clause, options):
         " | join kind=inner (Resources | project target=tolower(id), id, name, type, kind, resourceGroup,"
         " subscriptionId, cap=toint(sku.capacity)) on target"
         f" | where isnotnull(cap) and maxCap > 0 and cap >= {float(options.get('capacity_near_max_percent', 100 * NEAR_MAX)) / 100} * maxCap{rg_clause}"
-        f" | project id, name, type, kind, resourceGroup, subscriptionId, cap, maxCap, setting | take {MAX_ITEMS + 1}",
+        f" | project id, name, type, kind, resourceGroup, subscriptionId, cap, maxCap, setting | take {COUNT_ITEMS}",
         subscriptions=scope)
     return [_item(r, CRITICAL if r["cap"] >= r["maxCap"] else WARNING,
                   f"{r['cap']} of max {r['maxCap']} instances (autoscale '{r['setting']}')") for r in rows]
@@ -199,7 +201,7 @@ def _private_endpoints(client, scope, rg_clause, options):
         " | extend state = tostring(c.properties.privateLinkServiceConnectionState.status)"
         " | where state in~ ('Pending', 'Rejected', 'Disconnected')"
         " | summarize states=make_set(state), endpoints=count() by id, name, type, kind, resourceGroup, subscriptionId"
-        f" | take {MAX_ITEMS + 1}", subscriptions=scope)
+        f" | take {COUNT_ITEMS}", subscriptions=scope)
     return [_item(r, CRITICAL if any(s.lower() in ("rejected", "disconnected") for s in r["states"]) else WARNING,
                   f"{r['endpoints']} private endpoint connection(s): {', '.join(r['states'])}") for r in rows]
 
@@ -218,7 +220,7 @@ def _subnets(client, scope, rg_clause, options):
                           "detail": f"{subnet['used']} of {subnet['usable']} usable IPs in use ({subnet['percent']}%), "
                                     f"{', '.join(subnet['cidrs'])}"})
     items.sort(key=lambda i: -i["percent"])
-    return items[:MAX_ITEMS + 1]
+    return items
 
 
 def _changes(client, scope, ids, options):
@@ -338,7 +340,7 @@ def _public_access(client, scope, rg_clause, options):
     return [build_item({"id": r["id"], "name": r["name"], "type": r["type"], "resourceGroup": r["resource_group"],
                         "subscriptionId": r["subscription_id"]}, WARNING, "; ".join(r["findings"]),
                        badge={"tone": WARNING, "label": security.EXPOSED})
-            for r in found][:MAX_ITEMS + 1]
+            for r in found]
 
 
 CARDS = [
@@ -356,9 +358,9 @@ CARDS = [
     ("aks", "AKS clusters", "Stopped, failed, node pools at their maximum, or a pool's machines unavailable", _aks),
     ("autoscale", "Autoscale near max", "At or near their autoscale maximum", _autoscale),
     ("private_endpoints", "Private endpoints", "Connections pending, rejected or disconnected", _private_endpoints),
-    ("public_access", "Exposed to the internet", "Security's exposure warnings: details in Security → Exposure & configuration",
+    ("public_access", "Exposed to the internet", "Resources open to all networks, by the same rules as Security",
      _public_access),
-    ("subnets", "Subnets running low", "Subnets with most of their usable IPs in use (see the Network tab)", _subnets),
+    ("subnets", "Subnets running low", "Subnets with most of their usable IPs in use", _subnets),
 ]
 
 
@@ -384,10 +386,10 @@ def triage(client, subscriptions, options, group_keys=None, cards=None):
         if isinstance(items, tuple):  # (items, a note on a part that wasn't read, without failing the card[, card facts])
             items, note, *more = items
             extra = more[0] if more else {}
-        if len(items) > MAX_ITEMS:
-            items = items[:MAX_ITEMS]
-            note = " ".join(filter(None, [note, f"Only the first {MAX_ITEMS} are listed, worst first: there are more. Narrow the scope to see the rest."]))
-        return build_card(key, title, description, items, error, note=note, links=CARD_LINKS.get(key, []), **extra)
+        items = sorted(items, key=lambda i: WORST_FIRST.get(i["status"], 2))  # stable: each card's own order within a colour
+        counts = {s: sum(1 for i in items if i["status"] == s) for s in WORST_FIRST}
+        return build_card(key, title, description, items[:MAX_ITEMS], error, note=note, links=CARD_LINKS.get(key, []),
+                          found=len(items), more=len(items) >= COUNT_ITEMS, counts=counts, **extra)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(run, [c for c in CARDS if cards is None or c[0] in cards]))

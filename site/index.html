@@ -59,10 +59,11 @@
       <p class="then">Then run <code>azure-health-console</code>: it opens in your browser.
         <a href="#install">Other ways to install</a></p>
     </div>
+    <div class="downloads" id="downloads" data-label="@TOTAL_LABEL@" data-total="@TOTAL@" hidden></div>
     <p class="disclaimer">Azure Health Console is an independent, MIT-licensed open-source project and is not affiliated
       with, endorsed by, or sponsored by Microsoft Corporation. Screenshots show a demo with made-up resources.</p>
   </div>
-  <figure class="shot hero-shot"><a href="img/summary.webp" aria-label="Open the screenshot full size"><img src="img/summary.webp" data-light="img/summary.webp" data-dark="img/summary-dark.webp" width="1600" height="1000" alt="The Summary page: chips for Problems now, Cost, Security and Readiness, then cards. Problems now lists three critical resources, Readiness names a fixed-size node pool and two vCPU quotas running out, Security an NSG open to the internet on SSH."></a></figure>
+  <figure class="shot hero-shot"><a href="img/triage.webp" aria-label="Open the screenshot full size"><img src="img/triage.webp" data-light="img/triage.webp" data-dark="img/triage-dark.webp" width="1600" height="1000" alt="Triage: seven checks need attention, a tile for each with its count, colour and worst resource. The Failed deployments tile is open, with its two resources listed under it."></a></figure>
 </section>
 
 <section class="promise band" aria-label="What it promises">
@@ -79,16 +80,18 @@
 
   <article class="feature">
     <div class="copy-col">
-      <h3>What's wrong right now, across your subscriptions</h3>
-      <p><strong>Triage</strong> puts fired alerts, failed deployments, AKS clusters, Azure's own service status,
-        site certificates about to expire, logs being dropped, AI models Azure is retiring, autoscale near its maximum,
-        private endpoints, exposure to the internet and subnets running low on one page,
-        with a chip per card so you see the count before you scroll.</p>
-      <p>Click anything listed to open it. Connect ServiceNow or New Relic and their incidents and alerts appear
-        next to the Azure resources they name. Light or dark, it follows your system.</p>
-      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/triage.md" target="_blank" rel="noopener">How Triage works</a>
+      <h3>What's wrong right now, then the whole picture</h3>
+      <p><strong>Triage</strong>, the page it opens on (pictured above), checks fired alerts, failed deployments, AKS clusters, Azure's own
+        service status, site certificates about to expire, logs being dropped, AI models Azure is retiring, autoscale near its maximum,
+        private endpoints, exposure to the internet and subnets running low. Each check that needs attention is a tile: how many
+        resources, the worst one and why. Click it to see its list. Connect ServiceNow or New Relic and their incidents and
+        alerts appear next to the Azure resources they name.</p>
+      <p><strong>Summary</strong> puts problems, cost, security and readiness on one page, and
+        <strong>Copy summary</strong> turns it into text for a status update.</p>
+      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/triage.md" target="_blank" rel="noopener">How Triage works</a><br>
+      <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/summary.md" target="_blank" rel="noopener">How Summary works</a>
     </div>
-    <figure class="shot"><a href="img/triage.webp" aria-label="Open the screenshot full size"><img src="img/triage.webp" data-light="img/triage.webp" data-dark="img/triage-dark.webp" width="1600" height="1000" loading="lazy" alt="Triage: a chip per card with its count, then cards for fired alerts on an AKS cluster and a backup vault, failed deployments, AI model retirements, site certificates expiring and logs being dropped."></a></figure>
+    <figure class="shot"><a href="img/summary.webp" aria-label="Open the screenshot full size"><img src="img/summary.webp" data-light="img/summary.webp" data-dark="img/summary-dark.webp" width="1600" height="1000" loading="lazy" alt="The Summary page: chips for Problems now, Cost, Security and Readiness, then cards. Problems now lists three critical resources, Cost this month against last month and a budget it will pass, Readiness names a fixed-size node pool and two vCPU quotas running out, Security an NSG open to the internet on SSH."></a></figure>
   </article>
 
   <article class="feature flip">
@@ -109,12 +112,12 @@
     <div class="copy-col">
       <h3>Any resource: its health, what it depends on, what happened to it</h3>
       <p>Each resource has its own page with tabs for its overview, details, network, timeline and metrics. On an AKS cluster,
-        <strong>Nodes</strong> shows the pools, what's reserved and used, the pods that aren't ready, and Azure's own
-        events about the machines underneath, such as a node Azure asks to move by a date.</p>
+        <strong>Nodes</strong> starts with the nodes to look at: pods that aren't ready, or Azure's own events about the
+        machine underneath, such as a node Azure will move by a date. Then the pools, with what's reserved and used.</p>
       <p>Every page has its own address, so a bookmark or a link to a colleague opens the same page.</p>
       <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/resource.md#nodes-aks" target="_blank" rel="noopener">How the Nodes tab works</a>
     </div>
-    <figure class="shot"><a href="img/aks-nodes.webp" aria-label="Open the screenshot full size"><img src="img/aks-nodes.webp" data-light="img/aks-nodes.webp" data-dark="img/aks-nodes-dark.webp" width="1600" height="1000" loading="lazy" alt="An AKS cluster's Nodes tab: 41 nodes in 9 pools, 4 pods not ready on one node, a critical note that Azure asks for one node to be moved off its server in about 10 days, and the node pools table."></a></figure>
+    <figure class="shot"><a href="img/aks-nodes.webp" aria-label="Open the screenshot full size"><img src="img/aks-nodes.webp" data-light="img/aks-nodes.webp" data-dark="img/aks-nodes-dark.webp" width="1600" height="1000" loading="lazy" alt="An AKS cluster's Nodes tab: 41 nodes in 9 pools, then the two nodes to look at: a critical one that Azure moves to another server in about 10 days, and one with pods not ready, each with its CPU and memory reserved and used."></a></figure>
   </article>
 
   <article class="feature flip">
@@ -137,7 +140,7 @@
       <p>Export it as Markdown or PDF to share.</p>
       <a href="https://github.com/RafaelSonego/azure-health-console/blob/main/docs/features/readiness.md" target="_blank" rel="noopener">How Readiness works</a>
     </div>
-    <figure class="shot"><a href="img/readiness.webp" aria-label="Open the screenshot full size"><img src="img/readiness.webp" data-light="img/readiness.webp" data-dark="img/readiness-dark.webp" width="1600" height="1000" loading="lazy" alt="Pre-peak readiness: 6 findings would stop scaling, 5 are close to a limit, 8 have room to spare; Scaling headroom names a cluster with a pending pod and a fixed-size node pool, and vCPU quota three quotas the pools would run out of, each with its fix."></a></figure>
+    <figure class="shot"><a href="img/readiness.webp" aria-label="Open the screenshot full size"><img src="img/readiness.webp" data-light="img/readiness.webp" data-dark="img/readiness-dark.webp" width="1600" height="1000" loading="lazy" alt="Pre-peak readiness: 6 findings would stop scaling, 10 are close to a limit, 9 have room to spare; Scaling headroom names a cluster with a pending pod and a fixed-size node pool, and vCPU quota three quotas the pools would run out of, each with its fix."></a></figure>
   </article>
 </section>
 

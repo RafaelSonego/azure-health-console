@@ -3,7 +3,7 @@ with why it matters and the value to try, worked from this cluster's nodes. Sugg
 what was typed, and nothing here colours a resource."""
 from .aks_checks import fcpu, fmem
 from .capacity_advice import round_mem
-from .capacity_fit import surge_pods
+from .capacity_fit import rollout_pods
 from .capacity_plan import fits_on, node_shape
 
 HPA_LOW, HPA_HIGH, HPA_AIM = 50, 85, 70
@@ -122,7 +122,7 @@ def _size(model, spec, result):
 def _rollout(spec):
     rep, roll = spec["replicas"], spec["rollout"]
     pods = rep["count"] if rep["mode"] == "fixed" else rep["min"]
-    surge, down = surge_pods(roll["max_surge"], pods), surge_pods(roll["max_unavailable"], pods)
+    surge, down = rollout_pods(roll, pods)
     if surge == 0 and down == 0:
         return [_item("rollout", "Max surge 0 and max unavailable 0 can't roll out",
                       "Kubernetes refuses it: with no new pod beside the old and none allowed down, no pod can be replaced.",

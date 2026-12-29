@@ -4,13 +4,16 @@ CPU and memory over 7 and 30 days and its runtime's memory, from Container Insig
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 from ..arm import ArmError
+from ..times import from_iso
 from ..investigate.appinsights import kql_string
 from . import aks, aks_checks, appinsights, kube
 from .kube_yaml import yaml_of
 from .runtime_caps import heap_max_mib, memory_flags, runtime_cap
 from ..integrations.provider import sent as sent_queries
+from .sources import CONTAINER_INSIGHTS, ask_tool, azure_source, tool_label, tool_source
 from .workload_names import app_candidates, common_words, owner_regex, tokens
 
 EVENTS_SHOWN = 30
@@ -113,6 +116,15 @@ def containers(spec, usage):
                     "memory_flags": flags, "heap_max": heap, "runtime_cap": runtime_cap(c, mem_lim, flags), "mounts": mounts,
                     "notes": notes})
     return out
+
+
+def mark_kills(rows, kube_settings=None, now=None):
+    """Says on each row's `last_exit` whether it was a kill for memory (`oom`), and a `recent` one: in the window What's
+    wrong now counts them in. An older one is history."""
+    since = (now or datetime.now(timezone.utc)) - timedelta(hours=aks.look_back_defaults(kube_settings)["oomkilled"])
+    for last in filter(None, (r.get("last_exit") for r in rows)):
+        at = from_iso(last["at"])
+        last.update(oom=last["reason"] == "OOMKilled", recent=bool(at and at >= since))
 
 
 def pod_rows(pods, nodes, pod_metrics=(), node_metrics=()):
@@ -232,6 +244,7 @@ def read(client, cluster_id, namespace, kind, name, kube_settings=None):
                                 data["pod_metrics"], [], cfg=aks_checks.Thresholds.from_settings(kube_settings), include_system=True,
                                 hpas_read="hpas" not in failed)
     rows, spread = pod_rows(pods, data["nodes"], data["pod_metrics"], data["node_metrics"])
+    mark_kills(rows, kube_settings)
     return {"available": True, "source": k.source, "overview": _overview(kind, obj), "last_rollout": last_rollout(kind, name, data["replicasets"]),
             "hpa": hpa_decision(hpa) if hpa else None,
             "containers": containers(obj["spec"]["template"]["spec"], _usage(data["pod_metrics"], pods)),
@@ -302,26 +315,19 @@ def needed_requests(sizing, hpa):
     return out
 
 
-def _tool(call, label):
-    try:
-        return call(), ""
-    except Exception as error:  # the tool's own error or unreachable: said on the page, never fatal
-        return None, f"{label}: {str(error).splitlines()[0][:300]}"
-
-
 def history(client, workload, targets, source=None, can=(), app_names=None):
     """CPU and memory over 7 and 30 days (Container Insights, else the monitoring tool), the pod request each HPA target
     needs at the 30-day peak, and the app's runtime memory when the tool reports it. `targets` is {resource: %}."""
-    label = getattr(source, "label", "") or "The monitoring tool"
+    label = tool_label(source)
     cluster, namespace, kind, name = workload["cluster_id"], workload["namespace"], workload["kind"], workload["name"]
     usage, notes = usage_ci(client, cluster, namespace, kind, name), []
-    usage["source"] = "Container Insights"
+    usage.update(azure_source(CONTAINER_INSIGHTS, cluster))
     if not usage["found"] and source is not None and "workload usage" in can:
         notes.append(usage["reason"])
-        found, why = _tool(lambda: source.workload_usage(cluster.rstrip("/").split("/")[-1], namespace, kind, name), label)
+        found, why = ask_tool(source, lambda: source.workload_usage(cluster.rstrip("/").split("/")[-1], namespace, kind, name))
         if found:
             sent = sent_queries(label, found["queries"])
-            usage = {**found, "source": label, "queries": usage["queries"] + sent,
+            usage = {**found, **tool_source(source), "queries": usage["queries"] + sent,
                      "reason": "" if found["found"] else f"{label} has no CPU or memory for this workload in the last 30 days."}
         else:
             usage["reason"] = why
@@ -335,8 +341,8 @@ def history(client, workload, targets, source=None, can=(), app_names=None):
         if not app:
             runtime["reason"] = (f"No app in {label} has this workload's name, so its runtime memory can't be read.")
         else:
-            found, error = _tool(lambda: source.runtime_memory(app), label)
-            runtime = {"found": False, **(found or {}), "app": app, "why": why, "source": label,
+            found, error = ask_tool(source, lambda: source.runtime_memory(app))
+            runtime = {"found": False, **(found or {}), "app": app, "why": why, **tool_source(source),
                        "reason": error or ("" if (found or {}).get("found") else f"{label} reports no runtime memory for {app}"
                                            " (Java agents report heap; others may not).")}
             runtime["queries"] = sent_queries(label, (found or {}).get("queries"))

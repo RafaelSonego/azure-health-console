@@ -27,6 +27,8 @@ MAX_PAGES = 20
 TOP = 15
 SPIKE_FACTOR = 2.0           # a day at least twice the usual (median of the 7 days before)
 BUDGET_PARALLEL = 16         # budgets are plain reads, not Cost Management queries: 16 met no 429s at ~140 subs
+MIN_CHANGE = 1.0             # a change smaller than this is pennies: no spike (nor colour on the page, cost.js)
+SETTLING_DAYS = 2            # Azure is still filling in the latest days: the last full one is two days ago
 SPIKE_MIN_SHARE = 0.01       # and at least 1% of the subscription's usual day, so pennies don't spike
 ROLE = "Cost Management Reader or Reader on the subscription"
 COST_TYPES = {"actual": "ActualCost", "amortized": "AmortizedCost"}
@@ -110,19 +112,43 @@ def _currency(rows):
     return next((r.get("Currency") for r in rows if r.get("Currency")), "")
 
 
-def _sum(rows):
-    return sum(float(r.get("Cost") or 0) for r in rows)
-
-
 def _denied(error):
     return f"Costs aren't readable here: needs {ROLE}." if isinstance(error, AccessDenied) else \
         f"Azure Cost Management didn't answer: {str(error).splitlines()[0]}"
 
 
+def _full_day(today):
+    return today - timedelta(days=SETTLING_DAYS)
+
+
+def _full_through(up_to, today):
+    """This month's latest fully billed day of the month, or 0 in its first days, before it has one."""
+    full = _full_day(today)
+    return min(int(up_to[8:10]), full.day) if up_to and full >= today.replace(day=1) else 0
+
+
+def _compared_through(up_to, today):
+    """The day of the month both months are compared through: the latest fully billed one that last month has too."""
+    return min(_full_through(up_to, today), (today.replace(day=1) - timedelta(days=1)).day)
+
+
+def _same_days(costs, today, through):
+    """{date: cost} over the same fully billed days of this month and of last month."""
+    last = (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
+
+    def of(month):
+        return sum(c for d, c in costs.items() if d[:7] == month and int(d[8:10]) <= through)
+    return {"month_same_days": of(today.isoformat()[:7]), "last_month_same_days": of(last)}
+
+
+def _same_days_to(today, through):
+    return (today.replace(day=1) - timedelta(days=1)).replace(day=through).isoformat() if through else None
+
+
 def month_figures(daily, today, booked=None):
-    """From [{date, cost}] since the first of last month: this month so far, last month over the same days, all of
-    last month, and where this month is heading. Costs arrive a day or so late, so "so far" ends at the latest day with
-    data, and last month is compared up to the same day of the month. `booked` ([{date, cost}], the part that was
+    """From [{date, cost}] since the first of last month: this month so far, both months over the same fully
+    billed days, all of last month, and where this month is heading. Costs arrive a day or so late, so "so far" ends at
+    the latest day with data, and the comparison and the daily rate at the latest full one. `booked` ([{date, cost}], the part that was
     purchases or refunds) is counted once in the projection, never as a daily rate, and last month's purchases on
     later days are expected again (reservations are billed monthly on their purchase day)."""
     first = today.replace(day=1)
@@ -136,13 +162,14 @@ def month_figures(daily, today, booked=None):
     mtd = sum(d["cost"] for d in this)
     booked_now = sum(c for d, c in paid.items() if d[:7] == month)
     expected = sum(c for d, c in paid.items() if d[:7] == last and through < int(d[8:10]) <= days)
-    same_to = f"{last}-{min(through, previous.day):02d}" if through else None
-    return {"month_to_date": mtd, "up_to": up_to, "same_days_to": same_to,
-            "last_month_same_days": sum(d["cost"] for d in daily if d["date"][:7] == last and int(d["date"][8:10]) <= through),
+    compared, full = _compared_through(up_to, today), _full_through(up_to, today)
+    used = sum(d["cost"] - paid.get(d["date"], 0) for d in this if int(d["date"][8:10]) <= full)
+    return {"month_to_date": mtd, "up_to": up_to, "same_days_to": _same_days_to(today, compared),
+            **_same_days({d["date"]: d["cost"] for d in daily}, today, compared),
             "last_month": sum(d["cost"] for d in daily if d["date"][:7] == last),
             "booked": booked_now, "booked_days": [{"date": d, "cost": c} for d, c in sorted(paid.items()) if d[:7] == month and c],
             "booked_expected": expected,
-            "projected": booked_now + expected + (mtd - booked_now) / through * days if through else None}
+            "projected": booked_now + expected + used / full * days if full else None}
 
 
 def _last_days(costs, today):
@@ -299,8 +326,8 @@ def for_resource(client, resource_id, today=None, cost_type="actual"):
 # ---- the whole scope, from the store
 
 def _week_change(days, today):
-    """Last 7 days against the 7 before, ending two days ago (the latest days are still filling in)."""
-    end = today - timedelta(days=2)
+    """Last 7 days against the 7 before, ending on the latest full day."""
+    end = _full_day(today)
     recent = sum(days.get((end - timedelta(days=i)).isoformat(), 0) for i in range(7))
     before = sum(days.get((end - timedelta(days=i)).isoformat(), 0) for i in range(7, 14))
     return recent, before
@@ -309,10 +336,10 @@ def _week_change(days, today):
 def _spike(days, today, floor, factor=SPIKE_FACTOR):
     """The day two days ago against the median of the 7 before it, when it's at least SPIKE_FACTOR times that and
     above `floor`; None otherwise."""
-    day = today - timedelta(days=2)
+    day = _full_day(today)
     cost = days.get(day.isoformat(), 0)
     usual = statistics.median([days.get((day - timedelta(days=i)).isoformat(), 0) for i in range(1, 8)])
-    if cost - usual < max(floor, 1.0) or cost < usual * factor:
+    if cost - usual < max(floor, MIN_CHANGE) or cost < usual * factor:
         return None
     return {"date": day.isoformat(), "cost": cost, "usual": usual, "times": round(cost / usual, 1) if usual else None}
 
@@ -338,7 +365,7 @@ def budgets_for(client, subscriptions):
 
 def _subscription_result(sub, rows, today, spike_factor=SPIKE_FACTOR):
     """One subscription and its groups from rows {UsageDate, ResourceGroupName, Cost, Booked}: this month (whole, and
-    against the same days last month), the last 30 days, and the weekly change, spikes and trend on usage alone
+    its full days against the same days last month), the last 30 days, and the weekly change, spikes and trend on usage alone
     (Booked, a purchase or refund, isn't usage: a monthly reservation payment would read as a spike, then a drop)."""
     month = today.isoformat()[:7]
     totals, groups, paid, group_paid = {}, {}, {}, {}
@@ -356,14 +383,14 @@ def _subscription_result(sub, rows, today, spike_factor=SPIKE_FACTOR):
     usage_all = {d: c - paid.get(d, 0) for d, c in totals.items()}
     usual_day = statistics.median([c for d, c in usage_all.items() if d >= cutoff] or [0])
     up_to = max((d for d, c in totals.items() if c and d[:7] == month), default=None)
-    through = int(up_to[8:10]) if up_to else 0
+    through = _compared_through(up_to, today)
     last = (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
 
     def figures(days, booked):
         usage = {d: c - booked.get(d, 0) for d, c in days.items()}
         recent, before = _week_change(usage, today)
         return {"month_to_date": sum(c for d, c in days.items() if d[:7] == month),
-                "last_month_same_days": sum(c for d, c in days.items() if d[:7] == last and int(d[8:10]) <= through),
+                **_same_days(days, today, through),
                 "last_month": sum(c for d, c in days.items() if d[:7] == last),
                 "booked": sum(c for d, c in booked.items() if d[:7] == month),
                 "booked_days": sorted(d for d, c in booked.items() if d[:7] == month and c),
@@ -379,7 +406,7 @@ def _subscription_result(sub, rows, today, spike_factor=SPIKE_FACTOR):
         out_groups.append(row)
     return {"subscription_id": sub, **figures(totals, paid), "currency": _currency(rows), "groups": out_groups,
             "read_at": getattr(rows, "read_at", ""), "up_to": up_to,
-            "same_days_to": f"{last}-{min(through, (today.replace(day=1) - timedelta(days=1)).day):02d}" if through else None}
+            "same_days_to": _same_days_to(today, through)}
 
 
 def _entry_rows(entry, today):
@@ -588,11 +615,11 @@ def to_doc(result, sub_names=None):
     money = lambda v: f"{v:,.2f}"  # noqa: E731
     money_or = lambda v: "" if v is None else money(v)  # noqa: E731 (last month not read yet)
     subs = [[names.get(s["subscription_id"], s["subscription_id"]), money(s["month_to_date"]), money_or(s.get("last_month")),
-             money_or(s.get("last_month_same_days")),
+             money(s["month_same_days"]), money_or(s.get("last_month_same_days")),
              money(s.get("booked", 0)), money(s["last_30_days"]),
              money(s["last_7_days"]), money(s["previous_7_days"]), money(s["change"])] for s in result["subscriptions"]]
     groups = [[g["name"], names.get(g["subscription_id"], g["subscription_id"]), money(g["month_to_date"]),
-               money_or(g.get("last_month")), money_or(g.get("last_month_same_days")), money(g.get("booked", 0)),
+               money_or(g.get("last_month")), money(g["month_same_days"]), money_or(g.get("last_month_same_days")), money(g.get("booked", 0)),
                money(g["last_30_days"]), money(g["change"]),
                f"{money(g['spike']['cost'])} on {g['spike']['date']}" if g["spike"] else ""] for g in result["groups"]]
     cols = lambda *c: [f"{x} ({cur})" if cur and x not in ("Subscription", "Resource group", "Spike") else x for x in c]  # noqa: E731
@@ -601,8 +628,10 @@ def to_doc(result, sub_names=None):
                                           f"Azure's figures for the last day or two are still filling in.",
             "sections": [
                 {"heading": "By subscription", "rows": subs,
-                 "columns": cols("Subscription", "This month", "Last month", "Same days last month", "Purchases", "Last 30 days",
+                 "columns": cols("Subscription", "This month", "Last month", "This month, full days",
+                                 "Same days last month", "Purchases", "Last 30 days",
                                  "Last 7 days (usage)", "7 days before", "Change")},
                 {"heading": "By resource group", "rows": groups,
-                 "columns": cols("Resource group", "Subscription", "This month", "Last month", "Same days last month", "Purchases",
+                 "columns": cols("Resource group", "Subscription", "This month", "Last month", "This month, full days",
+                                 "Same days last month", "Purchases",
                                  "Last 30 days", "Change (usage)", "Spike")}]}

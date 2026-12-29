@@ -145,7 +145,7 @@ function renderServiceNow() {
       <td>${agoHtml(r.opened_at)}</td><td>${resourceChips(r.matches)}</td></tr>`).join("")}</tbody></table>`
       : snNote("incident", "") ? "" : `<p class="ok">✓ No active incidents${scopeOnly ? " name an Azure resource in scope" : " match these filters"}.</p>`}
     ` : ""}
-    ${on("change_request") ? `<h3>Changes: ${esc(snChangeSpan(data))} <span class="muted">(${changes.length})</span>${inSn(["change_request", "Open changes in ServiceNow"], ["change_closed", "Closed ones"])}</h3>
+    ${on("change_request") ? `<h3 id="sn-changes-list">Changes: ${esc(snChangeSpan(data))} <span class="muted">(${changes.length})</span>${inSn(["change_request", "Open changes in ServiceNow"], ["change_closed", "Closed ones"])}</h3>
     ${snNote("change_request", "Change requests")}${truncated("change_request", "open changes", "Changes: most records")}
     ${truncated("change_closed", "closed changes", "Changes: most records")}${hidden(data.changes, changes, "change(s)")}
     ${changes.length ? `<table class="data-table" data-list="sn-change">${snHead([["window", "When"], ["number", "Number"],
@@ -168,6 +168,9 @@ function renderServiceNow() {
     <p class="muted">Matching: an Azure resource ID on the record's configuration item is an exact match; a distinctive resource
       name in ${esc("the record's text")} is a name match; short or common names are only "possible". ⚠ CMDB marks records
       whose configuration item doesn't map the resource they name.</p>`;
+  const land = state.snLand && $(state.snLand);  // Triage's changes card opens on the changes
+  state.snLand = "";
+  if (land) scrollUnderPinned(land, 8, "auto");
 }
 
 function snEventTable(table, records) {
@@ -275,32 +278,33 @@ async function loadServiceNowCards(scope) {
   try {
     data = await api("api/servicenow", { params: { ...scopeParams(scope), connection: state.selected.servicenow || "" } });
   } catch (error) {
-    if (!error.signedOut) holder.innerHTML = `<h3>ServiceNow</h3>${noticeHtml(error)}`;
+    if (!error.signedOut) unreadCard(holder, "card-servicenow", "ServiceNow", noticeHtml(error));
     return;
   }
   if (token !== state.triageToken) return;
-  if (!data.available) { holder.innerHTML = `<h3>ServiceNow</h3>${snUnavailable(data)}`; return; }
+  if (!data.available) { unreadCard(holder, "card-servicenow", "ServiceNow", snUnavailable(data)); return; }
   const allUrgent = data.incidents;  // an open incident is a problem whatever its priority
   const allChanges = data.changes;  // in the connection's span: recent, in progress, scheduled
   const urgent = allUrgent.filter(namesResource);
   const changes = allChanges.filter(namesResource);
-  const others = (all, shown, what) => (all.length > shown.length ? `<p class="muted">+${all.length - shown.length} other ${what}
-    ${all.length - shown.length === 1 ? "doesn't" : "don't"} name anything in scope (ServiceNow tab).</p>` : "");
+  const others = (page, all, shown, what) => (all.length > shown.length ? `<p class="muted">+${all.length - shown.length} other ${what}
+    ${all.length - shown.length === 1 ? "doesn't" : "don't"} name anything in scope.</p>${shown.length ? "" : cardPageHtml(page)}` : "");
   const item = (r, extra, diag = { button: "", box: "" }) => cardRowHtml({ pill: extra, title: `<strong>${esc(r.number)}</strong> ${esc(r.title)}`,
     links: ` ${toolLinkIcon(r.url, "ServiceNow")}`, where: `${esc(r.group || "")}${r.matches.length ? " · " : ""}${resourceChips(r.matches, 3)}`,
     actions: [diag.button], after: diag.box });
-  const card = (key, title, desc, rows, tone, render, extra, note = "") => `<div class="card ${rows.length ? tone : note ? "unknown" : "clear"}" id="card-${key}">
+  const card = (key, title, desc, rows, tone, render, colour, extra, note = "") => `<div class="card ${rows.length ? tone : note ? "unknown" : "clear"}" id="card-${key}"${
+    rows.length > CARD_ITEMS ? cardCountAttrs(rows.filter((r) => colour(r) === "critical").length, rows.filter((r) => colour(r) === "warning").length) : ""}>
     <h3>${title}<span class="count">${rows.length}</span></h3><p class="desc">${desc}</p>${note ? noticeHtml(note) : ""}
-    ${rows.length ? cardListHtml(rows.map(render)) : note ? "" : '<p class="ok">✓ Nothing naming a resource in scope</p>'}${extra}</div>`;
+    ${rows.length ? cardListHtml(rows.slice(0, CARD_ITEMS).map(render), key) : note ? "" : '<p class="ok">✓ Nothing naming a resource in scope</p>'}${extra}</div>`;
   const via = ` <span class="muted">· ${esc(data.name)}</span>`;
   const on = (t) => !data.tables || data.tables.includes(t);
   holder.outerHTML = (on("incident") ? card("sn-incidents", `ServiceNow: open incidents${via}`, "Open incidents naming Azure resources in scope, highest priority first",
-    urgent, urgent.some((r) => snStatus(r.priority) === "critical") ? "critical" : "warning", (r) => item(r, snPill(r), diagQuickFor(r.matches)),
-    others(allUrgent, urgent, "open incident" + (allUrgent.length - urgent.length === 1 ? "" : "s")), (data.notes || {}).incident) : "")
+    urgent, urgent.some((r) => snStatus(r.priority) === "critical") ? "critical" : "warning", (r) => item(r, snPill(r), diagQuickFor(r.matches)), (r) => snStatus(r.priority),
+    others("sn-incidents", allUrgent, urgent, "open incident" + (allUrgent.length - urgent.length === 1 ? "" : "s")), (data.notes || {}).incident) : "")
     + (on("change_request") ? card("sn-changes", `ServiceNow: changes${via}`, `Change requests in ${snChangeSpan(data)} that name Azure resources in scope (often the cause)`,
       changes, changes.some((r) => ["in progress", "past its window"].includes(r.window)) ? "warning" : "info",
-      (r) => item(r, `${pillHtml(SN_CHANGE_TONE[r.window] || "info", r.window)}${r.start ? ` <span class="muted">${esc(dayTime(r.start))}</span>` : ""}`),
-      others(allChanges, changes, "change" + (allChanges.length - changes.length === 1 ? "" : "s")),
+      (r) => item(r, `${pillHtml(SN_CHANGE_TONE[r.window] || "info", r.window)}${r.start ? ` <span class="muted">${esc(dayTime(r.start))}</span>` : ""}`), (r) => SN_CHANGE_TONE[r.window],
+      others("sn-changes", allChanges, changes, "change" + (allChanges.length - changes.length === 1 ? "" : "s")),
       (data.notes || {}).change_request) : "");
 }
 

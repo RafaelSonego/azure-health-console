@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+from ..times import from_iso
 from . import aks_checks
 
 POD_TEMPLATE_HASH = re.compile(r"-[a-z0-9]{6,10}$")  # a ReplicaSet is <deployment>-<pod template hash>
@@ -34,15 +35,8 @@ def _owner_label(owner):
     return workload_of(kind, name)
 
 
-def _parse(moment):
-    try:
-        return datetime.fromisoformat(str(moment).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
 def is_leftover(row, now, leftover=LEFTOVER):
-    since = _parse(row.get("since")) if row.get("phase") == "Failed" else None
+    since = from_iso(row.get("since")) if row.get("phase") == "Failed" else None
     return bool(since and now - since > leftover)
 
 
@@ -65,7 +59,7 @@ def rollouts(objs, replicasets, in_scope, now, hours=24):
         if not sets:
             continue
         revision, newest = sets[-1]
-        at = _parse((newest.get("metadata") or {}).get("creationTimestamp"))
+        at = from_iso((newest.get("metadata") or {}).get("creationTimestamp"))
         if not at or now - at > timedelta(hours=hours):
             continue
         images = []

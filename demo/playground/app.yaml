@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: playground
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tickets-api
+  namespace: playground
+spec:
+  # No replicas: the HPA owns that number, and an apply here would fight it.
+  selector:
+    matchLabels: {app: tickets-api}
+  template:
+    metadata:
+      labels: {app: tickets-api}
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      containers:
+        - name: api
+          image: tickets-api:1.0
+          imagePullPolicy: Never
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /health, port: 8080}, periodSeconds: 5, timeoutSeconds: 3}
+          resources:
+            requests: {cpu: 250m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          env:
+            - name: NEW_RELIC_LICENSE_KEY
+              valueFrom: {secretKeyRef: {name: newrelic-license, key: licenseKey, optional: true}}
+            - {name: NEW_RELIC_APP_NAME, value: tickets-api}
+            - {name: NEW_RELIC_NO_CONFIG_FILE, value: "true"}
+            - {name: NEW_RELIC_LOG, value: stdout}
+            - {name: NEW_RELIC_LOG_LEVEL, value: warn}
+            # Not needed here, and each one is more data to send.
+            - {name: NEW_RELIC_DISTRIBUTED_TRACING_ENABLED, value: "false"}
+            - {name: NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED, value: "false"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tickets-api
+  namespace: playground
+spec:
+  selector: {app: tickets-api}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: tickets-api
+  namespace: playground
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: tickets-api}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tickets-load
+  namespace: playground
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: tickets-load}
+  template:
+    metadata:
+      labels: {app: tickets-load}
+    spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: apps}
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: load
+          image: tickets-api:1.0
+          imagePullPolicy: Never
+          command: ["node", "load.js"]
+          env: [{name: RATE, value: "3"}]
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}

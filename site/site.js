@@ -54,6 +54,27 @@
   }
   if (/Windows/i.test(navigator.userAgent)) document.getElementById("tab-win").click();
 
+  // PyPI's own counts, read as the page opens. shields.io, since pypistats.org doesn't answer other sites' pages;
+  // it has no total without mirrors, so that one is filled in when the page is built (daily).
+  const PERIODS = { dd: "Last day", dw: "Last week", dm: "Last month" };
+  const readDownloads = async (period) => {
+    const answer = await fetch(`https://img.shields.io/pypi/${period}/azure-health-console.json`,
+      { credentials: "omit", referrerPolicy: "no-referrer" });
+    const count = /^(\d[\d.]*[kMG]?)\/(day|week|month)$/.exec((await answer.json()).value);
+    if (!answer.ok || !count) throw new Error("no count");
+    return `<div><dt>${PERIODS[period]}</dt><dd>${count[1]}</dd></div>`;
+  };
+  const showDownloads = async () => {
+    const box = document.getElementById("downloads"), { label, total } = box.dataset;
+    const read = (await Promise.allSettled(Object.keys(PERIODS).map(readDownloads))).filter((r) => r.status === "fulfilled").map((r) => r.value);
+    if (total) read.push(`<div><dt>${label}</dt><dd>${total}</dd></div>`);
+    if (!read.length) return;  // no answer: the box stays hidden
+    box.innerHTML = `<p>Downloads from <a href="https://pypistats.org/packages/azure-health-console" target="_blank"
+      rel="noopener">PyPI</a>, updates included</p><dl>${read.join("")}</dl>`;
+    box.hidden = false;
+  };
+  showDownloads();
+
   for (const button of document.querySelectorAll(".copy")) {
     button.addEventListener("click", async () => {
       const text = button.parentElement.querySelector("code").textContent;

@@ -9,6 +9,7 @@ from ..arm import ArmError, kql_list
 from ..ids import RESOURCE_ID_PATTERN
 from ..explore import appinsights as ai
 from ..explore.appinsights import COMPONENT_ID, COMPONENT_TYPE
+from ..times import from_iso
 from .appinsights import AppInsightsSource
 from .source import WINDOWS, InvestigateError, TraceSource, parse_time  # noqa: F401  (the package's interface)
 
@@ -119,17 +120,10 @@ def recent_changes(client, resource_ids, window):
     subscriptions = sorted({i.split("/")[2] for i in wanted})
     rows = [_change_row(r) for r in client.query(query, subscriptions=subscriptions)]
     since = datetime.now(timezone.utc) - timedelta(hours=shown_hours)
-    inside = [r for r in rows if _when(r["at"]) and _when(r["at"]) >= since]
-    before = next((r for r in rows if _when(r["at"]) and _when(r["at"]) < since), None)
+    inside = [r for r in rows if from_iso(r["at"]) and from_iso(r["at"]) >= since]
+    before = next((r for r in rows if from_iso(r["at"]) and from_iso(r["at"]) < since), None)
     return {"rows": inside, "before": before, "query": query, "hours": shown_hours,
             "capped": hours + 1 > CHANGES_MAX_HOURS}
-
-
-def _when(text):
-    try:
-        return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
-    except ValueError:
-        return None
 
 
 def _short(value):

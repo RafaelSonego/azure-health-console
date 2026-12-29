@@ -4,8 +4,8 @@ One page per feature: what it shows, how you get there and back. Start with [Get
 How the console is built is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 - [Getting around](getting-around.md): the Scope bar, the tabs, View as (personas), search, and links with Back and Forward
-- [Summary](summary.md): problems, costs, security and readiness in a few lines, ready to copy, and the guides by role
 - [Triage](triage.md): what's wrong now across the scope: fired alerts, failed deployments, AKS, Azure's status, autoscale, exposure, subnets, App Insights and connected tools
+- [Summary](summary.md): problems, costs, security and readiness in a few lines, ready to copy, and the guides by role
 - [Investigate](investigate.md): one failing request end to end: the app, its failing operations, logs and changes at that time, down to its pod
 - [Security](security.md): exposure and configuration, Defender's vulnerabilities, and the access audit
 - [Cost](cost.md): what the scope costs, what moved or spiked, and what's billed while idle

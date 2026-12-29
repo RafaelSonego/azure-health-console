@@ -180,7 +180,16 @@ function choosePersona(name) {
   showView(p.home);
 }
 
+// The page the console opens on is the first tab; the others keep the menu's order.
+const menuItems = [...document.querySelector(".views").children];
+function homeTabFirst() {
+  const nav = document.querySelector(".views");
+  const home = menuItems.find((el) => el.dataset.view === personaHome()) || menuItems[0];
+  if (nav.firstElementChild !== home) nav.prepend(home, ...menuItems.filter((el) => el !== home));
+}
+
 function applyPersona() {
+  homeTabFirst();
   document.body.classList.toggle("persona-summary", personaDetail() === "summary");
   const more = $("menu-more");
   more.innerHTML = "";

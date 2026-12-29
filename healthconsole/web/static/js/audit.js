@@ -591,6 +591,19 @@ function securityTilesHtml(data, active = new Set()) {
   }).join("");
 }
 
+// Security on one area, from Summary's tiles or Triage's card (which counts the warnings only).
+function openSecurityArea(category, { warningsOnly = false } = {}) {
+  state.secCategories = new Set([category]);
+  if (warningsOnly) {
+    showEverything("sec-config");
+    state.secSeverities = new Set(["warning"]);
+    for (const box of $("sec-config").querySelectorAll("[data-sec-sev]")) box.checked = box.value === "warning";
+    syncFilterBars();
+  }
+  state.secSub = "config";
+  openRead("security", "secToken", renderSecurity);
+}
+
 function renderSecurity() {
   const data = state.security;
   if (!data) return;
@@ -651,7 +664,7 @@ function renderSecurity() {
     ${(data.risky_ports || []).length ? `<p class="muted rule">Ports that are a warning when open to the internet: ${esc(data.risky_ports.join(", "))} · ${settingLink("security.risky_ports", "change")}</p>` : ""}
     ${(data.errors || []).map((e) => noticeHtml(`Couldn't read ${e}`)).join("")}
     ${listHtml || `<p class="ok">✓ Nothing ${recent ? "created or changed in the last 14 days " : ""}matches what's picked.</p>`}
-    <details class="mon-query"><summary>Queries sent</summary>${queryBlock(data)}</details>`;
+    ${queriesSentHtml(data)}`;
 }
 
 $("sec-subtabs").addEventListener("click", (event) => {
@@ -762,7 +775,7 @@ async function loadVnet(id) {
   renderNetwork();
   const box = $("vnet-detail");
   box.innerHTML = loading("Reading the VNet and Azure's subnet usage…");
-  box.scrollIntoView({ behavior: "smooth", block: "start" });
+  scrollUnderPinned(box);
   try {
     const v = await api("api/network/vnet", { params: { id } });
     if (state.vnetId !== id) return;

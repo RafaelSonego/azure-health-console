@@ -21,20 +21,36 @@ function shareCell(x, unit, warn) {
 }
 // "canadacentral-2" reads "zone 2": the region is the cluster's anyway.
 const zoneText = (zone) => { const m = /-(\d+)$/.exec(zone || ""); return m ? `zone ${m[1]}` : zone || ""; };
-const NODE_PILL_TITLE = "The node's own conditions: ready, no disk, memory or process pressure, not cordoned, node image not too old. How full it is shows under CPU and Memory.";
+const NODE_PILL_TITLE = "The worst of everything on this row: the node's own conditions (ready, no pressure, not cordoned, node image not too old), the pods on it, its warning events and Azure's events. How full it is shows under CPU and Memory.";
 // A pod that isn't serving, the server's rule (`aks._not_ready`): a Failed one left over from long ago doesn't count.
 const podNotReady = (p) => !p.leftover && (["Pending", "Unknown", "Failed"].includes(p.phase) || (p.phase === "Running" && p.ready < p.containers));
 // Azure's own events about a node's VM (host-events, read after the list shows); one with a redeploy date still ahead.
 const hostAhead = (r) => (r.host || []).some((e) => e.deadline && !e.deadline_passed);
+// Azure had a problem with its VM and hasn't said it's healthy again (`recovered`, from vmss.py): after that it's only told.
+const hostOpen = (r) => (r.host || []).length > 0 && !r.hostRecovered;
 // A node to look at: its own conditions, a pod on it not serving, a warning event about it or its pods, or Azure's events.
 // Every pod the Overview counts: those on each node and those no node holds yet (Pending, not placed).
 const clusterPods = (data) => (data.nodes || []).flatMap((r) => r.pod_list || []).concat(data.unplaced || []).filter((p) => !p.leftover);
-const nodeAttention = (r) => r.problems.length > 0 || (r.pods && r.pods.not_ready > 0) || (r.events || []).length > 0 || (r.host || []).length > 0;
+const nodeAttention = (r) => r.problems.length > 0 || (r.pods && r.pods.not_ready > 0) || (r.events || []).length > 0 || hostOpen(r);
 const nodeRank = (r) => (hostAhead(r) ? 0 : { critical: 0, warning: 1 }[r.status]
-  ?? ((r.host || []).length ? 1.2 : r.pods && r.pods.not_ready ? 1.5 : (r.events || []).length ? 1.8 : 2));
-// Pools past the reserve rule (the Nodes tab's, from aks.pool_requests_percent) and pools the autoscaler can't grow.
-const poolsPastRule = (pools, warn) => pools.filter((p) => ["cpu", "mem"].some((key) => reserveTone(pctOf(p[`req_${key}`], p[`alloc_${key}`]), warn)));
-const poolAtMax = (p) => !!(p.profile && p.profile.autoscale && p.profile.max != null && p.nodes >= p.profile.max);
+  ?? (hostOpen(r) ? 1.2 : r.pods && r.pods.not_ready ? 1.5 : (r.events || []).length ? 1.8 : 2));
+// A node's label: the worst of everything its row says, so it's never green beside a problem.
+const nodeTone = (r) => (nodeRank(r) === 0 ? "critical" : nodeAttention(r) ? "warning" : r.status);
+const nodePill = (r) => pill(nodeTone(r), NODE_PILL_TITLE);
+const lookTone = (look) => (look.some((r) => nodeRank(r) === 0) ? "critical" : "warning");
+// The Nodes tab's badge: the same nodes as its "Nodes to look at", from Overview's read or the tab's own.
+function nodesBadge(rows, nodeId) {
+  const look = rows.filter(nodeAttention);
+  setTabBadge("nodes", look.length, lookTone(look),
+    { nodeId, title: `${fmt(look.length)} node${look.length === 1 ? "" : "s"} to look at` });
+}
+// Azure's own events (host-events) onto the nodes they're about.
+function joinHost(rows, host) {
+  for (const r of rows) {
+    const found = (host.nodes || {})[r.name.toLowerCase()] || {};
+    Object.assign(r, { host: found.events || [], hostRecovered: !!found.recovered });
+  }
+}
 // Workloads using more memory than they reserve, once each across pools (a DaemonSet is in every pool): the first
 // evicted or OOM-killed when a node fills.
 function overMemoryRows(byPool) {
@@ -48,13 +64,13 @@ function overMemoryRows(byPool) {
   }
   return [...seen.values()].sort((a, b) => b.memory / (b.memory_request || 1) - a.memory / (a.memory_request || 1));
 }
-// Why each flagged pool is flagged, with the workloads reserving most of it, then the over-memory list: one folded
+// What fills each pool past the reserve rule (yellow when it can't grow), with the workloads reserving most of it, then the over-memory list: one folded
 // section, closed, so Capacity opens as short as in 1.6.0.
 function poolWhyHtml(pools, byPool, warn) {
   const rule = Math.round(100 * (warn || 0.8));
   const names = { cpu: "CPU", mem: "memory" }, text = { cpu: coresText, mem: gibText };
   const usesOf = (used, req, fmtFn) => (used == null ? '<span class="muted">not read</span>'
-    : `${esc(fmtFn(used))}${req ? ` <span class="${used > req ? "txt-warning" : "muted"}">· ${pctOf(used, req)}% of it</span>` : ""}`);
+    : `${esc(fmtFn(used))}${req ? ` <span class="${used > req && fmtFn === gibText ? "txt-warning" : "muted"}">· ${pctOf(used, req)}% of it</span>` : ""}`);
   const reserversTable = (rows, first) => table(["Namespace", "Workload", "Pods", `Reserves ${names[first]}`, "Uses now",
     `Reserves ${names[first === "cpu" ? "mem" : "cpu"]}`, "Uses now"], rows.map((r) => {
     const [a, b] = first === "cpu" ? [["cpu_request", "cpu", coresText], ["memory_request", "memory", gibText]]
@@ -65,11 +81,11 @@ function poolWhyHtml(pools, byPool, warn) {
   }), "k-pool-why");
   const flaggedPools = pools.map((p) => {
     const w = (byPool || {})[p.pool] || {};
-    const flagged = ["cpu", "mem"].filter((key) => reserveTone(pctOf(p[`req_${key}`], p[`alloc_${key}`]), warn));
+    const flagged = poolPastRule(p, warn), tone = poolShort(p, warn).length ? "txt-warning" : "";
     const most = flagged.length ? w[flagged[0] === "cpu" ? "by_cpu" : "by_memory"] || [] : [];
     return flagged.length ? `<div class="pool-why"><p><strong>${esc(p.pool)}</strong>: pods reserve ${flagged.map((key) =>
-      `<span class="txt-warning">${pctOf(p[`req_${key}`], p[`alloc_${key}`])}% of its ${names[key]}</span> (${esc(text[key](p[`req_${key}`]))} of ${esc(text[key](p[`alloc_${key}`]))})`).join(" and ")},
-      over the ${rule}% rule.${most.length ? " Reserving most of it:" : ""}</p>${most.length ? reserversTable(most, flagged[0]) : ""}</div>` : "";
+      `<span class="${tone}">${pctOf(p[`req_${key}`], p[`alloc_${key}`])}% of its ${names[key]}</span> (${esc(text[key](p[`req_${key}`]))} of ${esc(text[key](p[`alloc_${key}`]))})`).join(" and ")},
+      over the ${rule}% rule${p.can_grow === true ? `, and it can grow to ${fmt(p.max_nodes)} nodes` : p.can_grow === false ? ", and it can't grow" : ""}.${most.length ? " Reserving most of it:" : ""}</p>${most.length ? reserversTable(most, flagged[0]) : ""}</div>` : "";
   }).filter(Boolean);
   const over = overMemoryRows(byPool);
   if (!flaggedPools.length && !over.length) return "";
@@ -80,8 +96,28 @@ function poolWhyHtml(pools, byPool, warn) {
       gibText(r.memory_request)]), "k-over-memory")}` : "";
   const counts = [flaggedPools.length ? `${fmt(flaggedPools.length)} pool${flaggedPools.length === 1 ? "" : "s"} over ${rule}% reserved` : "",
     over.length ? `${fmt(over.length)} workload${over.length === 1 ? "" : "s"} using more memory than ${over.length === 1 ? "it reserves" : "they reserve"}` : ""];
-  return `<details class="aks-part pool-why-part"><summary><strong>Why pools are flagged</strong>
-    <span class="muted">${counts.filter(Boolean).join(" · ")}</span> ${pill("warning")}</summary>${flaggedPools.join("")}${overHtml}</details>`;
+  return `<details class="aks-part pool-why-part"><summary><strong>What fills the pools</strong>
+    <span class="muted">${counts.filter(Boolean).join(" · ")}</span>${over.length || pools.some((p) => poolShort(p, warn).length) ? ` ${pill("warning")}` : ""}</summary>${flaggedPools.join("")}${overHtml}</details>`;
+}
+// A pool past the reserve rule says so in words: its nodes look fine because the rule is about room claimed, not use.
+function poolStoryHtml(pool, rows, warn) {
+  const share = (key) => pctOf(pool[`req_${key}`], pool[`alloc_${key}`]), names = { cpu: "CPU", mem: "memory" }, field = { cpu: "cpu", mem: "memory" };
+  const over = poolPastRule(pool, warn), short = poolShort(pool, warn).length > 0;
+  if (!over.length) return poolRuleHtml(warn);
+  const values = (key, what) => rows.map((r) => (r[field[key]] || {})[what]).filter((x) => x != null);
+  const range = (list) => { const low = Math.min(...list), high = Math.max(...list); return low === high ? `${low}%` : `${low}% to ${high}%`; };
+  const claimed = over.map((key) => `<strong>${share(key)}% of its ${names[key]}</strong>${values(key, "requested_pct").length > 1
+    ? ` (each node: ${range(values(key, "requested_pct"))})` : ""}`).join(" and ");
+  const used = over.filter((key) => values(key, "used_pct").length).map((key) => `${pctOf(pool[`used_${key}`], pool[`alloc_${key}`])}% of the ${names[key]}`);
+  const well = rows.length > 0 && rows.every((r) => nodeTone(r) === "healthy");
+  const next = pool.can_grow === true ? `it waits as Pending until the autoscaler adds a node, which takes minutes. The pool can grow from ${fmt(pool.nodes)} to ${fmt(pool.max_nodes)} nodes.`
+    : pool.can_grow === false ? `it stays Pending: this pool can't add nodes (${pool.profile && pool.profile.autoscale ? "it's at its maximum" : "its size is fixed"}).` : "it waits as Pending. Whether the pool can grow couldn't be read.";
+  return `<div class="explain" id="pool-story"><strong>${short ? "Why this pool is yellow: little room left for new pods."
+    : "Most of this pool's room is reserved, and it can still grow: nothing to do now."}</strong>
+    <p>Its pods have reserved ${claimed}, past the ${Math.round(100 * (warn || 0.8))}% rule (${settingLink("aks.pool_requests_percent", "change")}).
+      ${used.length ? `That's room claimed, not use: right now they use ${used.join(" and ")}. ` : ""}${well ? "The nodes themselves are healthy, so they show green below." : ""}</p>
+    <p>Pods already running aren't affected. If a new pod doesn't fit, ${next}</p>
+    <p><button type="button" class="link" data-glance="${esc(JSON.stringify({ tab: "workloads", sub: "capacity" }))}">See which workloads reserve the most ›</button></p></div>`;
 }
 // A node's name anywhere in Workloads: opens its page on the Nodes tab (its state, the pods running on it, its events).
 const nodeLinkHtml = (name) => (name ? `<button type="button" class="link" data-goto-nodes="${esc(JSON.stringify({ node: name }))}"
@@ -93,10 +129,10 @@ const nodesSub = (pick) => (pick.node ? { node: pick.node } : pick.pool ? { pool
 function nodesTableHtml(shown, data, fromInsights) {
   return `<table class="data-table nodes-table" data-list="nodes" data-nofilter><thead><tr><th>Node</th><th>State</th>
       ${fromInsights ? "" : "<th>CPU</th><th>Memory</th><th>Pods</th>"}<th>Versions</th><th>Created</th></tr></thead><tbody>${shown.map((r) => `
-    <tr class="clickable" data-node-name="${esc(r.name)}" title="Open this node's page"><td data-v="${esc(r.name)}">${(state.nodesFollowed || new Set()).has(r.name) ? `${FOLLOWED_HTML} ` : ""}${pill(r.status, NODE_PILL_TITLE)} <strong>${esc(r.name)}</strong>
+    <tr class="clickable" data-node-name="${esc(r.name)}" title="Open this node's page"><td data-v="${esc(r.name)}">${(state.nodesFollowed || new Set()).has(r.name) ? `${FOLLOWED_HTML} ` : ""}${nodePill(r)} <strong>${esc(r.name)}</strong>
         <div class="muted">${esc([r.pool, r.vm_size, zoneText(r.zone)].filter(Boolean).join(" · "))} ${poolModeHtml(r.mode)}</div></td>
       <td data-v="${(r.ready ? 0 : 100) + r.problems.length}">${r.ready ? "Ready" : '<span class="txt-critical">NotReady</span>'}${r.problems.filter((x) => !x.startsWith("NotReady")).map((x) => `<div class="txt-warning">${esc(x)}</div>`).join("")}
-        ${r.pods && r.pods.not_ready ? `<div class="txt-critical" title="The node itself is ${esc(r.status)}; pods on it are not">${fmt(r.pods.not_ready)} pod${r.pods.not_ready === 1 ? "" : "s"} on it not ready</div>` : ""}
+        ${r.pods && r.pods.not_ready ? `<div class="txt-critical">${fmt(r.pods.not_ready)} pod${r.pods.not_ready === 1 ? "" : "s"} on it not ready</div>` : ""}
         ${hostStateHtml(r)}
         ${(r.events || []).length ? `<div class="txt-warning" title="About the node or the pods on it">${fmt(r.events.length)} warning event${r.events.length === 1 ? "" : "s"}, last ${esc(hoursText(data.events_hours || 1))}</div>` : ""}
         ${r.taints && r.taints.length ? `<div class="muted">${r.taints.length} taint(s)</div>` : ""}</td>
@@ -106,7 +142,7 @@ function nodesTableHtml(shown, data, fromInsights) {
       <td class="nowrap" data-v="${r.age_days ?? ""}">${r.age_days != null ? `${r.age_days} days ago` : r.last_seen ? `seen ${esc(new Date(r.last_seen).toLocaleTimeString())}` : "–"}</td></tr>`).join("")}</tbody></table>`;
 }
 
-// Nodes' pages, from state.subPage: the tab (pools, then the nodes to look at), {list: "all"} every node, {pool} one
+// Nodes' pages, from state.subPage: the tab (the nodes to look at, then the pools), {list: "all"} every node, {pool} one
 // pool and its nodes, {node} one node with what runs on it, its events and Azure's.
 async function tabNodes(node, body) {
   const data = await exploreGet("nodes", node);
@@ -135,6 +171,7 @@ async function tabNodes(node, body) {
     $("nodes-problems").addEventListener("change", ctx.draw);
   }
   ctx.draw();
+  nodesBadge(rows, node.id);
   landOnSub(body);
   joinHostEvents(ctx);
   fillPimHints(body);
@@ -149,15 +186,19 @@ function nodesTrail({ page, sub, picked }) {
       : [...(picked && picked.pool ? [crumb(nodesPoolLabel(picked.pool), { pool: picked.pool })] : []), { label: sub.node }])];
 }
 
+// Drawn again once Azure's events are in; `story`: a pool's own page also says why its room is short.
+const nodesPoolsHtml = (pools, rows, data, story = false) => (story ? poolStoryHtml(pools[0], rows.filter((r) => r.pool === pools[0].pool), data.pool_requests_warn) : "")
+  + poolsTable(pools, rows.some((r) => r.cpu && r.cpu.used_pct != null), data.pool_requests_warn, rows);
+
 function nodesHeadHtml({ page, rows, pools, data, fromInsights, node, sub, pool, picked }) {
   if (page === "tab") return nodesTabHtml(rows, pools, data, fromInsights, node);
   if (page === "all") return `<h4>All ${fmt(rows.length)} nodes ${kubeHowButton("nodes-list")}</h4>`;
   if (page === "pool") {
-    return pool ? `<h4>${esc(nodesPoolLabel(pool.pool))} ${kubeHowButton("nodes-pools")}</h4>${fromInsights ? "" : poolRuleHtml(data.pool_requests_warn)}
-      <div>${poolsTable([pool], rows.some((r) => r.cpu && r.cpu.used_pct != null), data.pool_requests_warn)}</div><h4 id="pool-nodes">Its nodes</h4>`
+    return pool ? `<h4>${esc(nodesPoolLabel(pool.pool))} ${kubeHowButton("nodes-pools")}</h4>
+      <div id="nodes-pools">${nodesPoolsHtml([pool], rows, data, !fromInsights)}</div><h4 id="pool-nodes">Its nodes</h4>`
       : `<p class="muted">No pool named <strong>${esc(sub.pool)}</strong> in this cluster now.</p>`;
   }
-  return picked ? `<h4>${esc(picked.name)} ${pill(picked.status, NODE_PILL_TITLE)}</h4>`
+  return picked ? `<h4>${esc(picked.name)} <span id="node-pill">${nodePill(picked)}</span></h4>`
     : `<p class="muted"><strong>${esc(sub.node)}</strong> isn't in this cluster now: a pool may have replaced it. Its events from Azure, if any, are on ${subLinkHtml("the Nodes tab", "nodes", {})}.</p>`;
 }
 
@@ -182,10 +223,16 @@ function drawNodes({ page, rows, sub, picked, filters, data, fromInsights }) {
   const shown = (page === "tab" ? rows.filter(nodeAttention) : page === "pool" ? rows.filter((r) => r.pool === sub.pool) : page === "node" ? (picked ? [picked] : []) : rows)
     .filter((r) => (!only || nodeAttention(r))
       && words.every((w) => `${r.name} ${r.pool} ${r.vm_size} ${r.zone} ${zoneText(r.zone)} ${r.kubelet} ${r.node_image || ""}`.toLowerCase().includes(w)));
+  if (page === "tab" && $("nodes-look")) $("nodes-look").textContent = shown.length ? fmt(shown.length) : "";  // Azure's events can add one
   box.innerHTML = shown.length ? nodesTableHtml(shown, data, fromInsights)
     : page === "tab" ? `<p><span class="ok">✓ No node needs a look</span> <span class="muted">(its own state, the pods on it, its events and Azure's)</span></p>`
     : page === "node" ? "" : '<p class="muted">No node matches.</p>';
-  if (picked) $("node-page").innerHTML = nodeDetailHtml(picked, data);
+  const section = page === "tab" && box.closest("section.section");
+  if (section) sectionTone(section);  // its edge follows the rows, Azure's events included
+  if (picked) {
+    $("node-page").innerHTML = nodeDetailHtml(picked, data);
+    if ($("node-pill")) $("node-pill").innerHTML = nodePill(picked);
+  }
   else if (state.nodesLast && box.querySelector) markCameFrom(box, box.querySelector(`tr[data-node-name="${CSS.escape(state.nodesLast)}"]`));  // Back outlines it (router)
 }
 
@@ -216,13 +263,15 @@ function nodesPageClick(event, { node, page, sub, draw }) {
 }
 
 // Azure's events about the nodes' VMs are their own read: the page shows first, then they join it.
-function joinHostEvents({ node, rows, data, page, draw }) {
+function joinHostEvents({ node, rows, data, page, pools, pool, fromInsights, draw }) {
   exploreGet("host-events", node).then((host) => {
     if (!$("nodes-host") || !state.exploreNode || state.exploreNode.id !== node.id) return;
-    for (const r of rows) r.host = ((host.nodes || {})[r.name.toLowerCase()] || {}).events || [];
+    joinHost(rows, host);
+    nodesBadge(rows, node.id);
     data.host = host;
     if (page === "tab") $("nodes-host").outerHTML = hostSummaryHtml(host, rows);
     if (!rows.some((r) => r.host.length)) return;
+    if ($("nodes-pools")) $("nodes-pools").innerHTML = nodesPoolsHtml(pool ? [pool] : pools, rows, data, !!pool && !fromInsights);
     rows.sort((a, b) => nodeRank(a) - nodeRank(b));
     draw();
   }).catch((error) => {
@@ -230,152 +279,165 @@ function joinHostEvents({ node, rows, data, page, draw }) {
   });
 }
 
-// The Nodes tab itself: how the nodes are, Azure's events about them, the pools, then only the nodes to look at.
+// The Nodes tab itself: how the nodes are, only the nodes to look at, then Azure's events about them and the pools.
 function nodesTabHtml(rows, pools, data, fromInsights, node) {
   const count = (f) => rows.filter(f).length;
-  const notReady = count((r) => !r.ready), cordoned = count((r) => r.unschedulable), problems = count(nodeAttention);
+  const notReady = count((r) => !r.ready), cordoned = count((r) => r.unschedulable);
   const podsNotReady = rows.reduce((n, r) => n + ((r.pods && r.pods.not_ready) || 0), 0), podNodes = count((r) => r.pods && r.pods.not_ready);
   return `<p><strong>${rows.length} node(s)</strong>${pools.length ? ` in ${pools.length} pool(s)` : ""} ·
       ${notReady ? `${pill("critical")} ${notReady} not ready` : podsNotReady ? "every node Ready" : '<span class="ok">✓ every node Ready</span>'}
       ${cordoned ? ` · ${pill("warning")} ${cordoned} cordoned` : ""}
       ${podsNotReady ? ` · ${pill("critical")} ${fmt(podsNotReady)} pod${podsNotReady === 1 ? "" : "s"} on them not ready (on ${podNodes} node${podNodes === 1 ? "" : "s"})` : ""}
       ${data.via ? `<br><span class="muted" title="${esc(`via ${data.via}`)}">read from the Kubernetes API</span>` : ""}</p>
-    <div id="nodes-host">${loading("Reading Azure's own events about each node's virtual machine…")}</div>
     ${unreadableHtml(data.unreadable, node.id)}
-    ${pools.length ? `<h4>Node pools ${kubeHowButton("nodes-pools")}</h4>${fromInsights ? "" : `<details class="explain-fold"><summary>What Reserved and Used mean</summary>${reservedExplainHtml()}</details>${poolRuleHtml(data.pool_requests_warn)}`}
-      <div id="nodes-pools">${poolsTable(pools, rows.some((r) => r.cpu && r.cpu.used_pct != null), data.pool_requests_warn)}</div>
-      <p class="muted">Click a pool's nodes for its page. Why a pool is flagged, the workloads reserving most of it and those using more memory than they reserve:
-        <button type="button" class="link" data-glance="${esc(JSON.stringify({ tab: "workloads", sub: "capacity" }))}">Workloads › Capacity</button></p>` : ""}
-    <h4>${problems ? `Nodes to look at (${fmt(problems)})` : "Nodes to look at"} ${kubeHowButton("nodes-list")}</h4>
+    <h4>Nodes to look at ${kubeHowButton("nodes-list")} <span class="section-source" id="nodes-look"></span></h4>
     <div id="nodes-table"></div>
-    <p>${subLinkHtml(`All ${fmt(rows.length)} nodes ›`, "nodes", { list: "all" }, { title: "Every node, with a filter" })}</p>`;
+    <p>${subLinkHtml(`All ${fmt(rows.length)} nodes ›`, "nodes", { list: "all" }, { title: "Every node, with a filter" })}</p>
+    <h4>What Azure says about the nodes</h4>
+    <div id="nodes-host">${loading("Reading Azure's own events about each node's virtual machine…")}</div>
+    ${pools.length ? `<h4>Node pools ${kubeHowButton("nodes-pools")}</h4>${fromInsights ? "" : `<details class="explain-fold"><summary>What Reserved and Used mean</summary>${reservedExplainHtml()}</details>${poolRuleHtml(data.pool_requests_warn)}`}
+      <div id="nodes-pools">${nodesPoolsHtml(pools, rows, data)}</div>
+      <p class="muted">Click a pool's nodes for its page. The workloads reserving most of a pool, and those using more memory than they reserve:
+        <button type="button" class="link" data-glance="${esc(JSON.stringify({ tab: "workloads", sub: "capacity" }))}">Workloads › Capacity</button></p>` : ""}`;
 }
 
-// ------------------------------------------------------------------ the cluster now (AKS Overview)
-// Where to start on a cluster's page, ordered by impact: 1 nodes (a bad one takes every pod on it), 2 the pods,
-// 3 room to grow. Counts only, each opening the tab that explains it. Shares the Nodes tab's read (one per refresh).
+// ------------------------------------------------------------------ what needs attention in a cluster (AKS Overview)
+// One list in Needs attention: red first, then nodes (a bad one takes every pod on it), pods, capacity. Each finding is
+// {status, area, text, what, target}, opening the tab that explains it. Shares the Nodes tab's read (one per refresh).
 const NODE_PRESSURES = ["MemoryPressure", "DiskPressure", "PIDPressure"];
 const STUCK_REASONS = /CrashLoopBackOff|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError/;
+const podStuck = (p) => STUCK_REASONS.test(p.reason || "");
+const [IN_NODES, IN_PODS, IN_CAPACITY] = [0, 1, 2];
+const TO_NODES = { tab: "nodes", problems: true }, TO_PROBLEMS = { tab: "workloads", sub: "problems" }, TO_CAPACITY = { tab: "workloads", sub: "capacity" };
 
-async function renderAksGlance(node) {
+async function renderClusterAttention(node) {
+  const here = () => $("ov-cluster") && state.exploreNode && state.exploreNode.id === node.id;
   const data = await exploreGet("nodes", node).catch((error) => ({ available: false, reason: error.message }));
-  const box = $("aks-glance");
-  if (!box || !state.exploreNode || state.exploreNode.id !== node.id) return;
-  box.innerHTML = aksGlanceHtml(data);
-  // What's critical in the strip is also in Needs attention, so the two never disagree.
-  const slot = $("ov-cluster"), rows = aksCriticalRows(data);
-  const attention = (list) => {
-    if (!slot || !list.length) return;
-    slot.insertAdjacentHTML("beforeend", list.map(([text, what, target, status = "critical"]) => `<div class="attn-row">${pill(status)}<div class="attn-text">
-      <strong><button type="button" class="link" data-glance="${esc(JSON.stringify(target))}">${esc(text)}</button></strong>
-      <div class="muted">${esc(what)}</div></div></div>`).join(""));
-    signalsNoneNote();
-  };
-  const trouble = (status) => {  // pods named one by one: the first few, then how many more
-    const found = rows.filter((r) => r[3] === status), more = found.length - FINDINGS_SHOWN;
-    return [...found.slice(0, FINDINGS_SHOWN), ...(more > 0 ? [[`${fmt(more)} more like ${more === 1 ? "it" : "these"}`, "All on Workloads", { tab: "workloads", sub: "problems" }, status]] : [])];
-  };
-  attention([...rows.filter((r) => !r[3]), ...trouble("critical"), ...trouble("warning")]);
-  const onWorkloads = rows.filter(([, , target]) => target.tab === "workloads").map(([, , , status = "critical"]) => ({ status }));
-  setTabBadge("workloads", onWorkloads.length, badgeTone(onWorkloads), { nodeId: node.id, title: `${onWorkloads.length} thing${onWorkloads.length === 1 ? "" : "s"} wrong now on this tab` });
-  // Azure's own events about the node VMs: their own read after the strip shows (the Nodes tab reuses it).
+  if (!here()) return;
+  const seen = troubledNow(data), read = workloadsReadFor(node.id), known = read && read.count ? read : seen;
+  const found = clusterFindings(data, read && read.count > seen.count ? read : null);
+  drawClusterAttention(found, data, null);
+  workloadsBadge(known.count, known.tone, node.id);
+  nodesBadge(data.nodes || [], node.id);
+  // Azure's own events about the node VMs: their own read after the list shows (the Nodes tab reuses it).
   const host = await exploreGet("host-events", node).catch((error) => ({ available: false, reason: error.message }));
-  if (!$("aks-glance-host") || !state.exploreNode || state.exploreNode.id !== node.id) return;
-  $("aks-glance-host").outerHTML = hostGlanceHtml(host);
-  attention(hostCriticalRows(host));
+  if (!here()) return;
+  joinHost(data.nodes || [], host);
+  nodesBadge(data.nodes || [], node.id);
+  drawClusterAttention([...found, ...hostFindings(host)], data, host);
+}
+
+// `host` is null until Azure's events are read. "Nothing needs attention" shows only once everything was read and is fine.
+function drawClusterAttention(found, data, host) {
+  $("ov-cluster-fine").innerHTML = clusterFineHtml(data, host);
+  $("ov-cluster").innerHTML = clusterFindingsHtml(found) + (host ? "" : loading("Reading Azure's own events about the nodes' virtual machines…"));
+  $("ov-cluster-notes").innerHTML = clusterNotesHtml(data, host);
+  const all = data.available && data.source === "kubernetes" && (!host || (host.available && !host.failed));
+  if (found.length || !all) signalsNoneNote();
+  else if (host && $("ov-ok")) $("ov-ok").classList.remove("hidden");
+}
+
+function clusterFindingsHtml(found) {
+  const go = (target, text) => `<button type="button" class="link" data-glance="${esc(JSON.stringify(target))}">${text}</button>`;
+  return [...found].sort((a, b) => SIGNAL_ORDER[a.status] - SIGNAL_ORDER[b.status] || a.area - b.area)
+    .map((f) => attnRowHtml(f.status, go(f.target, `${esc(f.text)}${f.due ? ` by ${dueHtml(f.due)}` : ""}`),
+      `${esc(f.what)}${f.also ? ` · ${go(f.also.target, esc(f.also.text))}` : ""}`)).join("");
+}
+
+// What the nodes read shows wrong, each thing once; `read` is the Workloads tab's own count when it found more.
+function clusterFindings(data, read = null) {
+  if (!data.available) return [];
+  const rows = data.nodes || [], warn = data.pool_requests_warn;
+  const nodes = (status, bad, text) => bad.length && { status, area: IN_NODES, text, what: namesText(bad.map((r) => r.name), 3),
+    target: bad.length === 1 ? { tab: "nodes", node: bad[0].name } : TO_NODES };
+  const notReady = rows.filter((r) => !r.ready), pressed = rows.filter((r) => r.problems.some((p) => NODE_PRESSURES.includes(p)));
+  const cordoned = rows.filter((r) => r.unschedulable), warned = rows.filter((r) => (r.events || []).length);
+  const found = [
+    nodes("critical", notReady, `${fmt(notReady.length)} of ${plural(rows.length, "node")} not ready`),
+    nodes("warning", pressed, `${plural(pressed.length, "node")} under memory, disk or process pressure`),
+    nodes("warning", cordoned, `${plural(cordoned.length, "node")} cordoned (no new pods)`),
+    nodes("warning", warned, `${plural(warned.length, "node")} with warning events, last ${hoursText(data.events_hours || 1)}`)];
+  if (data.source !== "kubernetes") return found.filter(Boolean);  // pods and pools need the Kubernetes API
+  const pods = clusterPods(data), bad = pods.filter((p) => podNotReady(p) || podStuck(p)), onNodes = rows.filter((r) => r.pods && r.pods.not_ready).length;
+  const stuck = bad.filter(podStuck).length, pending = bad.filter((p) => p.phase === "Pending" && !podStuck(p)).length;
+  const kinds = [stuck && `${fmt(stuck)} crash-looping or unable to start`, pending && `${fmt(pending)} Pending (not placed or not started)`].filter(Boolean);
+  const short = (data.pools || []).filter((p) => poolShort(p, warn).length), over = overMemoryRows(data.pool_workloads);
+  return [...found,
+    bad.length && { status: "critical", area: IN_PODS, text: `${fmt(bad.length)} of ${plural(pods.length, "pod")} not ready`,
+      what: kinds.join(" · ") || "Running, but not answering their readiness check", target: TO_PROBLEMS,
+      also: onNodes ? { text: `on ${plural(onNodes, "node")} ›`, target: TO_NODES } : null },
+    read && { status: read.tone, area: IN_PODS, text: `${plural(read.count, "workload")} with problems`,
+      what: "Workloads › What's wrong now, which also reads restarts, kills and events", target: TO_PROBLEMS },
+    ...["critical", "warning"].flatMap((status) => troubleFindings(data.pod_trouble || [], status)),
+    short.length && { status: "warning", area: IN_CAPACITY, target: TO_CAPACITY, what: namesText(short.map((p) => p.pool), 3),
+      text: `${plural(short.length, "pool")} over ${Math.round(100 * (warn || 0.8))}% reserved${short.every((p) => p.can_grow === false) ? " that can't grow" : ""}` },
+    over.length && { status: "warning", area: IN_CAPACITY, target: TO_CAPACITY, what: namesText(over.map((r) => `${r.namespace} / ${r.workload.split("/").pop()}`), 3),
+      text: over.length === 1 ? "1 workload using more memory than it reserves" : `${fmt(over.length)} workloads using more memory than they reserve` },
+  ].filter(Boolean);
+}
+
+// Pods in trouble by name (red at a limit, yellow when the HPA's average hides them): the first few, then how many more.
+function troubleFindings(trouble, status) {
+  const all = trouble.filter((f) => SEVERITY_STATUS[f.severity] === status), more = all.length - FINDINGS_SHOWN;
+  return [...all.slice(0, FINDINGS_SHOWN).map((f) => ({ status, area: IN_PODS, text: `${f.namespace} / ${f.workload.split("/")[1]}: ${f.problem}`, what: f.why, target: TO_PROBLEMS })),
+    ...(more > 0 ? [{ status, area: IN_PODS, text: `${fmt(more)} more like ${more === 1 ? "it" : "these"}`, what: "All on Workloads", target: TO_PROBLEMS }] : [])];
 }
 
 // Nodes Azure will move off a failing server, with the date: what to act on before Azure restarts them.
 const hostAheadNodes = (host) => Object.entries(host.nodes || {}).filter(([, v]) => !v.gone && v.events.some((e) => e.deadline && !e.deadline_passed));
-function hostCriticalRows(host) {
-  return hostAheadNodes(host).map(([name]) => [`Azure will move ${name} off a failing server`, "Azure's own events about the node's virtual machine",
-    { tab: "nodes", node: name }]);
-}
-
-// The strip's row under Nodes: what Azure itself said about the node VMs (a failing host, a redeploy), replaced nodes too.
-function hostGlanceHtml(host) {
-  const row = (status, body) => `<div class="glance-row" id="aks-glance-host"><span class="glance-num"></span>${pill(status)}<strong>Node VMs</strong><span>${body}</span></div>`;
-  if (!host.available) return row("unknown", `<span class="muted">Azure's events about the node virtual machines couldn't be read: ${esc(host.reason || "")}</span>`);
-  const nodes = Object.entries(host.nodes || {}), ahead = hostAheadNodes(host);
-  const other = nodes.filter(([, v]) => !v.gone).length - ahead.length, gone = nodes.filter(([, v]) => v.gone).length;
-  const go = (tone, text, target) => `<button type="button" class="link glance-n txt-${tone}" data-glance="${esc(JSON.stringify(target))}">${text}</button>`;
-  const items = [
-    ...ahead.map(([name, v]) => go("critical", `Azure moves <strong>${esc(name)}</strong> off a failing server by ${dueHtml(v.events.find((e) => e.deadline && !e.deadline_passed).deadline)}`,
-      { tab: "nodes", node: name })),
-    other > 0 && go("warning", `${fmt(other)} node${other === 1 ? "" : "s"} Azure reported problems with`, { tab: "nodes", problems: true }),
-    gone > 0 && go("warning", `${fmt(gone)} node${gone === 1 ? "" : "s"} replaced after Azure's events`, { tab: "nodes" }),
-  ].filter(Boolean);
-  const when = ` <span class="muted">· from Azure, last ${fmt(host.days || 30)} days${host.failed ? ` · ${fmt(host.failed)} node${host.failed === 1 ? "" : "s"} couldn't be read` : ""}</span>`;
-  if (!items.length) return row(host.failed ? "unknown" : "healthy", `${host.failed ? '<span class="muted">Azure reported no problem for the nodes read</span>'
-    : '<span class="ok">✓ Azure reported no problem with any node\'s virtual machine</span>'}${when}`);
-  return row(ahead.length ? "critical" : "warning", `${items.join(" · ")}${when}`);
-}
-
-// The strip's critical counts, then the pods in trouble by name (red at a limit, yellow when the HPA's average hides
-// them), as Needs attention rows: [text, from where, the tab that explains it, the colour of a named one].
-function aksCriticalRows(data) {
-  if (!data.available || data.source !== "kubernetes") return [];
-  const rows = data.nodes || [], pods = clusterPods(data);
-  const notReadyNodes = rows.filter((r) => !r.ready).length;
-  const notReady = pods.filter(podNotReady).length;
-  const pending = pods.filter((p) => p.phase === "Pending").length, stuck = pods.filter((p) => STUCK_REASONS.test(p.reason || "")).length;
-  const from = "The cluster now, from the Kubernetes API";
+function hostFindings(host) {
+  const ahead = hostAheadNodes(host), named = new Set(ahead.map(([name]) => name)), more = ahead.length - FINDINGS_SHOWN;
+  const other = Object.entries(host.nodes || {}).filter(([name, v]) => !v.gone && !v.recovered && !named.has(name)).map(([name]) => name);
+  const what = "Azure's own events about the node's virtual machine", row = (status, text, target, says = what) => ({ status, area: IN_NODES, text, what: says, target });
   return [
-    notReadyNodes && [`${fmt(notReadyNodes)} of ${fmt(rows.length)} nodes not ready`, from, { tab: "nodes", problems: true }],
-    notReady && [`${fmt(notReady)} of ${fmt(pods.length)} pods not ready`, from, { tab: "workloads", sub: "problems" }],
-    pending && [`${fmt(pending)} pod${pending === 1 ? "" : "s"} Pending (not placed or not started)`, from, { tab: "workloads", sub: "problems" }],
-    stuck && [`${fmt(stuck)} pod${stuck === 1 ? "" : "s"} crash-looping or unable to start`, from, { tab: "workloads", sub: "problems" }],
-    ...(data.pod_trouble || []).map((f) => [`${f.namespace} / ${f.workload.split("/")[1]}: ${f.problem}`, f.why, { tab: "workloads", sub: "problems" },
-      SEVERITY_STATUS[f.severity]]),
+    ...ahead.slice(0, FINDINGS_SHOWN).map(([name, v]) => ({ ...row("critical", `Azure will move ${name} off a failing server`, { tab: "nodes", node: name }),
+      due: v.events.find((e) => e.deadline && !e.deadline_passed).deadline })),
+    more > 0 && row("critical", `Azure will move ${fmt(more)} more node${more === 1 ? "" : "s"}`, TO_NODES, "All on Nodes"),
+    other.length && row("warning", `${plural(other.length, "node")} Azure reported problems with, last ${fmt(host.days || 30)} days`,
+      other.length === 1 ? { tab: "nodes", node: other[0] } : TO_NODES, `${namesText(other, 3)} · ${what}`),
   ].filter(Boolean);
 }
 
-const HOST_GLANCE_LOADING = '<div class="glance-row" id="aks-glance-host"><span class="glance-num"></span><span></span><strong>Node VMs</strong><span class="muted">reading Azure\'s own events about them…</span></div>';
-function aksGlanceHtml(data) {
-  const head = '<h4>The cluster now <span class="muted">· start here: nodes first, since a bad node takes every pod on it</span></h4>';
-  if (!data.available) return `${head}<p class="muted">The nodes couldn't be read: ${esc(data.reason || "")} The Nodes and Workloads tabs say what's missing and the role it needs.</p>${HOST_GLANCE_LOADING}`;
-  const rows = data.nodes || [], api = data.source === "kubernetes", warn = data.pool_requests_warn, pools = data.pools || [];
-  const count = (f) => rows.filter(f).length;
-  const go = (n, tone, text, target) => (n ? `<button type="button" class="link glance-n txt-${tone}" data-glance="${esc(JSON.stringify(target))}">${fmt(n)} ${text}</button>` : "");
-  const line = (num, title, items, fine, more = "") => {
-    const shown = items.filter(([html]) => html);
-    const worst = shown.some(([, tone]) => tone === "critical") ? "critical" : shown.length ? "warning" : "healthy";
-    return `<div class="glance-row"><span class="glance-num">${num}</span>${pill(worst)}<strong>${title}</strong>
-      <span>${shown.length ? shown.map(([html]) => html).join(" · ") : `<span class="ok">✓ ${fine}</span>`}${more}</span></div>`;
-  };
-  const toNodes = { tab: "nodes", problems: true };
-  const nodesLine = line("1", "Nodes", [
-    [go(count((r) => !r.ready), "critical", `of ${fmt(rows.length)} not ready`, toNodes), "critical"],
-    [go(count((r) => r.problems.some((p) => NODE_PRESSURES.includes(p))), "warning", "under memory, disk or process pressure", toNodes), "warning"],
-    [go(count((r) => r.unschedulable), "warning", "cordoned (no new pods)", toNodes), "warning"],
-    [go(count((r) => (r.events || []).length), "warning", `with warning events, last ${esc(hoursText(data.events_hours || 1))}`, toNodes), "warning"],
-  ], `${fmt(rows.length)} node${rows.length === 1 ? "" : "s"}, all ready, no pressure`) + HOST_GLANCE_LOADING;
-  if (!api) {
-    const why = `<span class="muted">needs the Kubernetes API, which couldn't be reached${data.reason ? `: ${esc(data.reason)}` : ""}</span>`;
-    return `${head}${nodesLine}<div class="glance-row"><span class="glance-num">2</span><span></span><strong>Pods</strong>${why}</div>
-      <div class="glance-row"><span class="glance-num">3</span><span></span><strong>Capacity</strong>${why}</div>`;
-  }
-  const pods = clusterPods(data);
-  const notReady = pods.filter(podNotReady).length, onNodes = count((r) => r.pods && r.pods.not_ready);
-  const inTrouble = (severity) => new Set((data.pod_trouble || []).filter((f) => f.severity === severity).map((f) => `${f.namespace}/${f.workload}`)).size;
-  const full = inTrouble("HIGH"), hot = inTrouble("MEDIUM"), toProblems = { tab: "workloads", sub: "problems" };
-  const podsLine = line("2", "Pods", [
-    [go(notReady, "critical", `of ${fmt(pods.length)} not ready`, toProblems)
-      + (onNodes ? ` <button type="button" class="link muted" data-glance="${esc(JSON.stringify(toNodes))}">on ${fmt(onNodes)} node${onNodes === 1 ? "" : "s"} ›</button>` : ""), "critical"],
-    [go(pods.filter((p) => p.phase === "Pending").length, "critical", "Pending (not placed or not started)", toProblems), "critical"],
-    [go(pods.filter((p) => STUCK_REASONS.test(p.reason || "")).length, "critical", "crash-looping or can't start", toProblems), "critical"],
-    [go(full, "critical", `workload${full === 1 ? "" : "s"} with pods at their CPU or memory limit`, toProblems), "critical"],
-    [go(hot, "warning", `workload${hot === 1 ? "" : "s"} with a pod far busier than the rest, which the HPA won't act on`, toProblems), "warning"],
-  ], `${fmt(pods.length)} pod${pods.length === 1 ? "" : "s"}, all ready`);
-  const toPools = { tab: "workloads", sub: "capacity" };
-  const overMemory = overMemoryRows(data.pool_workloads).length;
-  const capacityLine = line("3", "Capacity", [
-    [go(poolsPastRule(pools, warn).length, "warning", `pool${poolsPastRule(pools, warn).length === 1 ? "" : "s"} over ${Math.round(100 * (warn || 0.8))}% reserved`, toPools), "warning"],
-    [go(pools.filter(poolAtMax).length, "warning", "at the autoscaler's maximum", toPools), "warning"],
-    [go(overMemory, "warning", overMemory === 1 ? "workload using more memory than it reserves" : "workloads using more memory than they reserve", toPools), "warning"],
-  ], `${fmt(pools.length)} pool${pools.length === 1 ? "" : "s"} with room to grow`,
-    ` <span class="muted">· HPAs: <button type="button" class="link" data-glance="${esc(JSON.stringify({ tab: "workloads", sub: "memory" }))}">Workloads › Memory &amp; scaling</button></span>`);
-  return `${head}${nodesLine}${podsLine}${capacityLine}<p class="muted glance-note">Now, from the Kubernetes API. Click a count for the details; the tab's ↻ reads it again.</p>`;
+// The line above the list: only what was read and is fine.
+function clusterFineHtml(data, host) {
+  const rows = (data.available && data.nodes) || [], api = data.available && data.source === "kubernetes";
+  const pods = api ? clusterPods(data) : [], pools = (api && data.pools) || [];
+  const running = pods.filter((p) => p.phase === "Running").length;
+  const fine = [
+    rows.length && rows.every((r) => r.ready) && `${plural(rows.length, "node")} ready`,
+    running && !pods.some((p) => podNotReady(p) || podStuck(p)) && `${plural(running, "pod")} ready`,
+    pools.length && !pools.some((p) => poolShort(p, data.pool_requests_warn).length) && `${plural(pools.length, "pool")} with room for new pods`,
+    host && host.available && !host.failed && !hostFindings(host).length && "Azure reports no problem with the nodes' virtual machines",
+  ].filter(Boolean);
+  return fine.length ? `<p class="ok">${fine.map((text) => `✓ ${text}`).join(" · ")}</p>` : "";
+}
+
+// Under the list, in plain text: what's over (healthy again, replaced) and what couldn't be read.
+function clusterNotesHtml(data, host) {
+  const over = Object.values((host && host.nodes) || {}), days = `last ${fmt((host && host.days) || 30)} days`;
+  const past = over.filter((v) => v.recovered && !v.gone).length, gone = over.filter((v) => v.gone).length;
+  const link = (text) => `<button type="button" class="link" data-glance="${esc(JSON.stringify({ tab: "nodes" }))}">${text}</button>`;
+  const why = data.reason ? `: ${esc(data.reason)}` : "";
+  return [
+    !data.available && `The nodes and pods couldn't be read${why} The Nodes and Workloads tabs say what's missing and the role it needs.`,
+    data.available && data.source !== "kubernetes" && `Pods and capacity weren't checked: they need the Kubernetes API, which couldn't be reached${why}`,
+    host && !host.available && `Azure's events about the nodes' virtual machines couldn't be read${host.reason ? `: ${esc(host.reason)}` : ""}`,
+    host && host.failed && `Azure's events couldn't be read for ${plural(host.failed, "node")}`,
+    past && link(`${plural(past, "node")} Azure had a problem with, healthy now`) + ` (${days})`,
+    gone && link(`${plural(gone, "node")} replaced after Azure's events`) + ` (${days})`,
+  ].filter(Boolean).map((html) => `<p class="muted">${html}</p>`).join("");
+}
+
+// The Workloads tab's badge counts workloads, like What's wrong now inside it: those this light read finds, then the
+// tab's own count once it's been read (kept while that read is).
+const workloadsBadge = (count, tone, nodeId) => setTabBadge("workloads", count, tone,
+  { nodeId, title: `${fmt(count)} workload${count === 1 ? "" : "s"} with problems now` });
+const workloadsReadFor = (id) => ([...exploreCache.keys()].some((key) => key.startsWith(`${id.toLowerCase()}|workloads|`)) ? (state.workloadsRead || {})[id] : null);
+function troubledNow(data) {
+  if (!data.available || data.source !== "kubernetes") return { count: 0, tone: "warning" };
+  const bad = clusterPods(data).filter((p) => podNotReady(p) || podStuck(p)), trouble = data.pod_trouble || [];
+  const names = [...bad.map((p) => `${p.namespace}|${p.workload || `Pod/${p.pod}`}`), ...trouble.map((f) => `${f.namespace}|${f.workload}`)];
+  return { count: new Set(names).size, tone: bad.length || trouble.some((f) => f.severity === "HIGH") ? "critical" : "warning" };
 }
 
 document.addEventListener("click", (event) => {
@@ -410,6 +472,7 @@ function hostStateHtml(r) {
   const first = (r.host || [])[0];
   if (!first) return "";
   const ahead = first.deadline && !first.deadline_passed;
+  if (r.hostRecovered) return `<div class="muted" title="${esc(first.title)}">Azure had a problem with its virtual machine ${agoHtml(first.last)}; healthy now</div>`;
   return `<div class="${ahead ? "txt-critical" : "txt-warning"}" title="An event Azure itself raised about this node's virtual machine">Azure: ${esc(first.title)}${
     r.host.length > 1 ? ` <span class="muted">+${r.host.length - 1} more from Azure</span>` : ""}${ahead ? `<br>Azure moves it to another server by ${dueHtml(first.deadline)}` : ""}</div>`;
 }
@@ -419,16 +482,18 @@ function hostStateHtml(r) {
 function hostSummaryHtml(host, rows) {
   const how = kubeHowButton("nodes-host"), days = `last ${fmt(host.days || 30)} days`;
   if (!host.available) return `<div id="nodes-host"><p class="muted">Azure's own events about the nodes' virtual machines couldn't be read: ${esc(host.reason || "")} ${how}</p></div>`;
-  const hit = rows.filter((r) => r.host && r.host.length), ahead = hit.filter(hostAhead);
+  const hit = rows.filter(hostOpen), past = rows.filter((r) => r.hostRecovered), ahead = hit.filter(hostAhead);
   const gone = Object.entries(host.nodes || {}).filter(([, v]) => v.gone);
   const gaps = host.failed ? ` <span class="txt-warning">· ${fmt(host.failed)} node${host.failed === 1 ? "" : "s"} couldn't be read${host.errors && host.errors.length ? `: ${esc(host.errors[0])}` : ""}</span>` : "";
   const change = settingLink("aks.host_events_days", "change");
-  const extra = goneNodesHtml(gone) + poolHealthHtml(host.scale_sets || [], host.days || 30);
+  const extra = (past.length ? `<p>${pill("info")} Azure had a problem with ${past.length === 1 ? "1 node" : `${fmt(past.length)} nodes`} in these days, healthy again now: ${
+    past.map((r) => `${nodeLinkHtml(r.name)} <span class="muted">${agoHtml(r.host[0].last)}</span>`).join(", ")}</p>` : "") + goneNodesHtml(gone) + poolHealthHtml(host.scale_sets || [], host.days || 30);
   let line;
-  if (!hit.length && !gone.length && host.failed) line = `<p class="muted">Azure reported no problem for the ${fmt((host.read || 0) - host.failed)} node${
+  if (!hit.length && !gone.length && !past.length && host.failed) line = `<p class="muted">Azure reported no problem for the ${fmt((host.read || 0) - host.failed)} node${
     (host.read || 0) - host.failed === 1 ? "" : "s"} read (${esc(days)} · ${change})${gaps} ${how}</p>`;
-  else if (!hit.length && !gone.length) line = `<p><span class="ok">✓ Azure reported no problem with any node's virtual machine</span> <span class="muted">(${esc(days)} · ${change})</span> ${how}</p>`;
-  else if (!hit.length) line = `<p>${pill("warning")} <strong>Azure reported problems only with nodes that are gone now</strong> <span class="muted">(${esc(days)} · ${change})</span>${gaps} ${how}</p>`;
+  else if (!hit.length && !gone.length && !past.length) line = `<p><span class="ok">✓ Azure reported no problem with any node's virtual machine</span> <span class="muted">(${esc(days)} · ${change})</span> ${how}</p>`;
+  else if (!hit.length && past.length) line = `<p><span class="ok">✓ Azure reports no problem now with any node's virtual machine</span> <span class="muted">(${esc(days)} · ${change})</span>${gaps} ${how}</p>`;
+  else if (!hit.length) line = `<p>${pill("info")} <strong>Azure reported problems only with nodes that are gone now</strong> <span class="muted">(${esc(days)} · ${change})</span>${gaps} ${how}</p>`;
   else line = `<p>${pill(ahead.length ? "critical" : "warning")} <strong>Azure reported problems with ${hit.length === 1 ? "1 node's virtual machine" : `${fmt(hit.length)} nodes' virtual machines`}</strong>
     <span class="muted">(${esc(days)} · ${change})</span>${gaps} ${how}${ahead.map((r) => `<br><span class="txt-critical">Azure asks for <strong>${esc(r.name)}</strong> to be moved off its server by
     ${dueHtml(r.host.find((e) => e.deadline && !e.deadline_passed).deadline)}</span>`).join("")}
@@ -439,7 +504,7 @@ function hostSummaryHtml(host, rows) {
 // Nodes removed since (a pool replaced them, often after the very events Azure raised): not in the list, so here.
 function goneNodesHtml(gone) {
   if (!gone.length) return "";
-  return `<details class="nodes-gone"><summary>${pill("warning")} ${gone.length === 1 ? "1 node that is gone now" : `${fmt(gone.length)} nodes that are gone now`} had
+  return `<details class="nodes-gone"><summary>${pill("info")} ${gone.length === 1 ? "1 node that is gone now" : `${fmt(gone.length)} nodes that are gone now`} had
     events from Azure: ${gone.map(([name]) => `<strong>${esc(name)}</strong>`).join(", ")} <span class="muted">(click to read them)</span></summary>
     ${gone.map(([name, v]) => `<h5>${esc(name)} <span class="muted">· removed from the cluster since</span></h5>${azureEventsTable(v.events)}`).join("")}</details>`;
 }
@@ -754,7 +819,7 @@ const keptAksParts = (body) => {
 };
 
 // A tab's toolbar (`.tab-tools`, kept at the top while you scroll): "Showing:" what's in effect with Reset, and a jump
-// bar to every `[data-jump]` section. `reset` puts the tab's own settings back; the filter and kept folds are cleared here.
+// bar to every `[data-jump]` section (none for one section). `reset` puts the tab's own settings back; the filter and kept folds are cleared here.
 function renderTabTools(body, reset) {
   const tools = body.querySelector(".tab-tools");
   if (!tools) return;
@@ -769,7 +834,8 @@ function renderTabTools(body, reset) {
     ? `Showing: ${parts.join(" · ")}${changed ? ' · <button type="button" class="link" data-tools-reset>Reset</button>' : ""}` : "";
   const all = [...body.querySelectorAll("[data-jump]")];
   all.forEach((el) => delete el.dataset.jumpAt);
-  tools.querySelector(".jump-bar").innerHTML = all.filter((el) => !el.closest(".hidden")).map((el, i) => {
+  const stops = all.filter((el) => !el.closest(".hidden"));
+  tools.querySelector(".jump-bar").innerHTML = stops.length < 2 ? "" : stops.map((el, i) => {
     el.dataset.jumpAt = i;
     const n = el.dataset.count;
     return `<button type="button" class="jump${el.dataset.problem === "1" ? " problem" : ""}${el.dataset.tone === "critical" ? " critical" : ""}${n === "0" ? " none" : ""}" data-jump-to="${i}">${esc(el.dataset.jump)}${
@@ -783,8 +849,7 @@ function renderTabTools(body, reset) {
       const el = body.querySelector(`[data-jump-at="${stop.dataset.jumpTo}"]`);
       if (!el) return;
       openForJump(el);
-      el.style.scrollMarginTop = `${tools.offsetHeight + 8}px`;
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      scrollUnderPinned(el);
       spotlight(el);
       return;
     }

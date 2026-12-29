@@ -15,11 +15,7 @@ async function tabNetwork(node, body) {
   badgeFindings(node, "network", data);
   body.innerHTML = `<p class="muted">How traffic reaches this resource and leaves it, and what changed on the way.
       <strong>Red</strong> marks two values that should agree and don't, or a part of the path that is down.</p>`
-    + (data.facts.length ? `<h4>Its network settings</h4>${factsHtml({ facts: data.facts })}` : "")
-    + data.sections.map((s) => networkSectionHtml(s, "h4")).join("")
-    + networkEndpointsHtml(data.endpoints, Boolean(data.firewall)) + networkZonesHtml(data.zones, data.endpoints.length > 0)
-    + data.subnets.map(networkSubnetHtml).join("")
-    + networkFirewallHtml(data.firewall) + networkChangesHtml(data.changes, hours) + networkCommandsHtml(data.commands)
+    + networkPartsHtml(data) + networkChangesHtml(data.changes, hours) + networkCommandsHtml(data.commands)
     + noticesHtml(data.errors);
   if (!body.netOpenWired) {  // once per tab body (it outlives each drawing)
     body.netOpenWired = true;
@@ -36,12 +32,26 @@ async function tabNetwork(node, body) {
   });
 }
 
+// The parts of the path, the ones with a problem first.
+function networkPartsHtml(data) {
+  const parts = [[data.facts, data.facts.length ? `<h4>Its network settings</h4>${factsHtml({ facts: worstFirst(data.facts) })}` : ""],
+    ...data.sections.map((s) => [s, networkSectionHtml(s, "h4")]),
+    [data.endpoints, networkEndpointsHtml(worstFirst(data.endpoints), Boolean(data.firewall))],
+    [data.zones, networkZonesHtml(worstFirst(data.zones), data.endpoints.length > 0)],
+    ...data.subnets.map((s) => [s, networkSubnetHtml(s)]),
+    [data.firewall, networkFirewallHtml(data.firewall)]];
+  return worstFirst(parts, ([value]) => value).map(([, html]) => html).join("");
+}
+
+// Rules and routes are read in their own order, so theirs never changes.
+const networkRows = (s) => (s.kind === "routes" || s.columns[0] === "Priority" ? s.rows : worstFirst(s.rows));
+
 // One table from the server: its rows' cells, then a status and what it means when any row has one.
 function networkSectionHtml(s, heading = "h5") {
   const judged = s.rows.some((r) => r.status || r.note);
   const head = `<${heading}>${esc(s.title)}</${heading}>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}`;
   if (!s.rows.length) return s.note ? head : "";
-  return head + table(judged ? [...s.columns, "", "What it means"] : s.columns, s.rows.map((r) => [
+  return head + table(judged ? [...s.columns, "", "What it means"] : s.columns, networkRows(s).map((r) => [
     r.open ? markup(`<button type="button" class="link" data-net-open="${esc(JSON.stringify(r.open))}"
       title="Open its ${esc(r.open.tab)} tab">${esc(r.cells[0])}</button> ${portalArrow(r.open.id)}`)
       : r.id ? markup(`${esc(r.cells[0])} ${portalArrow(r.id)}`) : r.cells[0], ...r.cells.slice(1),
@@ -55,7 +65,7 @@ function networkEndpointsHtml(endpoints, hasFirewall) {
   }
   return "<h4>Private endpoints</h4>" + endpoints.map((e) => `<h5>${esc(e.name)} ${portalArrow(e.id)} ${e.state_status ? pill(e.state_status) : ""}
       <span class="muted">connection ${esc(e.state)}${e.group ? ` · ${esc(e.group)}` : ""}</span></h5>`
-    + table(["Name callers use", "Endpoint's IP", "Private DNS answers", "Zone", "", "What it means"], e.names.map((n) => [
+    + table(["Name callers use", "Endpoint's IP", "Private DNS answers", "Zone", "", "What it means"], worstFirst(e.names).map((n) => [
       n.fqdn, n.ip, n.dns_ips.join(", ") || "–", n.zone || "–", statusCell(n.status), n.note]), "net-names")).join("");
 }
 
@@ -71,8 +81,8 @@ function networkZonesHtml(zones, withEndpoints) {
 }
 
 function networkSubnetHtml(s) {
-  return `<h4>Network: ${esc(s.vnet_name)} / ${esc(s.name)} ${portalArrow(s.id)}</h4>${factsHtml({ facts: s.facts })}`
-    + s.sections.map((x) => networkSectionHtml(x)).join("");
+  return `<h4>Network: ${esc(s.vnet_name)} / ${esc(s.name)} ${portalArrow(s.id)}</h4>${factsHtml({ facts: worstFirst(s.facts) })}`
+    + worstFirst(s.sections).map((x) => networkSectionHtml(x)).join("");
 }
 
 function networkFirewallHtml(f) {

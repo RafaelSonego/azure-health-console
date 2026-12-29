@@ -57,3 +57,10 @@ def test_the_route_reads_the_cluster_again_and_returns_each_format(monkeypatch):
     assert web.get("/api/explore/workloads/export", query_string={"id": CLUSTER, "format": "pdf"}).data.startswith(b"%PDF")
     assert b"Namespace,Kind,Workload" in web.get("/api/explore/workloads/export", query_string={"id": CLUSTER, "format": "csv"}).data
     assert web.get("/api/explore/workloads/export", query_string={"id": "/subscriptions/x", "format": "md"}).status_code == 400
+
+def test_the_file_has_the_page_s_one_status_and_the_broken_workload_first():
+    k = {**K, "workload_rows": [*K["workload_rows"][1:], {**K["workload_rows"][0], "setup": 3}]}
+    groups = [{"namespace": "shop", "workload": "Deployment/api", "severity": "HIGH", "signals": [{"severity": "HIGH", "text": "OOM-killed"}]}]
+    md = tables.to_markdown(workloads_export.to_doc(CLUSTER, k, WEEK, groups))
+    api, web = (md.index(f"| shop | Deployment | {n} |") for n in ("api", "web"))
+    assert api < web and "critical | OOM-killed | 3 |" in md[api:web] and "healthy | – | 0 |" in md[web:]

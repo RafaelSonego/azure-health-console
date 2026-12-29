@@ -7,7 +7,8 @@
 const SUB_KEYS = ["pool", "node", "list", "wl", "wlv"];  // a tab's own pages (Nodes › pool › node, a workload)
 let navRestoring = false;
 // A view's sub-tabs in its address (#/security?part=audit): the state key that holds it and the names it takes.
-const VIEW_PARTS = { security: ["secSub", () => SEC_SUBS], cost: ["costSub", () => COST_SUBS], access: ["accessSub", () => ["mine", "someone", "needs"]] };
+const VIEW_PARTS = { security: ["secSub", () => SEC_SUBS], cost: ["costSub", () => COST_SUBS], access: ["accessSub", () => ["mine", "someone", "needs"]],
+  triage: ["triagePart", () => ({ includes: (key) => /^[\w-]{1,60}$/.test(key || "") })] };  // "all" or a card's key: cards depend on the connections
 const sameTarget = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === "group" ? sameId(a.group, b.group) : sameId(a.id, b.id));
 
 function currentRoute() {
@@ -170,6 +171,7 @@ function landOnTab(node, body) {
     if (!body.isConnected) return;
     const el = linkTo(body, land.left, land.at);
     if (!el) { if (n > 1) look(n - 1); return; }
+    for (let n = el.parentElement; n && n !== body; n = n.parentElement) openForJump(n);  // it can be in a list closed again
     const target = el.closest("tr") || el;
     scrollUnderPinned(target);
     spotlight(target);
@@ -206,6 +208,10 @@ function leftAt(left) {
   const at = root ? linksTo(root, left).findIndex((el) => el === lastControl || el.contains(lastControl) || lastControl.contains(el)) : -1;
   return Math.max(at, 0);
 }
+// The page left by its link to `left`: Back outlines that link (landInView, landOnTab).
+function leaveBy(left) {
+  if (history.state && history.state.hash) history.replaceState({ ...history.state, leftTo: left, leftAt: leftAt(left) }, "");
+}
 function landOnSub(body) {
   if (!state.subLanding) return;
   state.subLanding = false;
@@ -236,7 +242,7 @@ const subLinkHtml = (label, tab, sub, { cls = "link", title = "" } = {}) => `<bu
 function openResource(target, detail = {}) {
   target = targetOf(target);
   const id = target.kind === "group" ? target.group : target.id;
-  if (history.state && history.state.hash) history.replaceState({ ...history.state, leftTo: id, leftAt: leftAt(id) }, "");
+  leaveBy(id);
   if (target.kind !== "group" || detail.tab) state.pendingDetail = { node: detail.node || id, tab: detail.tab || "overview", sub: detail.sub || {} };
   if (state.view !== "browse" && target.kind !== "group") state.tabLanding = { id };  // from another view: its top
   if (!showKeptCheck(target)) startSnapshot(target);
@@ -250,6 +256,7 @@ function openRoute(route) {
   if (route.part && VIEW_PARTS[route.view]) state[VIEW_PARTS[route.view][0]] = route.part;
   if (route.view !== "browse" || !(route.id || route.rg)) {
     showView(route.view);
+    if (route.view === "triage") showTriagePart(route.part || "");
     if (route.part && route.view === "access") showAccessSub(route.part);  // Access doesn't redraw its sub-tab on open
     return;
   }

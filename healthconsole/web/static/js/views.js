@@ -59,6 +59,7 @@ function globMatch(patterns, value) {
 
 // ------------------------------------------------------------------ views & links
 
+const BACK_SLOTS = ["settings", "security", "network", "servicenow", "monitors"];  // pages a rule link or a Triage card opens
 function showView(view) {
   if (view === "vulnerabilities" || view === "exposure") {  // old links: both live under Security now
     state.secSub = view === "vulnerabilities" ? "vulnerabilities" : "config";
@@ -67,8 +68,9 @@ function showView(view) {
   const isTool = view.startsWith("tool-");
   if ((isTool && !toolKinds().includes(view.slice(5))) || (!isTool && !$(`view-${view}`))) view = "triage";  // e.g. an old ?view=checks link
   state.view = view;
+  if (view === "triage" && !navRestoring) state.triagePart = "";  // opens on its dashboard; Back and an address say which part (openRoute)
   $("audit-return").classList.add("hidden");  // only right after a jump into the audit; shown again by that jump
-  $("settings-back").innerHTML = "";  // only when a rule link opened Settings
+  for (const name of BACK_SLOTS) $(`${name}-back`).innerHTML = "";  // filled only by the link that opened the page
   const section = view.startsWith("tool-") ? "monitors" : view;
   for (const name of ["triage", "investigate", "readiness", "browse", "secrets", "network", "servicenow", "monitors", "watchlist", "access", "settings", "security", "cost", "summary"]) {
     $(`view-${name}`).classList.toggle("hidden", name !== section);
@@ -84,7 +86,7 @@ function showView(view) {
   if (view === "cost") showCostSub(state.costSub);
   if (view === "summary" && (state.summaryLoaded !== JSON.stringify(currentScope()) || summaryDue())) loadSummary();
   if (view === "triage") $("triage-auto").value = String(state.triageAuto || 0);
-  if (view === "triage" && !state.triageLoaded) loadTriage();
+  if (view === "triage" && !state.triageLoaded) loadTriage(); else if (view === "triage") drawTriage();
   if (view === "secrets") {
     const due = secretsDue();
     if (due) state.secretsTenant = null;  // all in the tenant is read again with the vaults

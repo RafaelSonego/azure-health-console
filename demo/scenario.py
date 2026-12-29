@@ -3,8 +3,8 @@ Kubernetes side is the kind cluster (its pools come from cluster/fake_cluster.py
 import re
 from datetime import datetime, timedelta, timezone
 
-from . import (apim, appconfig, apps, automation, backup, capacity, compute, containers, managed_redis, cosmos, databricks, directory, edge, factory, openai,
-               event_hubs, gateway, kql, monitoring, network, registry, scale, sql, storage, streaming, vault)
+from . import (apim, appconfig, apps, automation, backup, capacity, compute, containers, costs, managed_redis, cosmos, databricks, directory, edge, factory,
+               openai, event_hubs, gateway, kql, monitoring, network, registry, scale, sql, storage, streaming, vault)
 from .base import (AUTOSCALE, CLUSTER, DANA, DEGRADED_NODE_INDEX, JOBS_MI, LOCATION, LOGS_WORKSPACE, NODE_RG, PIPELINE_SP, RG,  # noqa: F401
                    STORAGE_ADMINS, SUB, SUBSCRIPTION_ID, SUBSCRIPTION_NAME, TAGS, TENANT_ID, TENANT_NAME, TERRAFORM_SP, USER_NAME,
                    USER_OID, resource, rid)
@@ -16,6 +16,7 @@ class Unknown(Exception):
 
 
 WORKSPACE_ID = LOGS_WORKSPACE
+COST_QUERY, BUDGETS = "/providers/microsoft.costmanagement/query", "/providers/microsoft.consumption/budgets"
 CLUSTER_ID = rid(RG, "Microsoft.ContainerService/managedClusters", CLUSTER)
 
 
@@ -227,7 +228,7 @@ def _node_network(lowered):
 
 def _host_events(resource_uri):
     """Read per scale set, as Azure's Activity Log names each instance: a degraded host under one node with a redeploy
-    date ten days ahead, and a node the pool already replaced after a host failure. Nothing for the other sets."""
+    date ten days ahead, one healthy again after a problem, and a node the pool already replaced after a host failure. Nothing for the other sets."""
     node, set_id = _degraded()
     if (resource_uri or "").lower() != set_id.lower():
         return []
@@ -242,6 +243,10 @@ def _host_events(resource_uri):
                 "category": {"value": "ResourceHealth"},
                 "properties": {"title": title, "cause": cause, "currentHealthStatus": state, "details": details}}
     events = [event(node["id"], d, "Degraded performance detected", details=message.format(ahead)) for d in (20, 13, 6, 1)]
+    was = NODE_INSTANCES[set_id][-1]["id"]  # had a problem four days ago, healthy again since
+    events += [event(was, 4, "Redeploying due to host failure", details="We're sorry, your virtual machine isn't available because "
+                     "of an unexpected failure on the host server.", state="Unavailable"),
+               event(was, 3.9, "Available", cause="Unknown", state="Available")]
     events += [event(gone, 9.5, "Degraded performance detected", details=message.format(past)),
                *(event(gone, 8 - h / 24, "Unknown: Virtual machines health status has been unknown for 15 minutes")
                  for h in range(0, 24, 3)),
@@ -348,6 +353,8 @@ def arm_get(path, query):
     if lowered == f"{SUB.lower()}/providers/microsoft.insights/eventtypes/management/values":
         uri = re.search(r"resourceUri eq '([^']+)'", query.get("$filter") or "")
         return {"value": _host_events(uri.group(1) if uri else "")}
+    if lowered.endswith(BUDGETS):
+        return costs.budgets(lowered[:-len(BUDGETS)], RESOURCES)
     node_rg = f"{SUB}/resourceGroups/{NODE_RG}/providers/Microsoft.Compute".lower()
     if lowered == f"{node_rg}/virtualmachinescalesets":
         return {"value": NODE_SETS}
@@ -429,6 +436,8 @@ def answer(method, host, path, query, body):
     if host == "management.azure.com":
         if method == "POST" and path.lower().endswith("/providers/microsoft.resourcegraph/resources"):
             return resource_graph(body or {})
+        if method == "POST" and path.lower().endswith(COST_QUERY):
+            return costs.query(path[:-len(COST_QUERY)], body, RESOURCES)
         if method == "POST" and path.lower() == f"{CLUSTER_ID.lower()}/providers/microsoft.insights/logs" \
                 and (found := capacity.cluster_logs(body)) is not None:
             return found

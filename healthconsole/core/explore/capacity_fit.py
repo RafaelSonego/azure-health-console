@@ -110,9 +110,14 @@ def place(nodes, cpu, mem, count):
     return dict(placed), 0
 
 
-def surge_pods(value, replicas):
-    value = str(value)
-    return math.ceil(replicas * int(value[:-1]) / 100) if value.endswith("%") else int(value)
+def rollout_pods(rollout, replicas):
+    """(extra pods, pods down) at most in a rolling update, as Kubernetes rounds a percentage: surge up, unavailable
+    down, and one pod down when both come to 0 without both being set to 0."""
+    def pods(value, rounded):
+        return rounded(replicas * int(value[:-1]) / 100) if value.endswith("%") else int(value)
+    values = [str(rollout[key]) for key in ("max_surge", "max_unavailable")]
+    surge, down = pods(values[0], math.ceil), pods(values[1], math.floor)
+    return surge, 1 if not surge and not down and any(int(v.rstrip("%")) for v in values) else down
 
 
 def qos(rows):
@@ -229,8 +234,7 @@ def _namespace_quota(model, namespace, pod, replicas):
 def _rollout(spec, nodes, pod, per_new, counts):
     """A rolling update runs new pods beside the old: the surge on top of the running replicas."""
     running = counts[0][1]
-    surge = surge_pods(spec["rollout"]["max_surge"], running)
-    unavailable = surge_pods(spec["rollout"]["max_unavailable"], running)
+    surge, unavailable = rollout_pods(spec["rollout"], running)
     if surge == 0:
         return {"surge": 0, "unavailable": unavailable, "text": f"No surge: it replaces up to {unavailable} pod(s) at a time, so needs no extra room."}
     _placed, left = place(nodes, pod["cpu_request"], pod["memory_request"], running + surge)
